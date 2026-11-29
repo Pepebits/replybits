@@ -42,21 +42,28 @@ export async function panel(t, opts = {}) {
     app.clock.t += 30_000;
     return codeAt(state.secret, Math.floor(app.clock.t / 30_000));
   };
-  // Both steps. The first time, the second one is setting up the authenticator app.
-  const login = async (value = PASSWORD, headers = {}) => {
+  const setUp = async (headers = {}) => {
+    const page = (await request("/panel/setup", { headers })).text;
+    state.secret = page.match(/class="secret mono">([A-Z2-7 ]+)</)[1].replaceAll(" ", "");
+    const done = await request("/panel/setup", { method: "POST", form: { csrf: field(page, "csrf"), code: code() }, headers });
+    state.recovery = [...done.text.matchAll(/<li>([0-9a-f]{5}-[0-9a-f]{5})<\/li>/g)].map((m) => m[1]);
+    return done;
+  };
+  // Signs in. The first time it also turns the second step on (from Seguridad), unless `twoStep` is false; after
+  // that every sign-in is password and code.
+  const login = async (value = PASSWORD, headers = {}, { twoStep = true } = {}) => {
     const first = await password(value, headers);
-    if (first.location === "/panel/setup") {
-      const page = (await request("/panel/setup")).text;
-      state.secret = page.match(/class="secret mono">([A-Z2-7 ]+)</)[1].replaceAll(" ", "");
-      const done = await request("/panel/setup", { method: "POST", form: { csrf: field(page, "csrf"), code: code() }, headers });
-      state.recovery = [...done.text.matchAll(/<li>([0-9a-f]{5}-[0-9a-f]{5})<\/li>/g)].map((m) => m[1]);
-      return done;
+    if (first.location === "/panel" && twoStep && !state.secret) {
+      const token = field((await request("/panel", { headers })).text, "csrf");
+      const go = await request("/panel/security/authenticator", { method: "POST", form: { csrf: token, password: value }, headers });
+      if (go.location !== "/panel/setup") return go;
+      return setUp(headers);
     }
     if (first.location !== "/panel/login/code") return first;
-    const page = (await request("/panel/login/code")).text;
+    const page = (await request("/panel/login/code", { headers })).text;
     return request("/panel/login/code", { method: "POST", form: { csrf: field(page, "csrf"), code: code() }, headers });
   };
   const csrf = async () => field((await request("/panel")).text, "csrf");
   const post = async (path, form = {}) => request(path, { method: "POST", form: { csrf: await csrf(), ...form } });
-  return { app, base, request, password, login, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
+  return { app, base, request, password, login, setUp, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
 }

@@ -163,7 +163,7 @@ ${csrfField(csrf)}
 ${codeInput("code", "code", t.setup.code, { autofocus: true })}
 <button type="submit" class="btn btn-primary">${t.setup.submit}</button>
 </form>
-${wayOut(csrf)}`,
+<form method="post" action="${BASE}/setup/cancel" class="way-out">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.setup.cancel}</button></form>`,
   });
 
 // Right after the second step is set up there is a new session and no menu yet (`first`).
@@ -255,14 +255,14 @@ ${i < list.length && list.length > 1 ? html`<span class="hint">${fill(t.rules.ch
 
 // ---------- signed-in pages ----------
 
-export function homePage({ csrf, dryRun, counts, accounts, recent, lastWebhook, pendingNotifications }) {
+export function homePage({ csrf, dryRun, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications }) {
   const tile = (label, n, hint, kind = "") => html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${n}</span><span class="hint">${hint}</span></dd></div>`;
   return page({
     title: t.home.title,
     nav: "home",
     csrf,
     dryRun,
-    body: html`<dl class="stats">
+    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/security#two-step">${t.security.twoOffLink}</a></p>`}<dl class="stats">
 ${tile(t.home.comments, counts.comments, t.home.commentsHint)}
 ${tile(t.home.sent, counts.sent, dryRun && counts.dryRun ? fill(t.home.sentDry, { n: counts.dryRun }) : t.home.sentHint, "stat-sent")}
 ${tile(t.home.failed, counts.failed, t.home.failedHint, counts.failed ? "stat-failed" : "")}
@@ -685,7 +685,9 @@ ${webhookUrl ? html`<p class="hint">${fill(a.inMeta, { webhook: webhookUrl, call
   });
 }
 
-export function securityPage({ csrf, dryRun, sessions, currentKey, recoveryLeft, events, errors = {}, flash = null, error = null }) {
+const CODE = ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"';
+
+export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKey, recoveryLeft, events, errors = {}, flash = null, error = null }) {
   const s = t.security;
   const sessionRows = sessions.map(
     (x) => html`<tr>
@@ -712,24 +714,42 @@ ${input({ id: "confirm", label: s.confirm, type: "password", error: errors.confi
 <button type="submit" class="btn btn-primary">${s.passwordSubmit}</button>
 </form>
 
-<section class="card" aria-labelledby="h-two">
-<h2 id="h-two">${s.twoTitle} ${badge("on", s.twoOn)}</h2>
-<p>${fill(s.recoveryLeft, { n: recoveryLeft, total: 10 })}</p>
+<section id="two-step" class="card" aria-labelledby="h-two">
+<h2 id="h-two">${s.twoTitle} ${twoStep ? badge("on", s.twoOn) : badge("failed", s.twoOff)}</h2>
+${
+  twoStep
+    ? html`<p>${fill(s.recoveryLeft, { n: recoveryLeft, total: 10 })}</p>
 ${recoveryLeft <= 3 ? html`<p class="notice notice-warn">${s.recoveryLow}</p>` : ""}
 <form method="post" action="${BASE}/security/recovery" class="form form-wide">
 ${csrfField(csrf)}
 <h3>${s.recoveryNew}</h3>
-${input({ id: "recovery-code", name: "code", label: s.code, hint: s.recoveryNewHint, error: errors.recoveryCode, extra: ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"', required: true })}
+${input({ id: "recovery-code", name: "code", label: s.code, hint: s.recoveryNewHint, error: errors.recoveryCode, extra: CODE, required: true })}
 <button type="submit" class="btn">${s.recoveryNew}</button>
 </form>
 <form method="post" action="${BASE}/security/authenticator" class="form form-wide">
 ${csrfField(csrf)}
 <h3>${s.replaceTitle}</h3>
-<p id="replace-hint" class="hint">${s.replaceHint}</p>
+<p class="hint">${s.replaceHint}</p>
 ${input({ id: "replace-password", name: "password", label: s.password, type: "password", extra: ' autocomplete="current-password"', required: true })}
-${input({ id: "replace-code", name: "code", label: s.code, error: errors.replace, extra: ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"', required: true })}
+${input({ id: "replace-code", name: "code", label: s.code, error: errors.replace, extra: CODE, required: true })}
 <button type="submit" class="btn">${s.replaceSubmit}</button>
 </form>
+<form method="post" action="${BASE}/security/two-step/off" class="form form-wide">
+${csrfField(csrf)}
+<h3>${s.offTitle}</h3>
+<p class="hint">${s.offHint}</p>
+${input({ id: "off-password", name: "password", label: s.password, type: "password", extra: ' autocomplete="current-password"', required: true })}
+${input({ id: "off-code", name: "code", label: s.code, error: errors.off, extra: CODE, required: true })}
+<button type="submit" class="btn btn-danger">${s.offSubmit}</button>
+</form>`
+    : html`<p class="notice notice-warn">${s.twoOffNote}</p>
+<p>${s.onIntro}</p>
+<form method="post" action="${BASE}/security/authenticator" class="form form-wide">
+${csrfField(csrf)}
+${input({ id: "replace-password", name: "password", label: s.password, type: "password", error: errors.replace, extra: ' autocomplete="current-password"', required: true })}
+<button type="submit" class="btn btn-primary">${s.onSubmit}</button>
+</form>`
+}
 </section>
 
 <section class="card" aria-labelledby="h-sessions">

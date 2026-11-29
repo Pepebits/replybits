@@ -2,7 +2,7 @@
 //   apps                       lists the Meta apps set up here
 //   login-url [app name]       prints the link to connect an Instagram account, valid 15 minutes
 //   set-webhook [app name]     sets that app's webhook through Meta's API (instead of the dashboard)
-//   reset-2fa                  removes the authenticator and the recovery codes: the next sign-in sets them up again
+//   reset-2fa                  turns the second step off (authenticator and recovery codes), when the phone is lost
 // Without an app name, the first app is used. The panel shows the same login links under Accounts.
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
@@ -47,7 +47,7 @@ if (cmd === "apps") {
 } else if (cmd === "reset-2fa") {
   app.panel.auth.totp.reset();
   store.addEvent("auth.totp_reset_cli", {}, null, Date.now());
-  console.log("Two-step sign-in removed and every session closed. The next sign-in sets it up again.");
+  console.log("Two-step sign-in turned off and every session closed. Turn it on again under Seguridad.");
 } else {
   fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | reset-2fa");
 }

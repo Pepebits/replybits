@@ -9,7 +9,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Keyword rules.** A rule has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
 - **Several messages per rule.** Give a rule more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. A rule applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
-- **A web panel** behind a password and a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, four numbers (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
+- **A web panel** behind a password and, when you turn it on, a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, four numbers (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
@@ -111,12 +111,12 @@ docker compose exec replybits node src/cli.js set-webhook "my shop"
 
 ### Signing in
 
-The panel asks for the password and then for a 6-digit code from an authenticator app (1Password, Google Authenticator, Aegis...). The first sign-in sets the app up: scan the QR code, type the code, and save the ten recovery codes it shows once. Do that first sign-in right after the install: until then the password is the only lock.
+The panel asks for the password. Turn on the second step right after the first sign-in, under **Seguridad → Verificación en dos pasos**: from then on it also asks for a 6-digit code from an authenticator app (1Password, Google Authenticator, Aegis...). Setting it up is scanning a QR code, typing the code, and saving the ten recovery codes it shows once. It is optional and can be turned off again with the password and a code, but until it is on the password is the only lock, and the panel keeps saying so.
 
 - **Sessions** end after 30 minutes without use and after 12 hours at most. **Seguridad** lists them and closes them one by one.
 - **Five wrong passwords** lock that visitor for 15 minutes, then for an hour. **Five wrong codes**, from anywhere, lock the second step for 15 minutes, then an hour, then a day: getting that far takes the password, so nobody without it can lock you out. The locks survive a restart.
 - **Lost phone:** use a recovery code. Each one works once.
-- **Lost phone and recovery codes:** `docker compose exec replybits node src/cli.js reset-2fa`. The next sign-in sets the app up again.
+- **Lost phone and recovery codes:** `docker compose exec replybits node src/cli.js reset-2fa` turns the second step off. Turn it on again from the panel.
 - **Lost password:** put a new value in `PANEL_PASSWORD` and restart. The second step stays as it was.
 
 ### Error reporting
@@ -196,7 +196,7 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 
 - Webhooks without a valid `X-Hub-Signature-256` from one of your apps get a `401` and nothing else happens. A delivery signed by one app is ignored for accounts connected through another.
 - A signed-in session can change where notifications and error reports are sent, and the server will call whatever address it is given. Keep the panel behind HTTPS and sign out on shared computers.
-- The panel: a password kept as a scrypt hash, a second step with an authenticator app, sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
+- The panel: a password kept as a scrypt hash, an optional second step with an authenticator app, sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
 - Account tokens, app secrets and the secrets set in the panel are sealed with AES-256-GCM. The key is `REPLYBITS_SECRET_KEY`. Without that variable a key is made and kept in the data folder (`.secret_key`), which protects nothing if the whole folder is copied: the panel warns about it. To move to the variable, copy that file's content into `REPLYBITS_SECRET_KEY` (`docker compose exec replybits cat /data/.secret_key`), restart, and delete the file. Keep the key outside the server too, because without it the database cannot be read.
 - **Seguridad → Historial** records what was changed and from which address, never the values.
 - The image runs as a non-root user and works with a read-only root filesystem.

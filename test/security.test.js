@@ -554,15 +554,35 @@ test("wrong codes lock the second step for everybody with the password, longer e
   assert.ok(p.app.store.events().some((e) => e.kind === "auth.locked_second"));
 });
 
-test("a setup page somebody looked at and left is worthless: the next sign-in gets a new secret", async (t) => {
+test("a setup page somebody looked at and left is worthless: starting again gives a new secret", async (t) => {
   const p = await panel(t);
-  const secretOf = async () => (await p.request("/panel/setup")).text.match(/class="secret mono">([A-Z2-7 ]+)</)[1];
-  await p.password();
-  const seen = await secretOf();
-  assert.equal(await secretOf(), seen); // the same page, reloaded
+  const start = async () => {
+    await p.post("/panel/security/authenticator", { password: PASSWORD });
+    return (await p.request("/panel/setup")).text;
+  };
+  const secretOf = (page) => page.match(/class="secret mono">([A-Z2-7 ]+)</)[1];
+  await p.login(PASSWORD, {}, { twoStep: false });
+  const seen = await start();
+  assert.equal(secretOf((await p.request("/panel/setup")).text), secretOf(seen)); // the same page, reloaded
+  await p.request("/panel/setup/cancel", { method: "POST", form: { csrf: p.field(seen, "csrf") } });
+  assert.notEqual(secretOf(await start()), secretOf(seen));
+});
+
+test("turning the second step off takes the password and a code, and is written down", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  assert.equal((await p.post("/panel/security/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
+  assert.equal((await p.post("/panel/security/two-step/off", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
+  assert.equal(p.app.panel.auth.totp.enabled(), true);
+  const off = await p.post("/panel/security/two-step/off", { password: PASSWORD, code: p.code() });
+  assert.equal(off.location, "/panel/security?m=security.off");
+  assert.equal((await p.request("/panel")).status, 200); // the session that asked stays
+  assert.equal(p.app.panel.auth.totp.useRecoveryCode(p.state.recovery[0]), false);
+  assert.ok(p.app.store.events().some((e) => e.kind === "auth.totp_disabled"));
   p.dropCookie();
-  await p.password();
-  assert.notEqual(await secretOf(), seen);
+  assert.equal((await p.password()).location, "/panel"); // password alone again
+  // Off, the form to turn it off does nothing even with the password.
+  assert.equal((await p.post("/panel/security/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
 });
 
 test("recovery codes are kept as keyed hashes, useless without the master key", async (t) => {

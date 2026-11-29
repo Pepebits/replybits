@@ -35,25 +35,35 @@ test("panel: off without PANEL_PASSWORD", async (t) => {
   assert.equal((await p.request("/healthz")).status, 200);
 });
 
-test("panel: the password alone opens nothing, the code of the authenticator app does", async (t) => {
+test("panel: the second step is off until the owner turns it on, and the panel says it should be on", async (t) => {
   const p = await panel(t);
   const wrong = await p.password("not-the-password");
   assert.equal(wrong.status, 401);
   assert.equal(p.cookie(), "");
-  const first = await p.password();
-  assert.deepEqual([first.status, first.location], [303, "/panel/setup"]); // nobody set up the second step yet
+  const first = await p.login(PASSWORD, {}, { twoStep: false });
+  assert.deepEqual([first.status, first.location], [303, "/panel"]);
   assert.match(first.headers.get("set-cookie"), /^replybits=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax$/);
-  for (const path of ["/panel", "/panel/rules", "/panel/settings", "/panel/security"]) assert.deepEqual([(await p.request(path)).status, (await p.request(path)).location], [303, "/panel/setup"], path);
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: p.field((await p.request("/panel/setup")).text, "csrf") } })).location, "/panel/setup");
-  assert.equal(p.app.store.rules().length, 0);
+  const home = await p.request("/panel");
+  assert.match(home.text, /<h1>Resumen<\/h1>/);
+  assert.ok(home.text.includes("Es muy recomendable activarla."));
+  const security = (await p.request("/panel/security")).text;
+  assert.ok(security.includes("Desactivada") && security.includes("Activar la verificación en dos pasos"));
+  assert.equal(security.includes("Códigos de recuperación sin usar"), false);
+  // Turning it on asks for the password. Leaving the setup halfway changes nothing.
+  assert.equal((await p.post("/panel/security/authenticator", { password: "nope-nope-nope" })).status, 422);
+  assert.equal((await p.post("/panel/security/authenticator", { password: PASSWORD })).location, "/panel/setup");
+  assert.equal((await p.request("/panel/rules")).location, "/panel/setup");
+  const setup = (await p.request("/panel/setup")).text;
+  const back = await p.request("/panel/setup/cancel", { method: "POST", form: { csrf: p.field(setup, "csrf") } });
+  assert.equal(back.location, "/panel/security");
+  assert.equal((await p.request("/panel")).status, 200);
+  assert.equal(p.app.panel.auth.totp.enabled(), false);
 
   p.dropCookie();
-  const done = await p.login();
+  const done = await p.login(); // signs in and turns it on
   assert.equal(done.status, 200);
   assert.equal(p.state.recovery.length, 10);
-  const home = await p.request("/panel");
-  assert.equal(home.status, 200);
-  assert.match(home.text, /<h1>Resumen<\/h1>/);
+  assert.equal((await p.request("/panel")).text.includes("Es muy recomendable activarla."), false);
   const logs = p.app.lines.join("\n");
   for (const secret of [PASSWORD, p.state.secret, ...p.state.recovery]) assert.equal(logs.includes(secret), false);
 
