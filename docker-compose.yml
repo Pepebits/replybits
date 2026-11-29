@@ -1,0 +1,23 @@
+services:
+  replybits:
+    image: pepebits/replybits:latest
+    # To build from this folder instead of pulling the image:
+    # build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "8787"
+      DATA_DIR: /data
+    ports:
+      # Only on this machine: put your reverse proxy (HTTPS) in front of it.
+      - "127.0.0.1:${PORT:-8787}:8787"
+    volumes:
+      - data:/data
+      # Optional: an existing rules.json, imported once on the first start.
+      # - ./rules.json:/config/rules.json:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:

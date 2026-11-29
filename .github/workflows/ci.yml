@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Builds the image and starts it once, without pushing anything.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: replybits:ci
+      - name: The container starts and answers /healthz
+        run: |
+          docker run -d --name replybits --read-only -p 8787:8787 \
+            -e META_APP_SECRET=ci-secret -e META_VERIFY_TOKEN=ci-token -e DRY_RUN=true replybits:ci
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8787/healthz && exit 0
+            sleep 1
+          done
+          docker logs replybits
+          exit 1
