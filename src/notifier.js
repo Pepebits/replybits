@@ -13,14 +13,14 @@ const line = (label, value) => (value ? `${label}: ${value}\n` : "");
 // Tells the outside world that a private reply went out (or would have, in a dry run). Deliveries wait in SQLite,
 // so a restart or a receiver that is down loses nothing until the tries run out.
 export function createNotifier({ store, config, log, fetch = globalThis.fetch, now = Date.now, timeoutMs = 10_000 }) {
-  const targets = [];
-  if (config.notifyWebhookUrl) targets.push("webhook");
-  if (config.telegramBotToken && config.telegramChatId) targets.push("telegram");
+  // Read on every use: the panel can change them while the service runs.
+  const targets = () => [config.notifyWebhookUrl && config.notifyWebhookSecret ? "webhook" : null, config.telegramBotToken && config.telegramChatId ? "telegram" : null].filter(Boolean);
   log.addSecret(config.notifyWebhookSecret);
   log.addSecret(config.telegramBotToken);
   let current = null;
 
   async function deliver(n) {
+    if (!targets().includes(n.target)) throw new Error(`${n.target} is not configured`);
     if (n.target === "webhook") {
       const ts = String(Math.floor(now() / 1000));
       const res = await fetch(config.notifyWebhookUrl, {
@@ -81,16 +81,18 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
 
   // Sends what is due. Safe to call as often as you like: a call made while one is running waits for that one.
   function tick() {
-    if (!targets.length) return Promise.resolve();
+    if (!targets().length && !store.pendingNotifications()) return Promise.resolve();
     current ??= run().finally(() => (current = null));
     return current;
   }
 
   return {
-    targets,
+    get targets() {
+      return targets();
+    },
     enqueue(payload) {
       const body = JSON.stringify(payload);
-      for (const t of targets) store.addNotification(payload.comment.id, t, body, now());
+      for (const t of targets()) store.addNotification(payload.comment.id, t, body, now());
     },
     tick,
     // Fire and forget, after the queue of replies moved.

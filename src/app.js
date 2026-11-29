@@ -10,6 +10,12 @@ import { createProcessor } from "./processor.js";
 import { createServer } from "./server.js";
 import { createPanel } from "./panel/index.js";
 import { importRules, rulesFromStore } from "./rules.js";
+import { createBox, loadMasterKey } from "./secretbox.js";
+import { createSettings } from "./settings.js";
+import { createMetaApps } from "./metaapps.js";
+import { createReporter } from "./errors.js";
+
+const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 // The database file. An install that started under the service's earlier name keeps the file it has.
 export function databasePath(dataDir) {
@@ -32,22 +38,38 @@ function importRulesFile(store, config, log, now) {
 // Wires the pieces together. Tests pass their own fetch, clock, store path and rules.
 export function createApp({ config, fetch = globalThis.fetch, now = Date.now, random, sleep, write, dbPath, getRules } = {}) {
   const log = createLogger(write, now);
-  for (const s of [config.appSecret, config.verifyToken, config.accessToken, config.panelPassword]) log.addSecret(s);
+  for (const s of [config.appSecret, config.verifyToken, config.accessToken, config.panelPassword, config.secretKey]) log.addSecret(s);
+  const inMemory = dbPath === ":memory:";
   if (!dbPath) {
     mkdirSync(config.dataDir, { recursive: true });
     dbPath = databasePath(config.dataDir);
   }
-  const store = openStore(dbPath);
+  const master = loadMasterKey({ secretKey: config.secretKey, dataDir: inMemory ? null : (config.dataDir ?? null) });
+  log.addSecret(master.key);
+  const box = createBox(master.key);
+  const store = openStore(dbPath, { box });
+  // A database sealed with another key would lose every token without a word. Better not to start.
+  const check = store.getSetting("key_check");
+  if (check === null) store.setSecret("key_check", "replybits");
+  else if (box.tryOpen(check) !== "replybits") {
+    store.close();
+    throw new Error("the secret key does not open this database: set REPLYBITS_SECRET_KEY (or restore data/.secret_key) to the key it was created with");
+  }
+  const settings = createSettings({ store, config, log, now });
+  const reporter = createReporter({ config, log, fetch, now, release: `replybits@${VERSION}` });
+  log.onLine = reporter.fromLog;
   const meta = createMeta({ fetch, version: config.graphVersion });
+  const apps = createMetaApps({ store, config, log, now });
   const { accounts, tokens } = createAccounts({ store, meta, config, log, now });
+  apps.adoptAccounts();
   if (!getRules) {
     importRulesFile(store, config, log, now);
     getRules = rulesFromStore(store);
   }
   const notifier = createNotifier({ store, config, log, fetch, now });
   const processor = createProcessor({ store, meta, accounts, getRules, notifier, config, log, now, random, sleep });
-  const connector = createConnector({ config, store, meta, accounts, log, now });
-  const panel = createPanel({ config, store, accounts, processor, connector, log, now });
-  const server = createServer({ config, processor, store, accounts, connector, panel, log, getRules, now });
-  return { log, store, meta, accounts, tokens, notifier, processor, connector, panel, server, getRules };
+  const connector = createConnector({ config, store, meta, accounts, apps, box, log, now });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, box, keySource: master.source, log, now });
+  const server = createServer({ config, processor, store, accounts, apps, connector, panel, log, getRules, now });
+  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, connector, panel, server, getRules, version: VERSION };
 }

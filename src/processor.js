@@ -35,12 +35,18 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
   }
 
   // Webhook payload in, one decision per comment. Nothing is sent here: matched comments are queued in SQLite.
-  function ingest(payload) {
+  // `appId` is the Meta app whose secret signed the delivery, when the caller knows it.
+  function ingest(payload, { appId = null } = {}) {
     let queued = 0;
     for (const c of parseComments(payload)) {
       // An account kept from an older install learns its id here.
-      if (c.accountId) accounts.resolve(c.accountId);
+      const account = c.accountId ? accounts.resolve(c.accountId) : null;
       const base = { account_id: c.accountId, comment_id: c.commentId, user_id: c.userId, username: c.username, media_id: c.mediaId };
+      // One app's secret must not speak for an account that was connected through another app.
+      if (appId !== null && account?.app_id != null && account.app_id !== appId) {
+        log("comment", { ...base, level: "warn", decision: "reject", reason: "signed_by_another_app" });
+        continue;
+      }
       const d = decide(c);
       if (!d.status) {
         log("comment", { ...base, decision: d.decision, reason: d.reason });

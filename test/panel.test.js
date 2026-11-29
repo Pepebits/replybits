@@ -1,47 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { MAX_FAILS } from "../src/panel/auth.js";
 import { ACCOUNT, UNIFIED_TOKEN, commentPayload, makeApp } from "./helpers.js";
+import { PASSWORD, panel } from "./panel-helper.js";
 
-const PASSWORD = "correct-horse-battery";
 const OTHER = "17841400000000002";
-
-// A form as a browser sends it: a list value becomes the same field several times.
-const encode = (form) => {
-  const out = new URLSearchParams();
-  for (const [k, v] of Object.entries(form)) for (const x of Array.isArray(v) ? v : [v]) out.append(k, x);
-  return out;
-};
-
-// A tiny browser: keeps the session cookie, never follows redirects, reads the CSRF token out of a page.
-async function panel(t, opts = {}) {
-  const app = makeApp({ rules: null, ...opts, env: { panelPassword: PASSWORD, ...opts.env } });
-  app.server.listen(0, "127.0.0.1");
-  await once(app.server, "listening");
-  t.after(() => app.server.close());
-  const base = `http://127.0.0.1:${app.server.address().port}`;
-  let cookie = "";
-  const request = async (path, { method = "GET", form = null, headers = {} } = {}) => {
-    const res = await fetch(base + path, {
-      method,
-      redirect: "manual",
-      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...headers },
-      body: form ? encode(form).toString() : undefined,
-    });
-    const set = res.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0];
-    return { status: res.status, headers: res.headers, location: res.headers.get("location"), text: await res.text() };
-  };
-  const field = (html, name) => html.match(new RegExp(`name="${name}" value="([^"]+)"`))?.[1] ?? null;
-  const login = async (password = PASSWORD) => {
-    const form = field((await request("/panel/login")).text, "form");
-    return request("/panel/login", { method: "POST", form: { form, password } });
-  };
-  const csrf = async () => field((await request("/panel")).text, "csrf");
-  const post = async (path, form = {}) => request(path, { method: "POST", form: { csrf: await csrf(), ...form } });
-  return { app, base, request, login, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
-}
 
 const RULE = { name: "demo", account_id: "", keywords: "DEMO\ninfo ya", media_id: "", dm_text: "Hola. Tu demo: https://example.test/demo", public_reply: ["Te lo envio", "Mira tus mensajes"], cooldown_days: "30", enabled: "1" };
 
@@ -72,37 +35,107 @@ test("panel: off without PANEL_PASSWORD", async (t) => {
   assert.equal((await p.request("/healthz")).status, 200);
 });
 
-test("panel: the right password opens a session with a signed, HttpOnly cookie", async (t) => {
+test("panel: the password alone opens nothing, the code of the authenticator app does", async (t) => {
   const p = await panel(t);
-  const wrong = await p.login("not-the-password");
+  const wrong = await p.password("not-the-password");
   assert.equal(wrong.status, 401);
   assert.equal(p.cookie(), "");
-  const ok = await p.login();
-  assert.deepEqual([ok.status, ok.location], [303, "/panel"]);
-  assert.match(ok.headers.get("set-cookie"), /^replybits=\d+\.[\w-]+\.[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=43200$/);
+  const first = await p.password();
+  assert.deepEqual([first.status, first.location], [303, "/panel/setup"]); // nobody set up the second step yet
+  assert.match(first.headers.get("set-cookie"), /^replybits=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax$/);
+  for (const path of ["/panel", "/panel/rules", "/panel/settings", "/panel/security"]) assert.deepEqual([(await p.request(path)).status, (await p.request(path)).location], [303, "/panel/setup"], path);
+  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: p.field((await p.request("/panel/setup")).text, "csrf") } })).location, "/panel/setup");
+  assert.equal(p.app.store.rules().length, 0);
+
+  p.dropCookie();
+  const done = await p.login();
+  assert.equal(done.status, 200);
+  assert.equal(p.state.recovery.length, 10);
   const home = await p.request("/panel");
   assert.equal(home.status, 200);
   assert.match(home.text, /<h1>Resumen<\/h1>/);
-  assert.equal(p.app.lines.join("\n").includes(PASSWORD), false);
+  const logs = p.app.lines.join("\n");
+  for (const secret of [PASSWORD, p.state.secret, ...p.state.recovery]) assert.equal(logs.includes(secret), false);
+
+  // From now on: password, then the code.
+  p.dropCookie();
+  const again = await p.password();
+  assert.equal(again.location, "/panel/login/code");
+  assert.equal((await p.request("/panel")).location, "/panel/login/code");
+  const page = (await p.request("/panel/login/code")).text;
+  const bad = await p.request("/panel/login/code", { method: "POST", form: { csrf: p.field(page, "csrf"), code: "000000" } });
+  assert.equal(bad.status, 401);
+  const good = p.code();
+  const ok = await p.request("/panel/login/code", { method: "POST", form: { csrf: p.field(page, "csrf"), code: good } });
+  assert.deepEqual([ok.status, ok.location], [303, "/panel"]);
+  assert.equal((await p.request("/panel")).status, 200);
+  // The same code does not open a second session.
+  p.dropCookie();
+  await p.password();
+  const replay = await p.request("/panel/login/code", { method: "POST", form: { csrf: p.field((await p.request("/panel/login/code")).text, "csrf"), code: good } });
+  assert.equal(replay.status, 401);
+});
+
+test("panel: the session id changes at every step and the password step expires in five minutes", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  p.dropCookie();
+  await p.password();
+  const halfway = p.cookie();
+  const page = (await p.request("/panel/login/code")).text;
+  await p.request("/panel/login/code", { method: "POST", form: { csrf: p.field(page, "csrf"), code: p.code() } });
+  assert.notEqual(p.cookie(), halfway);
+  assert.equal((await p.request("/panel", { headers: { Cookie: halfway } })).location, "/panel/login"); // the old id is gone
+  p.dropCookie();
+  await p.password();
+  p.app.clock.t += 5 * 60_000 + 1;
+  assert.equal((await p.request("/panel/login/code")).location, "/panel/login");
+});
+
+test("panel: a recovery code opens the panel once", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  const [one] = p.state.recovery;
+  const use = async (code) => {
+    p.dropCookie();
+    await p.password();
+    return p.request("/panel/login/recovery", { method: "POST", form: { csrf: p.field((await p.request("/panel/login/code")).text, "csrf"), recovery: code } });
+  };
+  assert.equal((await use("00000-00000")).status, 401);
+  const ok = await use(one.toUpperCase().replace("-", " "));
+  assert.deepEqual([ok.status, ok.location], [303, "/panel/security"]);
+  assert.ok((await p.request("/panel/security")).text.includes("Códigos de recuperación sin usar: 9 de 10."));
+  assert.equal((await use(one)).status, 401);
+  assert.ok(p.app.store.events().some((e) => e.kind === "auth.recovery_used" && e.args.left === 9));
 });
 
 test("panel: behind HTTPS the cookie is Secure and bound to the host", async (t) => {
   const p = await panel(t);
-  const form = p.field((await p.request("/panel/login")).text, "form");
-  const res = await p.request("/panel/login", { method: "POST", form: { form, password: PASSWORD }, headers: { "X-Forwarded-Proto": "https" } });
-  assert.match(res.headers.get("set-cookie"), /^__Host-replybits=.+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
+  const res = await p.password(PASSWORD, { "X-Forwarded-Proto": "https" });
+  assert.match(res.headers.get("set-cookie"), /^__Host-replybits=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Secure$/);
 });
 
-test("panel: a forged, edited or expired cookie is not a session", async (t) => {
+test("panel: a made-up or edited cookie is not a session, and a session ends when idle and after 12 hours", async (t) => {
   const p = await panel(t);
   await p.login();
   const good = p.cookie();
-  const [exp, id, sig] = good.split("=")[1].split(".");
-  for (const bad of [`replybits=${Number(exp) + 1000}.${id}.${sig}`, `replybits=${exp}.${id}x.${sig}`, `replybits=${exp}.${id}.${"A".repeat(sig.length)}`, "replybits=1.2.3", "replybits="]) {
+  const id = good.split("=")[1];
+  for (const bad of [`replybits=${id}x`, `replybits=${id.slice(0, -1)}`, `replybits=${"A".repeat(id.length)}`, "replybits=1.2.3", "replybits="]) {
     assert.equal((await p.request("/panel", { headers: { Cookie: bad } })).status, 303, bad);
   }
-  p.app.clock.t += 12 * 60 * 60_000 + 1;
+  // The database keeps a hash of the id, never the id.
+  assert.equal(JSON.stringify(p.app.store.sessions()).includes(id), false);
+  // Used every 20 minutes it lives on, until the 12 hours are over.
+  for (let i = 0; i < 35; i++) {
+    p.app.clock.t += 20 * 60_000;
+    assert.equal((await p.request("/panel")).status, 200, `after ${i} visits`);
+  }
+  p.app.clock.t += 20 * 60_000 + 1;
   assert.equal((await p.request("/panel")).status, 303);
+  p.dropCookie();
+  await p.login();
+  p.app.clock.t += 30 * 60_000 + 1;
+  assert.equal((await p.request("/panel")).status, 303); // half an hour without use
 });
 
 test("panel: logging out ends the session, even for a copy of the cookie", async (t) => {
@@ -117,13 +150,13 @@ test("panel: logging out ends the session, even for a copy of the cookie", async
 
 test("panel: the login is rate limited per visitor", async (t) => {
   const p = await panel(t);
-  for (let i = 0; i < MAX_FAILS; i++) assert.equal((await p.login("wrong-password-" + i)).status, 401);
-  const blocked = await p.login(); // even the right one has to wait now
+  for (let i = 0; i < MAX_FAILS; i++) assert.equal((await p.password("wrong-password-" + i)).status, 401);
+  const blocked = await p.password(); // even the right one has to wait now
   assert.equal(blocked.status, 429);
   assert.equal(blocked.headers.get("retry-after"), "900");
   assert.equal(p.cookie(), "");
   p.app.clock.t += 15 * 60_000 + 1;
-  assert.equal((await p.login()).status, 303);
+  assert.equal((await p.password()).status, 303);
 });
 
 test("panel: the login form needs its own signed token and the same origin", async (t) => {
@@ -395,7 +428,7 @@ test("accounts: state of each one, the login link, a pasted callback address and
 
   const noEnv = await panel(t, { env: { appId: "", loginConfigId: "" } });
   await noEnv.login();
-  assert.ok((await noEnv.request("/panel/accounts")).text.includes("faltan estas variables: META_APP_ID, META_LOGIN_CONFIG_ID."));
+  assert.ok((await noEnv.request("/panel/accounts")).text.includes("A la app «default» le falta: App ID, Login configuration ID."));
 });
 
 test("the login callback page works without a session and says what happened", async (t) => {

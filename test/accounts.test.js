@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { createApp, databasePath } from "../src/app.js";
-import { makeState } from "../src/server.js";
 import { PENDING_ID } from "../src/accounts.js";
 import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
 
@@ -231,7 +230,7 @@ function loginFetch(shared) {
 test("connect: one login can add several accounts, each subscribed to comments", async () => {
   const fetch = loginFetch([{ id: OTHER, username: "second" }, { id: "17841400000000003", username: "third" }]);
   const app = makeApp({ fetch });
-  const out = await app.connector.complete({ state: makeState(SECRET, app.clock.t), code: "the-code" });
+  const out = await app.connector.complete({ state: app.connector.newState(), code: "the-code" });
   assert.equal(out.ok, true);
   assert.deepEqual(app.accounts.list().map((a) => [a.id, a.username, a.token]), [[ACCOUNT, null, UNIFIED_TOKEN], [OTHER, "second", OTHER_TOKEN], ["17841400000000003", "third", OTHER_TOKEN]]);
   assert.deepEqual(fetch.calls.filter((c) => c.url.includes("/subscribed_apps")).map((c) => c.url.split("?")[0]), [`https://graph.facebook.com/v26.0/${OTHER}/subscribed_apps`, "https://graph.facebook.com/v26.0/17841400000000003/subscribed_apps"]);
@@ -241,12 +240,12 @@ test("connect: one login can add several accounts, each subscribed to comments",
 
 test("connect: a state works once, expires, and an empty login is refused", async () => {
   const app = makeApp({ fetch: loginFetch([]) });
-  const state = makeState(SECRET, app.clock.t);
+  const state = app.connector.newState();
   assert.deepEqual(await app.connector.complete({ state: "1.bad", code: "c" }), { ok: false, status: 403, reason: "bad_state" });
   assert.equal((await app.connector.complete({ state, code: "c" })).reason, "no_account_shared");
   assert.equal((await app.connector.complete({ state, code: "c" })).reason, "bad_state"); // used
-  assert.equal((await app.connector.complete({ state: makeState(SECRET, app.clock.t - 16 * MIN), code: "c" })).reason, "bad_state");
-  assert.equal((await app.connector.complete({ state: makeState(SECRET, app.clock.t), error: "access_denied" })).reason, "denied");
+  assert.equal((await app.connector.complete({ state: app.connector.newState(undefined, app.clock.t - 16 * MIN), code: "c" })).reason, "bad_state");
+  assert.equal((await app.connector.complete({ state: app.connector.newState(), error: "access_denied" })).reason, "denied");
 });
 
 test("connect: reads the code and state out of a pasted callback address", () => {

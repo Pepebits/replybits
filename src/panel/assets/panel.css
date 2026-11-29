@@ -237,3 +237,17 @@ dialog > p { padding: 16px 20px; }
 dialog .actions { padding: 14px 20px; border-top: 2px solid var(--border); }
 
 @media (forced-colors: active) { .badge, .chip { forced-color-adjust: none; } }
+
+/* Two-step sign-in, settings, security */
+input.code { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 0.18em; max-width: 14rem; }
+.qr { margin: 0; }
+.qr svg { display: block; border: 2px solid var(--border); background: #fff; max-width: 100%; height: auto; }
+.secret { font-size: 1rem; overflow-wrap: anywhere; padding: 10px 12px; border: 2px dashed var(--line); user-select: all; }
+.codes { list-style: none; margin: 0; padding: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 8px 16px; border: 2px solid var(--border); background: var(--surface); font-size: 1rem; user-select: all; }
+.way-out { margin-top: 4px; }
+details.card > summary { cursor: pointer; font-weight: 700; min-height: 28px; }
+.card > h3, .form > h3 { margin: 6px 0 0; }
+.card > form + form { border-top: 2px solid var(--line); padding-top: 16px; }
+.form > h2 { justify-self: stretch; }
+/* A heading that is not the first thing in its card: a band between two parts, not over the text before it. */
+.card > :not(input[type="hidden"]) ~ h2 { margin-top: 2px; border-top: 2px solid var(--border); }

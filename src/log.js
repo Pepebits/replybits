@@ -13,7 +13,10 @@ export function createLogger(write = (line) => process.stdout.write(line + "\n")
   const log = (event, fields = {}) => {
     const line = JSON.stringify({ ts: new Date(now()).toISOString(), event, ...fields }, (_k, v) => (typeof v === "string" ? redact(v) : v));
     write(line);
+    if (log.onLine) log.onLine(event, fields);
   };
+  // Set by the error reporter: sees every line after it was written.
+  log.onLine = null;
   // Exact values to hide wherever they show up (app secret, verify token, access tokens).
   log.addSecret = (s) => {
     if (typeof s === "string" && s.length >= 6) secrets.add(s);

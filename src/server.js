@@ -1,6 +1,4 @@
 import { createServer as httpServer } from "node:http";
-import { verifySignature } from "./signature.js";
-import { safeEqual } from "./connect.js";
 import { strings, fill } from "./panel/strings.js";
 
 export { makeState, validState } from "./connect.js";
@@ -25,7 +23,7 @@ function readBody(req) {
   });
 }
 
-export function createServer({ config, processor, store, accounts, connector, panel, log, getRules, now = Date.now }) {
+export function createServer({ config, processor, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
   const send = (res, status, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(status, { "Content-Type": type, "X-Content-Type-Options": "nosniff" });
     res.end(body);
@@ -33,7 +31,9 @@ export function createServer({ config, processor, store, accounts, connector, pa
 
   async function webhook(req, res) {
     const raw = await readBody(req);
-    if (!verifySignature(config.appSecret, raw, req.headers["x-hub-signature-256"])) {
+    // Any of the apps set up here may have signed it.
+    const app = apps.forSignature(raw, req.headers["x-hub-signature-256"]);
+    if (!app) {
       log("webhook", { level: "warn", decision: "reject", reason: "bad_signature" });
       return send(res, 401, "bad signature");
     }
@@ -46,7 +46,7 @@ export function createServer({ config, processor, store, accounts, connector, pa
     }
     store.setSetting("webhook_at", now());
     // Stored before the 200, so a comment Meta was told we have is never lost. Sending happens after.
-    const queued = processor.ingest(payload);
+    const queued = processor.ingest(payload, { appId: app.id });
     send(res, 200, "ok");
     if (queued) processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) }));
   }
@@ -58,7 +58,7 @@ export function createServer({ config, processor, store, accounts, connector, pa
     const message = out.ok
       ? fill(t.callback.ok, { names: out.accounts.map((a) => (a.username ? `@${a.username}` : a.id)).join(", ") })
       : fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail });
-    panel.message(res, out.ok ? 200 : out.status, { title: t.callback.title, message, isError: !out.ok, link: panel.enabled ? { href: "/panel/accounts", label: t.callback.panel } : null });
+    panel.message(res, out.ok ? 200 : out.status, { title: t.callback.title, message, isError: !out.ok, link: panel.enabled() ? { href: "/panel/accounts", label: t.callback.panel } : null });
   }
 
   function health() {
@@ -76,7 +76,7 @@ export function createServer({ config, processor, store, accounts, connector, pa
     });
     // The top-level `token` sums the accounts up: one bad token is enough to say so.
     const token = !list.some((a) => a.token !== "missing") ? "missing" : list.some((a) => a.token === "invalid") ? "invalid" : "ok";
-    const body = { ok: true, dry_run: config.dryRun, rules: getRules().length, token, queued: store.queued(), accounts: list, notifications_pending: store.pendingNotifications() };
+    const body = { ok: true, dry_run: config.dryRun, rules: getRules().length, apps: apps.list().length, token, queued: store.queued(), accounts: list, notifications_pending: store.pendingNotifications() };
     const at = Number(store.getSetting("webhook_at") ?? 0);
     if (at) body.last_webhook = new Date(at).toISOString();
     if (processor.heldUntil() > now()) body.held_until = new Date(processor.heldUntil()).toISOString();
@@ -89,14 +89,14 @@ export function createServer({ config, processor, store, accounts, connector, pa
       if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, JSON.stringify(health()), "application/json");
       if (url.pathname === "/webhook" && req.method === "GET") {
         // Meta's check when the webhook is saved: echo hub.challenge if the verify token is ours.
-        const ok = url.searchParams.get("hub.mode") === "subscribe" && safeEqual(url.searchParams.get("hub.verify_token") ?? "", config.verifyToken);
+        const ok = url.searchParams.get("hub.mode") === "subscribe" && apps.knowsVerifyToken(url.searchParams.get("hub.verify_token") ?? "");
         log("webhook_verify", { decision: ok ? "accept" : "reject" });
         return ok ? send(res, 200, url.searchParams.get("hub.challenge") ?? "") : send(res, 403, "forbidden");
       }
       if (url.pathname === "/webhook" && req.method === "POST") return await webhook(req, res);
       if (url.pathname === "/auth/callback" && req.method === "GET") return await authCallback(url, res);
-      if (panel.enabled && (url.pathname === "/panel" || url.pathname.startsWith("/panel/"))) return await panel.handle(req, res, url);
-      if (panel.enabled && url.pathname === "/" && req.method === "GET") {
+      if (panel.enabled() && (url.pathname === "/panel" || url.pathname.startsWith("/panel/"))) return await panel.handle(req, res, url);
+      if (panel.enabled() && url.pathname === "/" && req.method === "GET") {
         res.writeHead(302, { Location: "/panel" });
         return res.end();
       }
