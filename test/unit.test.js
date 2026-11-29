@@ -7,6 +7,7 @@ import { classify, MetaError } from "../src/meta.js";
 import { createLogger } from "../src/log.js";
 import { makeState, validState } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
+import { deviceLabel } from "../src/panel/views.js";
 import { ACCOUNT, RULES, SECRET, commentPayload } from "./helpers.js";
 
 test("signature: accepts the HMAC of the raw body, refuses anything else", () => {
@@ -137,4 +138,24 @@ test("rules: the draw follows the weights", () => {
   const counts = { a: 0, b: 0 };
   for (let i = 0; i < 4000; i++) counts[pickVariant(list, random)]++;
   assert.ok(Math.abs(counts.a / 4000 - 0.75) < 0.03, JSON.stringify(counts));
+});
+
+test("panel: a User-Agent becomes a short browser and system label", () => {
+  const ua = {
+    mac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    iphone: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+    edge: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    firefox: "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    android: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    chromeIos: "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1",
+  };
+  assert.equal(deviceLabel(ua.mac), "Chrome · macOS");
+  assert.equal(deviceLabel(ua.iphone), "Safari · iPhone");
+  assert.equal(deviceLabel(ua.edge), "Edge · Windows");
+  assert.equal(deviceLabel(ua.firefox), "Firefox · Linux");
+  assert.equal(deviceLabel(ua.android), "Chrome · Android");
+  assert.equal(deviceLabel(ua.chromeIos), "Chrome · iPad");
+  assert.equal(deviceLabel("curl/8.7.1"), "curl/8.7.1");
+  assert.equal(deviceLabel("x".repeat(60)), `${"x".repeat(39)}…`);
+  assert.equal(deviceLabel(null), "");
 });

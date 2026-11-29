@@ -33,6 +33,37 @@ const badge = (kind, label) => html`<span class="badge badge-${kind}">${label}</
 const statusBadge = (s) => badge(s, t.status[s] ?? s);
 const csrfField = (csrf) => html`<input type="hidden" name="csrf" value="${csrf}">`;
 
+// A User-Agent as a person reads it: "Mozilla/5.0 (iPhone; …) … Safari/604.1" -> "Safari · iPhone". One that says
+// nothing known comes back cut to 40 characters.
+export function deviceLabel(ua) {
+  const s = String(ua ?? "").trim();
+  if (!s) return "";
+  const app = [
+    [/Edg(A|iOS)?\//, "Edge"],
+    [/OPR\/|Opera/, "Opera"],
+    [/SamsungBrowser\//, "Samsung Internet"],
+    [/Firefox\/|FxiOS\//, "Firefox"],
+    [/Chrome\/|CriOS\/|Chromium\//, "Chrome"],
+    [/Version\/[\d.]+.*Safari\//, "Safari"],
+  ].find(([re]) => re.test(s))?.[1];
+  const os = [
+    [/iPhone/, "iPhone"],
+    [/iPad/, "iPad"],
+    [/Android/, "Android"],
+    [/CrOS/, "ChromeOS"],
+    [/Windows/, "Windows"],
+    [/Macintosh|Mac OS X/, "macOS"],
+    [/Linux/, "Linux"],
+  ].find(([re]) => re.test(s))?.[1];
+  if (app || os) return [app, os].filter(Boolean).join(" · ");
+  return s.length > 40 ? `${s.slice(0, 39)}…` : s;
+}
+// The short label, with the whole string one tap away when they differ.
+const browser = (ua) => {
+  const label = deviceLabel(ua);
+  return !label || label === String(ua).trim() ? label : html`<details class="ua"><summary>${label}</summary><p class="mono">${ua}</p></details>`;
+};
+
 // `bare` is a signed-in step that is not the panel yet: no menu, only a way out.
 function page({ title, body, nav = null, csrf = null, dryRun = false, flash = null, error = null, narrow = false, bare = false }) {
   const link = (key, href) => html`<li><a href="${href}"${nav === key ? raw(' aria-current="page"') : ""}>${t.nav[key]}</a></li>`;
@@ -59,17 +90,19 @@ ${
     ? html`<nav aria-label="${t.nav.label}"><ul>
 ${link("home", BASE)}${link("accounts", `${BASE}/accounts`)}${link("rules", `${BASE}/rules`)}${link("log", `${BASE}/log`)}${link("simulator", `${BASE}/simulator`)}${link("settings", `${BASE}/settings`)}${link("security", `${BASE}/security`)}
 </ul></nav>
-<form class="logout" method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.nav.logout}</button></form>`
+<form class="logout" method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn">${t.nav.logout}</button></form>`
     : ""
 }
 </header>
 <div class="main">
+<main id="main">
 <div class="topbar"><h1>${title}</h1>${csrf && !bare ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
-<main id="main" class="content">
+<div class="content">
 ${dryRun && csrf && !bare ? html`<p class="notice notice-warn">${t.dryRun.note}</p>` : ""}
 ${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
 ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
 ${body}
+</div>
 </main>
 <footer class="foot">
 <span>© ${new Date().getFullYear()} ${t.brand}</span>
@@ -112,7 +145,7 @@ const codeInput = (id, name, label, { autofocus = false, describedBy = null } = 
 <label for="${id}">${label}</label>
 <input type="text" id="${id}" name="${name}" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" required autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"${attr("autofocus", autofocus)}${describedBy ? raw(` aria-describedby="${describedBy}"`) : ""}>
 </div>`;
-const wayOut = (csrf) => html`<form method="post" action="${BASE}/logout" class="way-out">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.login2.cancel}</button></form>`;
+const wayOut = (csrf) => html`<form method="post" action="${BASE}/logout" class="way-out">${csrfField(csrf)}<button type="submit" class="btn">${t.login2.cancel}</button></form>`;
 
 export const loginCodePage = ({ csrf, error = null, recoveryOpen = false }) =>
   page({
@@ -163,7 +196,7 @@ ${csrfField(csrf)}
 ${codeInput("code", "code", t.setup.code, { autofocus: true })}
 <button type="submit" class="btn btn-primary">${t.setup.submit}</button>
 </form>
-<form method="post" action="${BASE}/setup/cancel" class="way-out">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.setup.cancel}</button></form>`,
+<form method="post" action="${BASE}/setup/cancel" class="way-out">${csrfField(csrf)}<button type="submit" class="btn">${t.setup.cancel}</button></form>`,
   });
 
 // Right after the second step is set up there is a new session and no menu yet (`first`).
@@ -183,27 +216,43 @@ export const recoveryCodesPage = ({ csrf = null, dryRun = false, codes, first = 
 
 // ---------- shared pieces ----------
 
+// A cell for dataTable(): `head` makes it the row's header, `cls` its class.
+const cell = (v, cls = "", head = false) => ({ v, cls, head });
+const ACTIONS = "cell-actions";
+
+// A data table in a focusable scroller. Where it is narrow, CSS shows each row as a card with the column name before
+// each value (data-label). Changing `display` drops table semantics in some browsers, so the roles are explicit.
+function dataTable({ id, caption, cols, rows }) {
+  const one = (c, i) => {
+    const cls = c.cls ? raw(` class="${c.cls}"`) : "";
+    return c.head ? html`<th scope="row" role="rowheader"${cls}>${c.v}</th>` : html`<td role="cell" data-label="${cols[i]}"${cls}>${c.v}</td>`;
+  };
+  return html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="${id}">
+<table role="table">
+<caption id="${id}" class="sr-only">${caption}</caption>
+<thead role="rowgroup"><tr role="row">${cols.map((c) => html`<th scope="col" role="columnheader">${c}</th>`)}</tr></thead>
+<tbody role="rowgroup">
+${rows.map((r) => html`<tr role="row">${r.map(one)}</tr>\n`)}</tbody>
+</table>
+</div>`;
+}
+
 function logTable(rows, accounts, id) {
   if (!rows.length) return html`<p class="empty">${t.log.none}</p>`;
   const byId = new Map(accounts.map((a) => [a.id, a]));
-  return html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="${id}">
-<table>
-<caption id="${id}" class="sr-only">${t.log.caption}</caption>
-<thead><tr><th scope="col">${t.log.when}</th><th scope="col">${t.log.account}</th><th scope="col">${t.log.from}</th><th scope="col">${t.log.comment}</th><th scope="col">${t.log.rule}</th><th scope="col">${t.log.decision}</th></tr></thead>
-<tbody>
-${rows.map(
-  (c) => html`<tr>
-<td class="nowrap">${when(c.created_at)}</td>
-<td class="nowrap">${byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : (c.account_id ?? "")}</td>
-<td class="nowrap">${c.username ? `@${c.username}` : c.user_id}</td>
-<td class="text">${c.text ?? html`<span class="muted">${t.log.textGone}</span>`}</td>
-<td>${c.rule ?? html`<span class="muted">${t.log.noRule}</span>`}</td>
-<td>${statusBadge(c.status)}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}</td>
-</tr>`,
-)}
-</tbody>
-</table>
-</div>`;
+  return dataTable({
+    id,
+    caption: t.log.caption,
+    cols: [t.log.when, t.log.account, t.log.from, t.log.comment, t.log.rule, t.log.decision],
+    rows: rows.map((c) => [
+      cell(when(c.created_at), "nowrap"),
+      cell(byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : (c.account_id ?? ""), "nowrap"),
+      cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
+      cell(c.text ?? html`<span class="muted">${t.log.textGone}</span>`, "text"),
+      cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
+      cell(html`${statusBadge(c.status)}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
+    ]),
+  });
 }
 
 const tokenBadge = (state) => badge(`token-${state}`, { ok: t.accounts.tokenOk, invalid: t.accounts.tokenInvalid, missing: t.accounts.tokenMissing }[state]);
@@ -214,7 +263,7 @@ function confirmDialog({ id, title, body, action, csrf, confirm, cancel }) {
 <p>${body}</p>
 <div class="actions">
 <form method="dialog"><button type="submit" class="btn" autofocus>${cancel}</button></form>
-<form method="post" action="${action}">${csrfField(csrf)}<button type="submit" class="btn btn-danger">${confirm}</button></form>
+<form method="post" action="${action}">${csrfField(csrf)}<button type="submit" class="btn btn-danger btn-solid">${confirm}</button></form>
 </div>
 </dialog>`;
 }
@@ -249,7 +298,7 @@ ${i < list.length && list.length > 1 ? html`<span class="hint">${fill(t.rules.ch
 </div>
 </div>`,
 )}
-<button type="button" class="btn btn-small" data-add-variant hidden>${add}</button>
+<button type="button" class="btn" data-add-variant hidden>${add}</button>
 </fieldset>`;
 }
 
@@ -291,18 +340,19 @@ ${logTable(recent, accounts, "cap-recent")}
 
 export function accountsPage({ csrf, dryRun, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
   const ready = links.filter((l) => l.url);
-  const rows = accounts.map(
-    (a) => html`<tr>
-<th scope="row" class="nowrap">${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}</th>
-<td class="mono">${a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id}</td>
-<td>${tokenBadge(a.tokenState)}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}</td>
-<td class="nowrap">${fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget })}</td>
-<td>${a.queued}</td>
-<td class="nowrap">${when(a.connected_at)}</td>
-<td><button type="button" class="btn btn-small" commandfor="rm-${a.id}" command="show-modal">${t.accounts.remove}</button>
-${confirmDialog({ id: `rm-${a.id}`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, csrf, confirm: t.accounts.remove, cancel: t.accounts.cancel })}</td>
-</tr>`,
-  );
+  const rows = accounts.map((a) => [
+    cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
+    cell(a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id, "mono"),
+    cell(html`${tokenBadge(a.tokenState)}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
+    cell(fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget }), "nowrap"),
+    cell(a.queued),
+    cell(when(a.connected_at), "nowrap"),
+    cell(
+      html`<div class="row-actions"><button type="button" class="btn btn-danger" commandfor="rm-${a.id}" command="show-modal">${t.accounts.remove}</button></div>
+${confirmDialog({ id: `rm-${a.id}`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, csrf, confirm: t.accounts.remove, cancel: t.accounts.cancel })}`,
+      ACTIONS,
+    ),
+  ]);
   return page({
     title: t.accounts.title,
     nav: "accounts",
@@ -312,13 +362,12 @@ ${confirmDialog({ id: `rm-${a.id}`, title: fill(t.accounts.removeTitle, { name: 
     error,
     body: html`${
       accounts.length
-        ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-accounts">
-<table>
-<caption id="cap-accounts" class="sr-only">${t.accounts.title}</caption>
-<thead><tr><th scope="col">${t.accounts.account}</th><th scope="col">${t.accounts.id}</th><th scope="col">${t.accounts.token}</th><th scope="col">${t.accounts.lastHour}</th><th scope="col">${t.accounts.queued}</th><th scope="col">${t.accounts.connected}</th><th scope="col">${t.accounts.actions}</th></tr></thead>
-<tbody>${rows}</tbody>
-</table>
-</div>`
+        ? dataTable({
+            id: "cap-accounts",
+            caption: t.accounts.title,
+            cols: [t.accounts.account, t.accounts.id, t.accounts.token, t.accounts.lastHour, t.accounts.queued, t.accounts.connected, t.accounts.actions],
+            rows,
+          })
         : html`<p class="empty">${t.accounts.none}</p>`
     }
 <section id="connect" aria-labelledby="h-connect" class="card">
@@ -363,29 +412,27 @@ export function rulesPage({ csrf, dryRun, rules, accounts, flash = null, error =
     body: html`<p><a class="btn btn-primary" href="${BASE}/rules/new">${t.rules.new}</a></p>
 ${
   rules.length
-    ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-rules">
-<table>
-<caption id="cap-rules" class="sr-only">${t.rules.title}</caption>
-<thead><tr><th scope="col">${t.rules.name}</th><th scope="col">${t.rules.keywords}</th><th scope="col">${t.rules.account}</th><th scope="col">${t.rules.media}</th><th scope="col">${t.rules.dm}</th><th scope="col">${t.rules.enabled}</th><th scope="col">${t.rules.actions}</th></tr></thead>
-<tbody>
-${rules.map(
-  (r) => html`<tr>
-<th scope="row"><a href="${BASE}/rules/${r.id}">${r.name}</a></th>
-<td>${r.keywords.map((k) => html`<span class="chip">${k}</span>`)}</td>
-<td class="nowrap">${who(r)}</td>
-<td class="mono">${r.media_id ?? t.rules.allMedia}</td>
-<td class="text">${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}</td>
-<td>${badge(r.enabled ? "on" : "off", r.enabled ? t.rules.on : t.rules.off)}</td>
-<td><div class="row-actions">
-<form method="post" action="${BASE}/rules/${r.id}/toggle">${csrfField(csrf)}<button type="submit" class="btn btn-small">${r.enabled ? t.rules.turnOff : t.rules.turnOn}</button></form>
-<button type="button" class="btn btn-small" commandfor="del-${r.id}" command="show-modal">${t.rules.delete}</button>
+    ? dataTable({
+        id: "cap-rules",
+        caption: t.rules.title,
+        cols: [t.rules.name, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.enabled, t.rules.actions],
+        rows: rules.map((r) => [
+          cell(html`<a href="${BASE}/rules/${r.id}">${r.name}</a>`, "", true),
+          cell(r.keywords.map((k) => html`<span class="chip">${k}</span>`)),
+          cell(who(r), "nowrap"),
+          cell(r.media_id ?? t.rules.allMedia, "mono"),
+          cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
+          cell(badge(r.enabled ? "on" : "off", r.enabled ? t.rules.on : t.rules.off)),
+          cell(
+            html`<div class="row-actions">
+<form method="post" action="${BASE}/rules/${r.id}/toggle">${csrfField(csrf)}<button type="submit" class="btn">${r.enabled ? t.rules.turnOff : t.rules.turnOn}</button></form>
+<button type="button" class="btn btn-danger" commandfor="del-${r.id}" command="show-modal">${t.rules.delete}</button>
 </div>
-${confirmDialog({ id: `del-${r.id}`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, action: `${BASE}/rules/${r.id}/delete`, csrf, confirm: t.rules.delete, cancel: t.rules.cancel })}</td>
-</tr>`,
-)}
-</tbody>
-</table>
-</div>`
+${confirmDialog({ id: `del-${r.id}`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, action: `${BASE}/rules/${r.id}/delete`, csrf, confirm: t.rules.delete, cancel: t.rules.cancel })}`,
+            ACTIONS,
+          ),
+        ]),
+      })
     : html`<p class="empty">${t.rules.none}</p>`
 }
 <section aria-labelledby="h-import" class="card">
@@ -420,7 +467,7 @@ export function ruleFormPage({ csrf, dryRun, rule, accounts, errors = {}, isNew 
     csrf,
     dryRun,
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
-    body: html`<form method="post" action="${isNew ? `${BASE}/rules` : `${BASE}/rules/${rule.id}`}" class="card form form-wide">
+    body: html`<form method="post" action="${isNew ? `${BASE}/rules` : `${BASE}/rules/${rule.id}`}" class="card form">
 ${csrfField(csrf)}
 <div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
@@ -452,10 +499,7 @@ ${variantGroup({ key: "public", name: "public_reply", legend: t.rules.publicRepl
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
 <span id="cooldown-hint" class="hint">${t.rules.cooldownHint}</span>${e("cooldown")}
 </div>
-<div class="check">
-<input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}>
-<label for="enabled">${t.rules.enabled}</label>
-</div>
+<label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
 <div class="actions actions-start">
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>
 <a class="btn" href="${BASE}/rules">${t.rules.cancel}</a>
@@ -530,7 +574,7 @@ ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.leng
     csrf,
     dryRun,
     body: html`<p>${s.intro}</p>
-<form method="post" action="${BASE}/simulator" class="card form form-wide">
+<form method="post" action="${BASE}/simulator" class="card form">
 ${csrfField(csrf)}
 <div class="field">
 <label for="text">${s.text} <span aria-hidden="true">*</span></label>
@@ -575,23 +619,24 @@ const NO_FILL = ' autocomplete="off" autocorrect="off" autocapitalize="none" spe
 function secretInput({ id, label, state, hint = "", error = null, clearable = true }) {
   const stored = state?.configured ? `${fill(t.settings.secretSet, { hint: state.hint })} ${t.settings.secretKeep}` : t.settings.secretNone;
   return html`${input({ id, label, type: "password", hint: `${hint} ${stored}`.trim(), error, extra: NO_FILL })}${
-    state?.configured && clearable ? html`<div class="check"><input type="checkbox" id="clear_${id}" name="clear_${id}" value="1"><label for="clear_${id}">${t.settings.clear}: ${label}</label></div>` : ""
+    state?.configured && clearable ? html`<label class="check"><input type="checkbox" id="clear_${id}" name="clear_${id}" value="1"><span>${t.settings.clear}: ${label}</span></label>` : ""
   }`;
 }
 
 export function settingsPage({ csrf, dryRun, values, apps, keySource, webhookUrl, reporting, errors = {}, typed = {}, flash = null, error = null }) {
   const v = (key) => typed[key] ?? values[key].value ?? "";
   const s = t.settings;
-  const appRows = apps.map(
-    (a) => html`<tr>
-<th scope="row">${a.name}</th>
-<td class="mono">${a.appId}</td>
-<td>${a.accounts}</td>
-<td><div class="row-actions"><a class="btn btn-small" href="${BASE}/settings/apps/${a.id}">${t.apps.edit}</a>
-<button type="button" class="btn btn-small" commandfor="rm-app-${a.id}" command="show-modal">${t.apps.remove}</button></div>
-${confirmDialog({ id: `rm-app-${a.id}`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, action: `${BASE}/settings/apps/${a.id}/delete`, csrf, confirm: t.apps.remove, cancel: t.apps.cancel })}</td>
-</tr>`,
-  );
+  const appRows = apps.map((a) => [
+    cell(a.name, "", true),
+    cell(a.appId, "mono"),
+    cell(a.accounts),
+    cell(
+      html`<div class="row-actions"><a class="btn" href="${BASE}/settings/apps/${a.id}">${t.apps.edit}</a>
+<button type="button" class="btn btn-danger" commandfor="rm-app-${a.id}" command="show-modal">${t.apps.remove}</button></div>
+${confirmDialog({ id: `rm-app-${a.id}`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, action: `${BASE}/settings/apps/${a.id}/delete`, csrf, confirm: t.apps.remove, cancel: t.apps.cancel })}`,
+      ACTIONS,
+    ),
+  ]);
   return page({
     title: s.title,
     nav: "settings",
@@ -599,38 +644,29 @@ ${confirmDialog({ id: `rm-app-${a.id}`, title: fill(t.apps.removeTitle, { name: 
     dryRun,
     flash,
     error,
-    body: html`<form id="behaviour" method="post" action="${BASE}/settings/behaviour" class="card form form-wide">
+    body: html`<form id="behaviour" method="post" action="${BASE}/settings/behaviour" class="card form">
 ${csrfField(csrf)}
 <h2>${s.behaviour.title}</h2>
-<div class="check">
-<input type="checkbox" id="dryRun" name="dryRun" value="1"${attr("checked", typed.dryRun === undefined ? values.dryRun.value : typed.dryRun === "1")} aria-describedby="dryRun-hint">
-<label for="dryRun">${s.behaviour.dryRun}</label>
-</div>
+<label class="check"><input type="checkbox" id="dryRun" name="dryRun" value="1"${attr("checked", typed.dryRun === undefined ? values.dryRun.value : typed.dryRun === "1")} aria-describedby="dryRun-hint"><span>${s.behaviour.dryRun}</span></label>
 <span id="dryRun-hint" class="hint">${s.behaviour.dryRunHint}</span>
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: s.behaviour.retentionDaysHint, error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
 <button type="submit" class="btn btn-primary">${s.save}</button>
 </form>
 
-<section id="apps" class="card" aria-labelledby="h-apps">
+<section id="apps" class="card">
 <h2 id="h-apps">${t.apps.title}</h2>
 <p>${t.apps.intro}</p>
 ${
   apps.length
-    ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-apps">
-<table>
-<caption id="cap-apps" class="sr-only">${t.apps.title}</caption>
-<thead><tr><th scope="col">${t.apps.name}</th><th scope="col">${t.apps.appId}</th><th scope="col">${t.apps.accounts}</th><th scope="col">${t.apps.actions}</th></tr></thead>
-<tbody>${appRows}</tbody>
-</table>
-</div>`
+    ? dataTable({ id: "cap-apps", caption: t.apps.title, cols: [t.apps.name, t.apps.appId, t.apps.accounts, t.apps.actions], rows: appRows })
     : html`<p class="notice notice-warn">${t.apps.none}</p>`
 }
-${webhookUrl ? html`<p class="hint">Webhook: <span class="mono">${webhookUrl}</span></p>` : ""}
+${webhookUrl ? html`<p class="hint">Webhook: <span class="mono url">${webhookUrl}</span></p>` : ""}
 <p><a class="btn" href="${BASE}/settings/apps/new">${t.apps.add}</a></p>
 </section>
 
-<form id="notify" method="post" action="${BASE}/settings/notify" class="card form form-wide">
+<form id="notify" method="post" action="${BASE}/settings/notify" class="card form">
 ${csrfField(csrf)}
 <h2>${s.notify.title}</h2>
 <p>${s.notify.intro}</p>
@@ -644,7 +680,7 @@ ${input({ id: "telegramChatId", label: s.notify.telegramChat, value: v("telegram
 <div id="errors" class="card">
 <h2>${s.errors.title} ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}</h2>
 <p>${s.errors.intro}</p>
-<form method="post" action="${BASE}/settings/errors" class="form form-wide">
+<form method="post" action="${BASE}/settings/errors" class="form">
 ${csrfField(csrf)}
 ${secretInput({ id: "errorDsn", label: s.errors.dsn, state: values.errorDsn, hint: s.errors.dsnHint, error: errors.errorDsn })}
 <button type="submit" class="btn btn-primary">${s.save}</button>
@@ -669,7 +705,7 @@ export function appFormPage({ csrf, dryRun, app, errors = {}, isNew, webhookUrl,
     csrf,
     dryRun,
     error: Object.keys(errors).length ? t.settings.notSaved : null,
-    body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card form form-wide">
+    body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card form">
 ${csrfField(csrf)}
 ${input({ id: "name", label: a.name, value: app.name, hint: a.nameHint, error: errors.name, extra: ' maxlength="60" autocomplete="off"', required: true })}
 ${input({ id: "app_id", label: a.appId, value: app.appId, hint: a.appIdHint, error: errors.appId, extra: ` inputmode="numeric" pattern="[0-9]+"${NO_FILL}`, required: true })}
@@ -689,15 +725,13 @@ const CODE = ' class="code" inputmode="numeric" autocomplete="one-time-code" pat
 
 export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKey, recoveryLeft, events, errors = {}, flash = null, error = null }) {
   const s = t.security;
-  const sessionRows = sessions.map(
-    (x) => html`<tr>
-<td class="mono">${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}</td>
-<td class="text">${x.userAgent ?? ""}</td>
-<td class="nowrap">${when(x.createdAt)}</td>
-<td class="nowrap">${when(x.lastSeen)}</td>
-<td><form method="post" action="${BASE}/security/sessions/${x.key}/delete">${csrfField(csrf)}<button type="submit" class="btn btn-small">${s.close}</button></form></td>
-</tr>`,
-  );
+  const sessionRows = sessions.map((x) => [
+    cell(html`${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}`, "mono"),
+    cell(browser(x.userAgent)),
+    cell(when(x.createdAt), "nowrap"),
+    cell(when(x.lastSeen), "nowrap"),
+    cell(html`<form method="post" action="${BASE}/security/sessions/${x.key}/delete" class="row-actions">${csrfField(csrf)}<button type="submit" class="btn btn-danger">${s.close}</button></form>`, ACTIONS),
+  ]);
   return page({
     title: s.title,
     nav: "security",
@@ -705,7 +739,7 @@ export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKe
     dryRun,
     flash,
     error,
-    body: html`<form method="post" action="${BASE}/security/password" class="card form form-wide">
+    body: html`<form method="post" action="${BASE}/security/password" class="card form">
 ${csrfField(csrf)}
 <h2>${s.passwordTitle}</h2>
 ${input({ id: "current", label: s.current, type: "password", error: errors.current, extra: ' autocomplete="current-password"', required: true })}
@@ -720,13 +754,13 @@ ${
   twoStep
     ? html`<p>${fill(s.recoveryLeft, { n: recoveryLeft, total: 10 })}</p>
 ${recoveryLeft <= 3 ? html`<p class="notice notice-warn">${s.recoveryLow}</p>` : ""}
-<form method="post" action="${BASE}/security/recovery" class="form form-wide">
+<form method="post" action="${BASE}/security/recovery" class="form">
 ${csrfField(csrf)}
 <h3>${s.recoveryNew}</h3>
 ${input({ id: "recovery-code", name: "code", label: s.code, hint: s.recoveryNewHint, error: errors.recoveryCode, extra: CODE, required: true })}
 <button type="submit" class="btn">${s.recoveryNew}</button>
 </form>
-<form method="post" action="${BASE}/security/authenticator" class="form form-wide">
+<form method="post" action="${BASE}/security/authenticator" class="form">
 ${csrfField(csrf)}
 <h3>${s.replaceTitle}</h3>
 <p class="hint">${s.replaceHint}</p>
@@ -734,17 +768,17 @@ ${input({ id: "replace-password", name: "password", label: s.password, type: "pa
 ${input({ id: "replace-code", name: "code", label: s.code, error: errors.replace, extra: CODE, required: true })}
 <button type="submit" class="btn">${s.replaceSubmit}</button>
 </form>
-<form method="post" action="${BASE}/security/two-step/off" class="form form-wide">
+<form method="post" action="${BASE}/security/two-step/off" class="form">
 ${csrfField(csrf)}
 <h3>${s.offTitle}</h3>
 <p class="hint">${s.offHint}</p>
 ${input({ id: "off-password", name: "password", label: s.password, type: "password", extra: ' autocomplete="current-password"', required: true })}
 ${input({ id: "off-code", name: "code", label: s.code, error: errors.off, extra: CODE, required: true })}
-<button type="submit" class="btn btn-danger">${s.offSubmit}</button>
+<button type="submit" class="btn btn-danger btn-solid">${s.offSubmit}</button>
 </form>`
     : html`<p class="notice notice-warn">${s.twoOffNote}</p>
 <p>${s.onIntro}</p>
-<form method="post" action="${BASE}/security/authenticator" class="form form-wide">
+<form method="post" action="${BASE}/security/authenticator" class="form">
 ${csrfField(csrf)}
 ${input({ id: "replace-password", name: "password", label: s.password, type: "password", error: errors.replace, extra: ' autocomplete="current-password"', required: true })}
 <button type="submit" class="btn btn-primary">${s.onSubmit}</button>
@@ -752,31 +786,24 @@ ${input({ id: "replace-password", name: "password", label: s.password, type: "pa
 }
 </section>
 
-<section class="card" aria-labelledby="h-sessions">
+<section class="card">
 <h2 id="h-sessions">${s.sessionsTitle}</h2>
-<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-sessions">
-<table>
-<caption id="cap-sessions" class="sr-only">${s.sessionsTitle}</caption>
-<thead><tr><th scope="col">${s.sessionFrom}</th><th scope="col">${s.sessionBrowser}</th><th scope="col">${s.sessionStarted}</th><th scope="col">${s.sessionSeen}</th><th scope="col">${t.accounts.actions}</th></tr></thead>
-<tbody>${sessionRows}</tbody>
-</table>
-</div>
+${dataTable({ id: "cap-sessions", caption: s.sessionsTitle, cols: [s.sessionFrom, s.sessionBrowser, s.sessionStarted, s.sessionSeen, t.accounts.actions], rows: sessionRows })}
 <p class="hint">${s.sessionsNote}</p>
-${sessions.length > 1 ? html`<form method="post" action="${BASE}/security/sessions/others">${csrfField(csrf)}<button type="submit" class="btn">${s.closeOthers}</button></form>` : ""}
+${sessions.length > 1 ? html`<form method="post" action="${BASE}/security/sessions/others">${csrfField(csrf)}<button type="submit" class="btn btn-danger">${s.closeOthers}</button></form>` : ""}
 </section>
 
-<section class="card" aria-labelledby="h-history">
+<section class="card">
 <h2 id="h-history">${s.historyTitle}</h2>
 <p class="hint">${s.historyNote}</p>
 ${
   events.length
-    ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-history">
-<table>
-<caption id="cap-history" class="sr-only">${s.historyTitle}</caption>
-<thead><tr><th scope="col">${s.when}</th><th scope="col">${s.what}</th><th scope="col">${s.from}</th></tr></thead>
-<tbody>${events.map((e) => html`<tr><td class="nowrap">${when(e.at)}</td><td>${fill(t.events[e.kind] ?? e.kind, e.args)}</td><td class="mono">${e.ip ?? html`<span class="muted">${s.system}</span>`}</td></tr>`)}</tbody>
-</table>
-</div>`
+    ? dataTable({
+        id: "cap-history",
+        caption: s.historyTitle,
+        cols: [s.when, s.what, s.from],
+        rows: events.map((e) => [cell(when(e.at), "nowrap"), cell(fill(t.events[e.kind] ?? e.kind, e.args)), cell(e.ip ?? html`<span class="muted">${s.system}</span>`, "mono")]),
+      })
     : html`<p class="empty">${s.historyNone}</p>`
 }
 </section>`,

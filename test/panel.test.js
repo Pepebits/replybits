@@ -378,7 +378,7 @@ test("log and summary: comments, decisions, filters and the four numbers", async
   assert.ok(home.includes("2 simuladas en modo prueba"));
   assert.ok(home.includes("Modo prueba"));
 
-  const rowsOf = (html) => [...html.matchAll(/<td class="text">(.*?)<\/td>/g)].map((m) => m[1]);
+  const rowsOf = (html) => [...html.matchAll(/<td [^>]*class="text">(.*?)<\/td>/g)].map((m) => m[1]);
   const all = (await p.request("/panel/log")).text;
   assert.deepEqual(rowsOf(all), ["demo porfa", "demo", "que bonito &lt;b&gt;todo&lt;/b&gt;", "quiero la DEMO"]);
   assert.ok(all.includes("4 comentarios"));
