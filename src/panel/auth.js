@@ -303,6 +303,13 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       // Kept as a keyed hash: a copy of the database without the key cannot be searched for the codes.
       useRecoveryCode: (code) => cleanRecovery(code).length === 10 && store.useRecoveryCode(box.mac("recovery-code", cleanRecovery(code)), now()),
       recoveryLeft: () => store.recoveryCodesLeft(),
+      // Back to the password alone. The sessions stay: whoever asks for this has just proved both steps.
+      disable() {
+        store.deleteSetting("totp_secret");
+        store.deleteSetting("totp_pending");
+        store.deleteSetting("totp_last_step");
+        store.replaceRecoveryCodes([]);
+      },
       // From the command line, when the phone and the recovery codes are gone.
       reset() {
         store.deleteSetting("totp_secret");

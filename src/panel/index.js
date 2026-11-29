@@ -102,6 +102,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "security.password": t.security.passwordChanged,
     "security.session": t.security.sessionClosed,
     "security.others": t.security.othersClosed,
+    "security.off": t.security.twoOffDone,
   };
   const ERR = { "apps.in_use": t.apps.inUse, "errors.failed": t.settings.errors.testFailed };
 
@@ -111,7 +112,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const showSettings = (res, session, extra = {}, status = 200) =>
     page(res, status, settingsPage({ ...view(session), values: settings.view(), apps: appRows(), keySource, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, reporting: reporter.enabled(), ...extra }));
   const showSecurity = (res, session, extra = {}, status = 200) =>
-    page(res, status, securityPage({ ...view(session), sessions: auth.sessions(), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(), events: store.events(40), ...extra }));
+    page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(), sessions: auth.sessions(), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(), events: store.events(40), ...extra }));
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
   const showRules = (res, session, extra = {}, status = 200) => page(res, status, rulesPage({ ...view(session), rules: store.rules(), accounts: accountRows(), ...extra }));
@@ -173,7 +174,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/" && get) {
       const rows = accountRows();
-      return page(res, 200, homePage({ ...view(session), counts: store.counts(), accounts: rows, recent: store.search({}, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
+      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(), counts: store.counts(), accounts: rows, recent: store.search({}, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
     }
 
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
@@ -317,13 +318,27 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if (path === "/security/authenticator" && form) {
       if (auth.blockedFor(req)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req) }) }, 429);
-      const ok = (await auth.checkPassword(req, String(form.get("password") ?? ""))) && auth.totp.check(form.get("code"));
+      // Turning it on takes the password. Moving to another app takes the password and a code of the current one.
+      const on = auth.totp.enabled();
+      const ok = (await auth.checkPassword(req, String(form.get("password") ?? ""))) && (!on || auth.totp.check(form.get("code")));
       if (!ok) {
         auth.fail(req);
-        return showSecurity(res, session, { errors: { replace: t.security.err.replace } }, 422);
+        return showSecurity(res, session, { errors: { replace: on ? t.security.err.replace : t.security.err.current } }, 422);
       }
-      auth.totp.forgetPending();
+      auth.totp.forgetPending(); // a secret somebody else may have looked at is never offered again
       return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll") });
+    }
+    if (path === "/security/two-step/off" && form) {
+      if (auth.blockedFor(req, "second")) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second") }) }, 429);
+      const ok = auth.totp.enabled() && (await auth.checkPassword(req, String(form.get("password") ?? ""))) && auth.totp.check(form.get("code"));
+      if (!ok) {
+        auth.fail(req, "second");
+        return showSecurity(res, session, { errors: { off: t.security.err.replace } }, 422);
+      }
+      auth.totp.disable();
+      record(req, "auth.totp_disabled");
+      log("panel", { level: "warn", decision: "totp_disabled" });
+      return redirect(res, `${BASE}/security?m=security.off`);
     }
     if (path === "/security/sessions/others" && form) {
       if (auth.endOthers(session)) record(req, "auth.sessions_closed");
@@ -353,6 +368,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!auth.sameOrigin(req) || !auth.validCsrf(session, form.get("csrf"))) return page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.csrf, isError: true, link: { href: `${BASE}${home}`, label: t.login2.back } }));
     } else if (req.method !== "GET") return notFound(res);
     if (path === "/logout" && form) return logout(req, res, session);
+    // Leaving the setup: only a full session starts one, so it goes back to being one.
+    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/security`, { "Set-Cookie": auth.begin(req, "full") });
     if (path !== home && !(path === "/login/recovery" && session.stage === "pending" && form)) return redirect(res, `${BASE}${home}`);
     const wait = auth.blockedFor(req, "second");
     const limited = () => fill(t.login.limited, { minutes: wait });
@@ -410,10 +427,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       log("panel", { level: "warn", decision: "reject", reason: "bad_password" });
       return again(401, t.login.wrong);
     }
-    // The failures are only forgotten once the second step is passed too.
-    const enrolled = auth.totp.enabled();
-    if (!enrolled) auth.totp.forgetPending(); // a secret somebody else may have looked at is never offered again
-    return redirect(res, `${BASE}${enrolled ? "/login/code" : "/setup"}`, { "Set-Cookie": auth.begin(req, enrolled ? "pending" : "enroll") });
+    // With the second step on, the failures are only forgotten once it is passed too.
+    if (auth.totp.enabled()) return redirect(res, `${BASE}/login/code`, { "Set-Cookie": auth.begin(req, "pending") });
+    auth.succeed(req);
+    record(req, "auth.login");
+    log("panel", { decision: "login", second_step: "off" });
+    return redirect(res, BASE, { "Set-Cookie": auth.begin(req, "full") });
   }
 
   return {
