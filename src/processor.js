@@ -1,0 +1,190 @@
+import { findRule, pickVariant } from "./rules.js";
+import { parseComments } from "./webhook.js";
+import { classify } from "./meta.js";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+export const REPLY_WINDOW_MS = 7 * DAY; // a private reply is allowed up to 7 days after the comment
+const HOLD_MS = 5 * MIN; // Meta's rate limit: stop for 5 minutes, doubling up to an hour
+const AUTH_HOLD_MS = 10 * MIN;
+
+// 2, 4, 8 ... minutes, capped at an hour.
+export const backoffMs = (attempts) => Math.min(HOUR, 2 ** attempts * MIN);
+
+export function createProcessor({ store, meta, accounts, getRules, notifier, config, log, now = Date.now, random = Math.random, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  // Per account: until when it must not call Meta, and which accounts already logged "over budget".
+  const holds = new Map();
+  const overBudget = new Set();
+  const holdOf = (id) => {
+    if (!holds.has(id)) holds.set(id, { until: 0, strikes: 0 });
+    return holds.get(id);
+  };
+  let running = false;
+
+  // What one comment would do, without storing or sending anything. The simulator and ingest() share it.
+  function decide(c, { anyAccount = false } = {}) {
+    if (c.own) return { decision: "skip", reason: "own_comment" };
+    const account = c.accountId ? accounts.get(c.accountId) : null;
+    if (!account && !anyAccount) return { decision: "skip", reason: "unknown_account", status: "ignored" };
+    const rule = findRule(getRules(), c);
+    if (!rule) return { decision: "skip", reason: "no_rule_matched", status: "ignored", account };
+    const since = rule.cooldownDays ? now() - rule.cooldownDays * DAY : null;
+    if (since !== null && store.hasRecent(c.userId, rule.name, since, c.commentId)) return { decision: "skip", reason: "user_cooldown", status: "repeat", rule, account };
+    return { decision: "queue", status: "queued", rule, account };
+  }
+
+  // Webhook payload in, one decision per comment. Nothing is sent here: matched comments are queued in SQLite.
+  function ingest(payload) {
+    let queued = 0;
+    for (const c of parseComments(payload)) {
+      // An account kept from an older install learns its id here.
+      if (c.accountId) accounts.resolve(c.accountId);
+      const base = { account_id: c.accountId, comment_id: c.commentId, user_id: c.userId, username: c.username, media_id: c.mediaId };
+      const d = decide(c);
+      if (!d.status) {
+        log("comment", { ...base, decision: d.decision, reason: d.reason });
+        continue;
+      }
+      if (!store.insert(c, d.rule?.name ?? null, d.status, now())) {
+        log("comment", { ...base, decision: "skip", reason: "duplicate_delivery" });
+        continue;
+      }
+      if (d.decision === "queue") queued++;
+      log("comment", { ...base, ...(d.rule ? { rule: d.rule.name } : {}), decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.reason === "user_cooldown" ? { cooldown_days: d.rule.cooldownDays } : {}) });
+    }
+    return queued;
+  }
+
+  const notify = (job, account, dryRun) =>
+    notifier?.enqueue({
+      event: dryRun ? "reply.dry_run" : "reply.sent",
+      dry_run: dryRun,
+      account: { id: account.id, username: account.username ?? null },
+      rule: job.rule,
+      commenter: { id: job.user_id, username: job.username ?? null },
+      comment: { id: job.comment_id, text: job.text ?? null },
+      media_id: job.media_id ?? null,
+      commented_at: new Date(job.created_at).toISOString(),
+      replied_at: new Date(now()).toISOString(),
+    });
+
+  async function sendOne(job, account) {
+    const base = { account_id: job.account_id, comment_id: job.comment_id, user_id: job.user_id, media_id: job.media_id, rule: job.rule };
+    const rule = getRules().find((r) => r.name === job.rule);
+    if (!rule) {
+      store.markDone(job.comment_id, "failed", "rule removed");
+      return log("dm", { ...base, decision: "fail", reason: "rule_removed" });
+    }
+    // A rule can hold several messages: one is drawn for each comment, by weight.
+    const dm = pickVariant(rule.dmVariants, random);
+    const reply = pickVariant(rule.publicVariants, random);
+    if (config.dryRun) {
+      store.markDone(job.comment_id, "dry_run");
+      log("dm", { ...base, decision: "dry_run", would_send: dm, would_reply: reply });
+      return notify(job, account, true);
+    }
+    const hold = holdOf(account.id);
+    if (!account.token) {
+      hold.until = now() + AUTH_HOLD_MS;
+      return log("dm", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
+    }
+    try {
+      const sent = await meta.privateReply(account.token, account.id, job.comment_id, dm);
+      store.markSent(job.comment_id, now());
+      hold.strikes = 0;
+      if (!account.token_ok) accounts.setTokenOk(account.id, true);
+      log("dm", { ...base, decision: "sent", message_id: sent.messageId, attempts: job.attempts + 1 });
+      notify(job, account, false);
+    } catch (e) {
+      return onError(job, base, e, account);
+    }
+    if (!reply) return;
+    try {
+      await meta.publicReply(account.token, job.comment_id, reply);
+      log("public_reply", { ...base, decision: "sent" });
+    } catch (e) {
+      log("public_reply", { ...base, level: "error", decision: "fail", error: String(e.message ?? e) });
+    }
+  }
+
+  function onError(job, base, e, account) {
+    const kind = classify(e);
+    const error = log.redact(String(e.message ?? e));
+    const hold = holdOf(account.id);
+    if (kind === "auth") {
+      // Not this comment's fault: it keeps its tries and waits for a working token.
+      hold.until = now() + AUTH_HOLD_MS;
+      accounts.setTokenOk(account.id, false);
+      return log("dm", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
+    }
+    if (kind === "hold") {
+      hold.strikes++;
+      hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
+    }
+    const attempts = job.attempts + 1;
+    if (kind === "fatal" || attempts >= config.maxAttempts) {
+      store.markDone(job.comment_id, "failed", error);
+      return log("dm", { ...base, level: "error", decision: "fail", reason: kind === "fatal" ? "meta_refused" : "too_many_attempts", attempts, error });
+    }
+    const wait = kind === "throttled" ? HOUR : backoffMs(attempts);
+    store.retryLater(job.comment_id, attempts, now() + wait, error);
+    log("dm", { ...base, level: "warn", decision: "retry", reason: kind, attempts, retry_in_s: Math.round(wait / 1000), ...(kind === "hold" ? { hold_until: new Date(hold.until).toISOString() } : {}), error });
+  }
+
+  // The accounts that cannot send right now: held by Meta, or at the hour's budget.
+  function blocked() {
+    const out = [];
+    for (const a of accounts.list()) {
+      if (holdOf(a.id).until > now()) {
+        out.push(a.id);
+        continue;
+      }
+      if (config.dryRun) continue;
+      if (store.sentSince(now() - HOUR, a.id) >= config.hourlyBudget) {
+        if (!overBudget.has(a.id)) log("queue", { level: "warn", account_id: a.id, decision: "wait", reason: "hourly_budget_reached", budget: config.hourlyBudget, queued: store.queued(a.id) });
+        overBudget.add(a.id);
+        out.push(a.id);
+      } else overBudget.delete(a.id);
+    }
+    return out;
+  }
+
+  // Sends what is due, oldest first, one at a time, each account inside its own budget. Safe to call often.
+  async function tick() {
+    if (running) return;
+    running = true;
+    try {
+      const expired = store.expire(now() - REPLY_WINDOW_MS);
+      if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
+      for (;;) {
+        const job = store.nextDue(now(), blocked());
+        if (!job) break;
+        const account = job.account_id ? accounts.get(job.account_id) : null;
+        if (!account) {
+          store.markDone(job.comment_id, "failed", "account removed");
+          log("dm", { account_id: job.account_id, comment_id: job.comment_id, rule: job.rule, decision: "fail", reason: "account_removed" });
+          continue;
+        }
+        await sendOne(job, account);
+        if (config.sendGapMs > 0 && !config.dryRun) await sleep(config.sendGapMs);
+      }
+    } finally {
+      running = false;
+    }
+    notifier?.kick();
+  }
+
+  return {
+    ingest,
+    decide,
+    tick,
+    heldUntil: (accountId = null) => (accountId === null ? Math.max(0, ...[...holds.values()].map((h) => h.until)) : holdOf(accountId).until),
+    // Kept for the single-account callers: true while every stored token works.
+    state: {
+      get tokenOk() {
+        return accounts.list().every((a) => !a.token || a.token_ok);
+      },
+    },
+  };
+}

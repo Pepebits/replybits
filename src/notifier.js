@@ -1,0 +1,99 @@
+import { createHmac } from "node:crypto";
+
+const MIN = 60_000;
+// 1, 2, 4, 8 ... minutes between tries.
+export const notifyBackoffMs = (attempts) => Math.min(60 * MIN, 2 ** (attempts - 1) * MIN);
+
+// "sha256=<hex>": HMAC-SHA256 of "<timestamp>.<raw body>" with the shared secret. The timestamp (seconds) travels in
+// X-ReplyBits-Timestamp, so a receiver can refuse a copy of an old delivery.
+export const signNotification = (secret, timestamp, body) => "sha256=" + createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
+
+const line = (label, value) => (value ? `${label}: ${value}\n` : "");
+
+// Tells the outside world that a private reply went out (or would have, in a dry run). Deliveries wait in SQLite,
+// so a restart or a receiver that is down loses nothing until the tries run out.
+export function createNotifier({ store, config, log, fetch = globalThis.fetch, now = Date.now, timeoutMs = 10_000 }) {
+  const targets = [];
+  if (config.notifyWebhookUrl) targets.push("webhook");
+  if (config.telegramBotToken && config.telegramChatId) targets.push("telegram");
+  log.addSecret(config.notifyWebhookSecret);
+  log.addSecret(config.telegramBotToken);
+  let current = null;
+
+  async function deliver(n) {
+    if (n.target === "webhook") {
+      const ts = String(Math.floor(now() / 1000));
+      const res = await fetch(config.notifyWebhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "ReplyBits",
+          "X-ReplyBits-Event": JSON.parse(n.payload).event,
+          "X-ReplyBits-Delivery": String(n.id),
+          "X-ReplyBits-Timestamp": ts,
+          "X-ReplyBits-Signature": signNotification(config.notifyWebhookSecret, ts, n.payload),
+        },
+        body: n.payload,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) throw new Error(`receiver answered ${res.status}`);
+      return;
+    }
+    const p = JSON.parse(n.payload);
+    const text =
+      `${p.dry_run ? "ReplyBits (dry run)" : "ReplyBits"}: ${p.rule}\n` +
+      line("Account", p.account.username ? `@${p.account.username}` : p.account.id) +
+      line("From", p.commenter.username ? `@${p.commenter.username}` : p.commenter.id) +
+      line("Comment", p.comment.text);
+    const res = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: config.telegramChatId, text, disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`telegram answered ${res.status}`);
+  }
+
+  async function run() {
+    {
+      for (const n of store.dueNotifications(now())) {
+        const base = { id: n.id, target: n.target, comment_id: n.comment_id };
+        try {
+          await deliver(n);
+          store.notificationSent(n.id, now());
+          log("notify", { ...base, decision: "sent", attempts: n.attempts + 1 });
+        } catch (e) {
+          const error = log.redact(String(e.message ?? e));
+          const attempts = n.attempts + 1;
+          if (attempts >= config.notifyMaxAttempts) {
+            store.notificationFailed(n.id, error);
+            log("notify", { ...base, level: "error", decision: "fail", reason: "too_many_attempts", attempts, error });
+          } else {
+            const wait = notifyBackoffMs(attempts);
+            store.notificationRetry(n.id, now() + wait, error);
+            log("notify", { ...base, level: "warn", decision: "retry", attempts, retry_in_s: Math.round(wait / 1000), error });
+          }
+        }
+      }
+    }
+  }
+
+  // Sends what is due. Safe to call as often as you like: a call made while one is running waits for that one.
+  function tick() {
+    if (!targets.length) return Promise.resolve();
+    current ??= run().finally(() => (current = null));
+    return current;
+  }
+
+  return {
+    targets,
+    enqueue(payload) {
+      const body = JSON.stringify(payload);
+      for (const t of targets) store.addNotification(payload.comment.id, t, body, now());
+    },
+    tick,
+    // Fire and forget, after the queue of replies moved.
+    kick: () => void tick().catch((e) => log("notify_error", { level: "error", error: String(e.message ?? e) })),
+  };
+}

@@ -1,0 +1,113 @@
+// The few Meta calls this service needs.
+//
+// Two kinds of token reach the same API:
+// - Unified login (every Meta app created since late October 2026): a Facebook token ("EAA..."), used on
+//   graph.facebook.com with the account's own id in the path. It has no refresh call.
+// - Instagram login (older apps): an Instagram token ("IG..."), used on graph.instagram.com with "me". It lasts
+//   60 days and is renewed with refresh_access_token.
+
+export const isUnifiedToken = (token) => String(token ?? "").startsWith("EAA");
+
+export class MetaError extends Error {
+  constructor(status, error) {
+    super(`instagram ${status}${error?.code ? ` code ${error.code}` : ""}: ${error?.message ?? "request failed"}`);
+    this.status = status;
+    this.code = error?.code ?? null;
+    this.subcode = error?.error_subcode ?? null;
+  }
+}
+
+// What to do with a failed private reply:
+// - "auth":      the token is invalid or expired (code 190). Nothing sends until it is replaced.
+// - "hold":      Meta's rate limit for the app or the account (4, 17, 32, 80002, 80006). Stop every call for a while.
+// - "throttled": too many new conversations lately ("thread does not exist"). Wait an hour for this one.
+// - "retry":     the hourly cap on private replies (613, subcode 2534040), a 5xx or a network problem.
+// - "fatal":     anything else (comment deleted, already answered, too old). Never retried.
+export function classify(err) {
+  if (!(err instanceof MetaError)) return "retry"; // fetch failed, timeout
+  if (err.code === 190) return "auth";
+  if (err.subcode === 2534040 || err.code === 613) return "retry";
+  if ([4, 17, 32, 80002, 80006].includes(err.code)) return "hold";
+  if (/thread does not exist/i.test(err.message)) return "throttled";
+  if (err.status >= 500 || err.code === 1 || err.code === 2) return "retry";
+  return "fatal";
+}
+
+export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeoutMs = 15000 } = {}) {
+  const FB = `https://graph.facebook.com/${version}`;
+  const IG = `https://graph.instagram.com/${version}`;
+  const base = (token) => (isUnifiedToken(token) ? FB : IG);
+  // A Unified login token names the account in the path. An Instagram login token belongs to one account: "me".
+  const me = (token, accountId) => {
+    if (!isUnifiedToken(token)) return "/me";
+    if (!/^\d+$/.test(String(accountId ?? ""))) throw new Error("the account id is needed with a Unified login token");
+    return `/${accountId}`;
+  };
+
+  async function call(url, init = {}) {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+    return body;
+  }
+  const auth = (token, json) => ({ Authorization: `Bearer ${token}`, ...(json ? { "Content-Type": "application/json" } : {}) });
+
+  return {
+    // Private reply: a DM to whoever left the comment. One per comment, within 7 days of it.
+    async privateReply(token, accountId, commentId, text) {
+      const body = await call(`${base(token)}${me(token, accountId)}/messages`, {
+        method: "POST",
+        headers: auth(token, true),
+        body: JSON.stringify({ recipient: { comment_id: commentId }, message: { text } }),
+      });
+      return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
+    },
+
+    // Public reply under the comment.
+    async publicReply(token, commentId, text) {
+      await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });
+    },
+
+    // Instagram login tokens only: a new 60-day token.
+    async refreshToken(token) {
+      const body = await call(`https://graph.instagram.com/refresh_access_token?${new URLSearchParams({ grant_type: "ig_refresh_token", access_token: token })}`);
+      if (!body.access_token) throw new Error("token refresh: no access_token in the answer");
+      return body.access_token;
+    },
+
+    // Unified login: where the owner approves. The configuration carries the permissions, so there is no scope.
+    loginUrl: ({ appId, configId, redirectUri, state }) =>
+      `https://www.facebook.com/dialog/oauth?${new URLSearchParams({ client_id: appId, config_id: configId, redirect_uri: redirectUri, response_type: "code", state })}`,
+
+    // Unified login: the code gives the final token.
+    async exchangeCode({ appId, appSecret, redirectUri, code }) {
+      const body = await call(`${FB}/oauth/access_token?${new URLSearchParams({ client_id: appId, client_secret: appSecret, redirect_uri: redirectUri, code })}`);
+      if (!body.access_token) throw new Error("oauth: no access_token in the answer");
+      return body.access_token;
+    },
+
+    // Unified login: the Instagram accounts the login shared. Empty without business_management in the configuration.
+    async assignedAccounts(token) {
+      const body = await call(`${FB}/me/assigned_instagram_accounts?fields=id,username`, { headers: auth(token) });
+      return body.data ?? [];
+    },
+
+    // The account's id and username, to show a name next to a token that came from the environment.
+    async accountInfo(token, accountId) {
+      const body = await call(`${base(token)}${me(token, accountId)}?fields=${isUnifiedToken(token) ? "id,username" : "user_id,username"}`, { headers: auth(token) });
+      return { id: String(body.user_id ?? body.id ?? ""), username: body.username ?? null };
+    },
+
+    // Tells Instagram to send this account's comments to the app's webhook.
+    async subscribeAccount(token, accountId) {
+      await call(`${base(token)}${me(token, accountId)}/subscribed_apps?${new URLSearchParams({ subscribed_fields: "comments" })}`, { method: "POST", headers: auth(token) });
+    },
+
+    // Unified login: sets the app's webhook with the app's own token (App ID|App secret). Meta calls the callback
+    // URL to check the verify token, so the service has to be reachable first.
+    async setAppWebhook({ appId, appSecret, callbackUrl, verifyToken }) {
+      const body = new URLSearchParams({ object: "instagram", callback_url: callbackUrl, verify_token: verifyToken, fields: "comments", access_token: `${appId}|${appSecret}` });
+      return call(`${FB}/${appId}/subscriptions`, { method: "POST", body });
+    },
+  };
+}

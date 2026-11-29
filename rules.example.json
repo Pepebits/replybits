@@ -1,0 +1,13 @@
+{
+  "rules": [
+    {
+      "name": "demo",
+      "keywords": ["DEMO"],
+      "media_id": "all",
+      "account_id": "all",
+      "dm_text": "Hi! Thanks for your comment. Here is the link you asked for: https://example.com/demo",
+      "public_reply": ["Just sent it to you in a private message!", "Done! Check your messages."],
+      "cooldown_days": 30
+    }
+  ]
+}

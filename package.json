@@ -1,0 +1,21 @@
+{
+  "name": "replybits",
+  "version": "1.0.0",
+  "description": "Instagram comment with a keyword -> one private message with a link, through the official API",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test --test-reporter=spec",
+    "fake-comment": "node scripts/fake-comment.js",
+    "notify-receiver": "node scripts/notify-receiver.js"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pepebits/replybits.git"
+  }
+}
