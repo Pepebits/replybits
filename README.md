@@ -8,8 +8,10 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 
 - **Keyword rules.** A rule has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
 - **Several messages per rule.** Give a rule more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
-- **Several Instagram accounts** in one install. A rule applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state.
-- **A web panel** behind a password: accounts, rules, a log of comments and decisions with filters, four numbers (comments, replies sent, failures, queue), and a simulator that runs a comment you type through the rules without sending anything.
+- **Several Instagram accounts and several Meta apps** in one install. A rule applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
+- **A web panel** behind a password and a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, four numbers (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
+- **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
+- **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
 - **Careful sending.** Each comment is stored before Meta gets its `200`, so a redelivered webhook never sends twice. A queue in SQLite retries with backoff, respects Instagram's limits and survives restarts. Tokens never reach the logs.
 
@@ -24,7 +26,7 @@ curl -O https://raw.githubusercontent.com/Pepebits/replybits/main/docker-compose
 curl -o .env https://raw.githubusercontent.com/Pepebits/replybits/main/.env.example
 ```
 
-Fill in `.env` (at least `META_APP_SECRET`, `META_VERIFY_TOKEN`, `PUBLIC_URL` and `PANEL_PASSWORD`), keep `DRY_RUN=true` for the first run, then:
+Fill in `.env` (at least `PUBLIC_URL`, `PANEL_PASSWORD` and `REPLYBITS_SECRET_KEY`; the Meta app can go in `.env` or in the panel), keep `DRY_RUN=true` for the first run, then:
 
 ```bash
 docker compose up -d
@@ -61,31 +63,65 @@ It shows up at `http://localhost:8787/panel/log`. The tests run with `npm test`.
 
 ## Configuration
 
-Everything is an environment variable. Secrets are never logged.
+Two kinds of values. Secrets are never logged.
+
+**Only in the environment.** They are read when the service starts.
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `META_APP_SECRET` | required | The app secret. Checks the signature of every webhook |
-| `META_VERIFY_TOKEN` | required | A random string you make up. Meta sends it back when it checks the webhook |
-| `META_APP_ID` | | The app id. Needed to connect accounts |
-| `META_LOGIN_CONFIG_ID` | | The Configuration ID of the Unified login configuration. Needed to connect accounts |
 | `PUBLIC_URL` | | The public address of the service, without a trailing slash |
-| `PANEL_PASSWORD` | | The panel's password, 12 characters or more. Without it the panel is off |
-| `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
+| `PANEL_PASSWORD` | | The panel's first password, 12 characters or more. Without it (and without a password already set) the panel is off. See [Signing in](#signing-in) |
+| `REPLYBITS_SECRET_KEY` | | The key that seals tokens and secrets in the database, 32 characters or more (`openssl rand -base64 32`). Keep a copy outside the server |
 | `PORT` | `8787` | Port to listen on |
 | `DATA_DIR` | `./data` | Where the SQLite database lives (`/data` in the image) |
-| `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
-| `LOG_RETENTION_DAYS` | `30` | Days the comment text and usernames stay in the log |
-| `TRUST_PROXY` | `false` | `true` behind a proxy that sets `X-Forwarded-For`, so the login limit counts per visitor |
-| `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
-| `NOTIFY_WEBHOOK_SECRET` | | Signs the notification. Required with the URL |
-| `NOTIFY_TELEGRAM_BOT_TOKEN`, `NOTIFY_TELEGRAM_CHAT_ID` | | A short Telegram message for each private reply |
+| `TRUST_PROXY` | `false` | `true` behind a proxy that sets `X-Forwarded-For`, so failed sign-ins count per visitor |
+| `REPLYBITS_ENVIRONMENT` | `production` | The environment name sent with error reports |
 | `NOTIFY_MAX_ATTEMPTS` | `6` | Tries per notification |
 | `SEND_GAP_MS` | `1000` | Pause between two sends |
 | `MAX_ATTEMPTS` | `12` | Tries per private reply |
 | `GRAPH_VERSION` | `v26.0` | Version of Meta's API |
 | `IG_ACCOUNT_ID`, `IG_ACCESS_TOKEN` | | Single-account setup: read once, on the first start, to create the first account |
 | `RULES_FILE` | `./rules.json` | Imported once when the database has no rules |
+
+**In the panel, under Ajustes.** The variable gives the first value. After that the panel is where it is changed, at once and without a restart. A variable counts again only when you give it a new value: an old `.env` never undoes a change made in the panel.
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `META_APP_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `META_LOGIN_CONFIG_ID` | | The first Meta app. More apps are added in the panel |
+| `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
+| `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
+| `LOG_RETENTION_DAYS` | `30` | Days the comment text and usernames stay in the log |
+| `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
+| `NOTIFY_WEBHOOK_SECRET` | | Signs the notification. Needed with the URL |
+| `NOTIFY_TELEGRAM_BOT_TOKEN`, `NOTIFY_TELEGRAM_CHAT_ID` | | A short Telegram message for each private reply |
+| `ERROR_REPORTING_DSN` | | The DSN of a GlitchTip or Sentry project. See [Error reporting](#error-reporting) |
+
+A secret typed in the panel is never shown again: the page only says that one is stored and how it ends.
+
+### Several Meta apps
+
+One install can answer for more than one Meta app, each with its own App ID, secret, verify token and login configuration. Add them under **Ajustes → Apps de Meta**. They all use the same webhook address, `PUBLIC_URL/webhook`: the signature of each delivery tells which app sent it. **Cuentas** shows one login button per app, and every account remembers its app. An app with accounts cannot be removed.
+
+From the command line, `apps` lists them, and `login-url` and `set-webhook` take the app's name:
+
+```bash
+docker compose exec replybits node src/cli.js apps
+docker compose exec replybits node src/cli.js set-webhook "my shop"
+```
+
+### Signing in
+
+The panel asks for the password and then for a 6-digit code from an authenticator app (1Password, Google Authenticator, Aegis...). The first sign-in sets the app up: scan the QR code, type the code, and save the ten recovery codes it shows once. Do that first sign-in right after the install: until then the password is the only lock.
+
+- **Sessions** end after 30 minutes without use and after 12 hours at most. **Seguridad** lists them and closes them one by one.
+- **Five wrong passwords** lock that visitor for 15 minutes, then for an hour. **Five wrong codes**, from anywhere, lock the second step for 15 minutes, then an hour, then a day: getting that far takes the password, so nobody without it can lock you out. The locks survive a restart.
+- **Lost phone:** use a recovery code. Each one works once.
+- **Lost phone and recovery codes:** `docker compose exec replybits node src/cli.js reset-2fa`. The next sign-in sets the app up again.
+- **Lost password:** put a new value in `PANEL_PASSWORD` and restart. The second step stays as it was.
+
+### Error reporting
+
+Off by default. With a DSN under **Ajustes → Aviso de errores** (or `ERROR_REPORTING_DSN`), ReplyBits sends what it logs as an error, and what crashes it, to that GlitchTip or Sentry project: the event name, the error text and a few labels. Tokens, e-mail addresses and IP addresses are taken out first, and comment text, usernames and commenter ids are never sent. The same error goes out once every ten minutes, 30 events an hour at most. A button sends a test event.
 
 ### Rules as a file
 
@@ -158,9 +194,11 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 
 ## Security notes
 
-- Webhooks without a valid `X-Hub-Signature-256` get a `401` and nothing else happens.
-- The panel: one password, a signed `HttpOnly` session cookie (`__Host-` over HTTPS), a CSRF token on every write, five wrong passwords per visitor every 15 minutes, a strict Content-Security-Policy and no third-party requests.
-- Account tokens are stored unencrypted in the SQLite file, in the `data` volume. Protect that volume like you protect `.env`.
+- Webhooks without a valid `X-Hub-Signature-256` from one of your apps get a `401` and nothing else happens. A delivery signed by one app is ignored for accounts connected through another.
+- A signed-in session can change where notifications and error reports are sent, and the server will call whatever address it is given. Keep the panel behind HTTPS and sign out on shared computers.
+- The panel: a password kept as a scrypt hash, a second step with an authenticator app, sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
+- Account tokens, app secrets and the secrets set in the panel are sealed with AES-256-GCM. The key is `REPLYBITS_SECRET_KEY`. Without that variable a key is made and kept in the data folder (`.secret_key`), which protects nothing if the whole folder is copied: the panel warns about it. To move to the variable, copy that file's content into `REPLYBITS_SECRET_KEY` (`docker compose exec replybits cat /data/.secret_key`), restart, and delete the file. Keep the key outside the server too, because without it the database cannot be read.
+- **Seguridad → Historial** records what was changed and from which address, never the values.
 - The image runs as a non-root user and works with a read-only root filesystem.
 
 ## Development
