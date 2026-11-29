@@ -1,0 +1,40 @@
+// The panel's icons: hand-drawn on a 24 grid, 2 px strokes with square caps and mitred joins, in the text colour.
+// Decorative everywhere: the control or heading that holds one carries the words.
+const SLIDERS = "M3 6h10M3 12h2M11 12h10M3 18h12M13 4h6v4h-6zM5 10h6v4H5zM15 16h6v4h-6z";
+const PATHS = {
+  // sections
+  home: "M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z",
+  accounts: "M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-3a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v3",
+  rules: "M13 2L4 14h7l-1 8 9-12h-7z",
+  log: "M8 6h13M8 12h13M8 18h13M3 6h2M3 12h2M3 18h2",
+  simulator: "M9 3h6M10 3v6L4 21h16L14 9V3M7 15h10",
+  settings: SLIDERS,
+  security: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6z",
+  // Seguridad and Ajustes blocks
+  key: "M3 15a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10 12l10-10M16 6l3 3M13 9l2 2",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8 12l3 3 5-6",
+  ticket: "M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4zM9 9v1M9 14v1",
+  phone: "M7 2h10v20H7zM11 18h2",
+  danger: "M12 3L2 21h20zM12 10v5M12 17v1",
+  sessions: "M3 4h18v12H3zM8 20h8M12 16v4",
+  history: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 3",
+  behaviour: SLIDERS,
+  apps: "M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4",
+  bell: "M6 17v-7a6 6 0 0 1 12 0v7l2 2H4zM10 21h4",
+  alert: "M8 2h8l6 6v8l-6 6H8l-6-6V8zM12 7v6M12 16v1",
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2",
+  // row actions
+  trash: "M4 7h16M10 3h4M6 7l1 14h10l1-14M10 11v6M14 11v6",
+  unlink: "M10 14l-3 3a3 3 0 0 1-4-4l3-3M14 10l3-3a3 3 0 0 1 4 4l-3 3M8 3v3M3 8h3M16 21v-3M21 16h-3",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  signOut: "M10 4H4v16h6M15 8l4 4-4 4M19 12H9",
+};
+
+export const ICONS = Object.keys(PATHS);
+
+// <svg> markup for one icon. `name` is always one of ours, never user input.
+export function iconSvg(name, size = 20) {
+  const d = PATHS[name];
+  if (!d) throw new Error(`no icon ${name}`);
+  return `<svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
+}

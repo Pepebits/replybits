@@ -150,7 +150,7 @@ test("security page: sessions are listed and closed one by one, and new recovery
   await p.login();
   const page = (await p.request("/panel/security")).text;
   assert.ok(page.includes("esta sesión"));
-  const keys = [...page.matchAll(/\/panel\/security\/sessions\/([0-9a-f]{16})\/delete/g)].map((m) => m[1]);
+  const keys = [...new Set([...page.matchAll(/\/panel\/security\/sessions\/([0-9a-f]{16})\/delete/g)].map((m) => m[1]))];
   assert.equal(keys.length, 2);
   assert.equal(page.includes(p.cookie().split("=")[1]), false); // the page never carries a session id
   const mine = p.app.panel.auth.sessions().find((s) => s.lastSeen === Math.max(...p.app.panel.auth.sessions().map((x) => x.lastSeen))).key;

@@ -448,3 +448,52 @@ test("the login callback page works without a session and says what happened", a
   assert.ok(res.text.includes("El enlace caducó o ya se usó."));
   assert.equal(res.headers.get("x-frame-options"), "DENY");
 });
+
+test("panel: every destructive action asks first, in a dialog and on a page of its own without script", async (t) => {
+  const p = await panel(t, { env: { dryRun: true } });
+  await p.login();
+  await p.post("/panel/rules", RULE);
+  const rule = p.app.store.rules()[0];
+  const list = (await p.request("/panel/rules")).text;
+  // The trigger is a link to the page that asks, plus the button the script shows instead; the dialog does it.
+  assert.ok(list.includes(`<a class="btn btn-danger btn-icon" href="/panel/rules/${rule.id}/delete" data-ask>`));
+  assert.match(list, new RegExp(`<button type="button" class="btn btn-danger btn-icon" commandfor="del-${rule.id}" command="show-modal" data-ask hidden>`));
+  assert.match(list, new RegExp(`<dialog id="del-${rule.id}" class="ask" closedby="any" aria-labelledby="del-${rule.id}-title" aria-describedby="del-${rule.id}-body">`));
+  assert.match(list, /formmethod="dialog" formnovalidate class="btn" autofocus>Cancelar<\/button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la regla<\/button>/);
+  assert.match(list, /role="switch" aria-checked="true"/);
+
+  // Each one as a page: the same question, nothing done until it is sent.
+  const pages = [`/panel/rules/${rule.id}/delete`, "/panel/security/sessions/others", "/panel/security/two-step/off", "/panel/security/recovery", "/panel/settings/dry-run-off"];
+  for (const path of pages) {
+    const res = await p.request(path);
+    assert.equal(res.status, 200, path);
+    assert.match(res.text, /class="btn btn-danger btn-solid"/, path);
+  }
+  assert.equal(p.app.store.rules().length, 1);
+  assert.equal(p.app.config.dryRun, true);
+  assert.match((await p.request("/panel/security/two-step/off")).text, /name="password"[\s\S]*name="code"/);
+  assert.equal((await p.request("/panel/rules/999/delete")).status, 404);
+  assert.equal((await p.request("/panel/settings/clear/notifyWebhookSecret")).location, "/panel/settings"); // nothing stored
+
+  // A wrong code comes back to the same question, with the error.
+  const wrong = await p.post("/panel/security/recovery", { code: "000000" });
+  assert.equal(wrong.status, 422);
+  assert.match(wrong.text, /<h1>¿Generar códigos de recuperación nuevos\?<\/h1>/);
+  assert.match(wrong.text, /id="recovery-code"[^>]*aria-describedby="err-recovery-code" aria-invalid="true"/);
+
+  // Turning the test mode off asks; turning it on does not.
+  const off = (await p.request("/panel/settings/dry-run-off")).text;
+  assert.match(off, /name="dryRun" value=""/);
+  await p.post("/panel/settings/behaviour", { dryRun: "", hourlyBudget: "700", retentionDays: "30" });
+  assert.equal(p.app.config.dryRun, false);
+  assert.equal((await p.request("/panel/settings/dry-run-off")).location, "/panel/settings#behaviour");
+  assert.ok(!(await p.request("/panel/settings")).text.includes('commandfor="dry-run-off"'));
+
+  // Clearing a stored secret asks, and keeps the plain fields of its form as they are.
+  assert.equal((await p.post("/panel/settings/notify", { notifyWebhookUrl: "https://hooks.example.test/in", notifyWebhookSecret: "a-long-webhook-secret-123", telegramBotToken: "", telegramChatId: "" })).status, 303);
+  const ask = (await p.request("/panel/settings/clear/notifyWebhookSecret")).text;
+  const sent = Object.fromEntries([...ask.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].filter((m) => m[1] !== "csrf").map((m) => [m[1], m[2]]));
+  assert.deepEqual(sent, { telegramChatId: "", notifyWebhookUrl: "", clear_notifyWebhookSecret: "1" }); // the URL goes with it
+  assert.equal((await p.post("/panel/settings/notify", sent)).status, 303);
+  assert.equal(p.app.settings.view().notifyWebhookSecret.configured, false);
+});
