@@ -34,6 +34,8 @@ const badge = (kind, label) => html`<span class="badge badge-${kind}">${label}</
 const statusBadge = (s) => badge(s, t.status[s] ?? s);
 const csrfField = (csrf) => html`<input type="hidden" name="csrf" value="${csrf}">`;
 const icon = (name, size) => raw(iconSvg(name, size));
+// A card's footer strip: its actions at the right, the main one last; `note` sits at the left.
+const foot = (actions, note = "") => html`<div class="card-foot">${note ? html`<p class="foot-note">${note}</p>` : ""}${actions}</div>`;
 // A heading with its section's icon in front.
 const titled = (name, text, after = "") => html`${icon(name, 24)}<span>${text}${after}</span>`;
 
@@ -131,7 +133,7 @@ export const loginPage = ({ formToken, error = null }) =>
 <label for="password">${t.login.password}</label>
 <input type="password" id="password" name="password" autocomplete="current-password" required autofocus enterkeyhint="go">
 </div>
-<button type="submit" class="btn btn-primary">${t.login.submit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.login.submit}</button>`)}
 </form>`,
   });
 
@@ -162,7 +164,7 @@ export const loginCodePage = ({ csrf, error = null, recoveryOpen = false }) =>
 ${csrfField(csrf)}
 <p id="code-intro">${t.login2.intro}</p>
 ${codeInput("code", "code", t.login2.code, { autofocus: !recoveryOpen, describedBy: "code-intro" })}
-<button type="submit" class="btn btn-primary">${t.login2.submit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.login2.submit}</button>`)}
 </form>
 <details class="card"${attr("open", recoveryOpen)}>
 <summary>${t.login2.recoveryTitle}</summary>
@@ -173,7 +175,7 @@ ${csrfField(csrf)}
 <label for="recovery">${t.login2.recovery}</label>
 <input type="text" id="recovery" name="recovery" class="code" required maxlength="20" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="recovery-intro">
 </div>
-<button type="submit" class="btn">${t.login2.recoverySubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.login2.recoverySubmit}</button>`)}
 </form>
 </details>
 ${wayOut(csrf)}`,
@@ -198,7 +200,7 @@ export const setupPage = ({ csrf, secret, uri, qr, error = null }) =>
 ${csrfField(csrf)}
 <h2>${t.setup.step2}</h2>
 ${codeInput("code", "code", t.setup.code, { autofocus: true })}
-<button type="submit" class="btn btn-primary">${t.setup.submit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.setup.submit}</button>`)}
 </form>
 <form method="post" action="${BASE}/setup/cancel" class="way-out">${csrfField(csrf)}<button type="submit" class="btn">${t.setup.cancel}</button></form>`,
   });
@@ -214,7 +216,7 @@ export const recoveryCodesPage = ({ csrf = null, dryRun = false, codes, first = 
     body: html`<div class="card">
 <p>${t.recovery.intro}${first ? "" : ` ${t.recovery.replaced}`}</p>
 <ul class="codes mono" aria-label="${t.recovery.caption}">${codes.map((c) => html`<li>${c}</li>`)}</ul>
-<p><a class="btn btn-primary" href="${first ? BASE : `${BASE}/security`}">${t.recovery.done}</a></p>
+${foot(html`<a class="btn btn-primary" href="${first ? BASE : `${BASE}/security`}">${t.recovery.done}</a>`)}
 </div>`,
   });
 
@@ -311,7 +313,7 @@ ${input({ id: "off-code", name: "code", label: t.security.code, error: errors.of
     nav: "settings",
     href: `${BASE}/settings/dry-run-off`,
     action: `${BASE}/settings/behaviour`,
-    back: `${BASE}/settings#behaviour`,
+    back: `${BASE}/settings#dry-run`,
     title: t.settings.behaviour.dryRunAsk,
     body: t.settings.behaviour.dryRunAskBody,
     confirm: t.settings.behaviour.dryRunConfirm,
@@ -325,10 +327,8 @@ function askForm(a, csrf, inDialog) {
 ${csrfField(csrf)}${Object.entries(a.hidden ?? {}).map(([k, v]) => html`<input type="hidden" name="${k}" value="${v}">`)}
 <p id="${a.id}-body">${a.body}</p>
 ${a.fields ?? ""}
-<div class="actions">
-${inDialog ? html`<button type="submit" formmethod="dialog" formnovalidate class="btn" autofocus>${t.confirm.cancel}</button>` : html`<a class="btn" href="${a.back}">${t.confirm.cancel}</a>`}
-<button type="submit" class="btn btn-danger btn-solid">${a.confirm}</button>
-</div>
+${foot(html`${inDialog ? html`<button type="button" class="btn" commandfor="${a.id}" command="close" autofocus>${t.confirm.cancel}</button>` : html`<a class="btn" href="${a.back}">${t.confirm.cancel}</a>`}
+<button type="submit" class="btn btn-danger btn-solid">${a.confirm}</button>`)}
 </form>`;
 }
 
@@ -462,7 +462,7 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
 <h2 id="h-connect">${t.accounts.connectTitle}</h2>
 ${
   !links.length
-    ? html`<p>${t.accounts.noApps}</p><p><a class="btn" href="${BASE}/settings/apps/new">${t.accounts.goSettings}</a></p>`
+    ? html`<p>${t.accounts.noApps}</p>${foot(html`<a class="btn btn-primary" href="${BASE}/settings/apps/new">${t.accounts.goSettings}</a>`)}`
     : html`${links.filter((l) => !l.url).map((l) => html`<p class="hint">${fill(t.accounts.missingFor, { name: l.name, names: l.missing.join(", ") })}</p>`)}
 ${
   ready.length
@@ -478,7 +478,7 @@ ${csrfField(csrf)}
 <input type="url" id="callback" name="callback" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="callback-hint" value="${pasted}">
 <span id="callback-hint" class="hint">${fill(t.accounts.pasteHint, { callback: callbackUrl })}</span>
 </div>
-<button type="submit" class="btn">${t.accounts.pasteSubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.accounts.pasteSubmit}</button>`)}
 </form>`
     : ""
 }`
@@ -538,7 +538,7 @@ ${csrfField(csrf)}
 <label for="import-json">${t.rules.importText}</label>
 <textarea id="import-json" name="json" rows="6" required spellcheck="false" autocorrect="off" autocapitalize="none" class="mono">${importText}</textarea>
 </div>
-<button type="submit" class="btn">${t.rules.importSubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${t.rules.importSubmit}</button>`)}
 </form>
 </section>`,
   });
@@ -590,10 +590,8 @@ ${variantGroup({ key: "public", name: "public_reply", legend: t.rules.publicRepl
 <span id="cooldown-hint" class="hint">${t.rules.cooldownHint}</span>${e("cooldown")}
 </div>
 <label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
-<div class="actions actions-start">
-<button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>
-<a class="btn" href="${BASE}/rules">${t.rules.cancel}</a>
-</div>
+${foot(html`<a class="btn" href="${BASE}/rules">${t.rules.cancel}</a>
+<button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
 </form>`,
   });
 }
@@ -621,7 +619,7 @@ export function logPage({ csrf, dryRun, rows, total, page: n, pages, filters, ac
 <select id="f-status" name="status">${opt("", t.log.any, filters.status)}${Object.entries(t.status).map(([k, v]) => opt(k, v, filters.status))}</select></div>
 <div class="field"><label for="f-q">${t.log.search}</label>
 <input type="search" id="f-q" name="q" value="${filters.q ?? ""}" maxlength="100" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
-<div class="actions actions-start"><button type="submit" class="btn btn-primary">${t.log.apply}</button><a class="btn" href="${BASE}/log">${t.log.clear}</a></div>
+${foot(html`<a class="btn" href="${BASE}/log">${t.log.clear}</a><button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
 </form>
 </search>
 <p class="muted">${fill(t.log.total, { n: total })}${pages > 1 ? html` · ${fill(t.log.page, { page: n, pages })}` : ""}</p>
@@ -687,7 +685,7 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.accou
 <input type="text" id="user" name="user" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" value="${input.user ?? ""}" aria-describedby="sim-user-hint">
 <span id="sim-user-hint" class="hint">${s.userHint}</span>
 </div>
-<button type="submit" class="btn btn-primary">${s.submit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.submit}</button>`)}
 </form>
 ${outcome()}`,
   });
@@ -737,25 +735,26 @@ ${askDialog(asks.removeApp(a), csrf)}`,
     dryRun,
     flash,
     error,
-    body: html`<section id="behaviour" class="card">
-<h2 class="with-icon">${titled("behaviour", s.behaviour.title)}</h2>
-<div class="dry-run">
-<p class="dry-run-state"><strong>${s.behaviour.dryRun}</strong> ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}</p>
-<p class="hint">${dryOn ? s.behaviour.dryRunOn : s.behaviour.dryRunOff}</p>
-${
+    body: html`<section id="dry-run" class="card">
+<h2 class="with-icon">${titled("simulator", s.behaviour.dryRun, html` ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+<p>${dryOn ? s.behaviour.dryRunOn : s.behaviour.dryRunOff}</p>
+${foot(
   dryOn
     ? askTrigger(dryAsk, { label: s.behaviour.dryRunStop })
-    : html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(csrf)}<input type="hidden" name="dryRun" value="1"><input type="hidden" name="hourlyBudget" value="${values.hourlyBudget.value ?? ""}"><input type="hidden" name="retentionDays" value="${values.retentionDays.value ?? ""}"><button type="submit" class="btn">${s.behaviour.dryRunStart}</button></form>`
-}
-</div>
+    : html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(csrf)}<input type="hidden" name="dryRun" value="1"><input type="hidden" name="hourlyBudget" value="${values.hourlyBudget.value ?? ""}"><input type="hidden" name="retentionDays" value="${values.retentionDays.value ?? ""}"><button type="submit" class="btn btn-primary">${s.behaviour.dryRunStart}</button></form>`,
+)}
+${dryOn ? askDialog(dryAsk, csrf) : ""}
+</section>
+
+<section id="behaviour" class="card">
+<h2 class="with-icon">${titled("behaviour", s.behaviour.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 <input type="hidden" name="dryRun" value="${dryOn ? "1" : ""}">
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: s.behaviour.retentionDaysHint, error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
-<button type="submit" class="btn btn-primary">${s.save}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
-${dryOn ? askDialog(dryAsk, csrf) : ""}
 </section>
 
 <section id="apps" class="card">
@@ -767,7 +766,7 @@ ${
     : html`<p class="notice notice-warn">${t.apps.none}</p>`
 }
 ${webhookUrl ? html`<p class="hint">Webhook: <span class="mono url">${webhookUrl}</span></p>` : ""}
-<p><a class="btn" href="${BASE}/settings/apps/new">${t.apps.add}</a></p>
+${foot(html`<a class="btn btn-primary" href="${BASE}/settings/apps/new">${t.apps.add}</a>`)}
 </section>
 
 <section id="notify" class="card">
@@ -779,7 +778,7 @@ ${input({ id: "notifyWebhookUrl", label: s.notify.webhookUrl, type: "url", value
 ${secretInput({ id: "notifyWebhookSecret", label: s.notify.webhookSecret, state: values.notifyWebhookSecret, hint: s.notify.webhookSecretHint, error: errors.notifyWebhookSecret, ask: clear.notifyWebhookSecret })}
 ${secretInput({ id: "telegramBotToken", label: s.notify.telegramToken, state: values.telegramBotToken, error: errors.telegramBotToken, ask: clear.telegramBotToken })}
 ${input({ id: "telegramChatId", label: s.notify.telegramChat, value: v("telegramChatId"), hint: s.notify.telegramChatHint, error: errors.telegramChatId, extra: NO_FILL })}
-<button type="submit" class="btn btn-primary">${s.save}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 ${[clear.notifyWebhookSecret, clear.telegramBotToken].filter(Boolean).map((a) => askDialog(a, csrf))}
 </section>
@@ -787,13 +786,12 @@ ${[clear.notifyWebhookSecret, clear.telegramBotToken].filter(Boolean).map((a) =>
 <section id="errors" class="card">
 <h2 class="with-icon">${titled("alert", s.errors.title, html` ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${s.errors.intro}</p>
-<form method="post" action="${BASE}/settings/errors" class="form">
+<form id="errors-form" method="post" action="${BASE}/settings/errors" class="form">
 ${csrfField(csrf)}
 ${secretInput({ id: "errorDsn", label: s.errors.dsn, state: values.errorDsn, hint: s.errors.dsnHint, error: errors.errorDsn, ask: clear.errorDsn })}
-<button type="submit" class="btn btn-primary">${s.save}</button>
 </form>
+${foot(html`${reporting ? html`<form method="post" action="${BASE}/settings/errors/test">${csrfField(csrf)}<button type="submit" class="btn">${s.errors.test}</button></form>` : ""}<button type="submit" form="errors-form" class="btn btn-primary">${s.save}</button>`)}
 ${clear.errorDsn ? askDialog(clear.errorDsn, csrf) : ""}
-${reporting ? html`<form method="post" action="${BASE}/settings/errors/test">${csrfField(csrf)}<button type="submit" class="btn">${s.errors.test}</button></form>` : ""}
 </section>
 
 <section class="card" aria-labelledby="h-key">
@@ -821,10 +819,8 @@ ${input({ id: "app_secret", label: a.appSecret, type: "password", hint: a.appSec
 ${input({ id: "verify_token", label: a.verifyToken, type: "password", hint: a.verifyTokenHint + keep, error: errors.verifyToken, extra: NO_FILL, required: isNew })}
 ${input({ id: "login_config_id", label: a.loginConfigId, value: app.loginConfigId, hint: a.loginConfigIdHint, error: errors.loginConfigId, extra: ` inputmode="numeric" pattern="[0-9]*"${NO_FILL}` })}
 ${webhookUrl ? html`<p class="hint">${fill(a.inMeta, { webhook: webhookUrl, callback: callbackUrl })}</p>` : ""}
-<div class="actions actions-start">
-<button type="submit" class="btn btn-primary">${isNew ? a.create : a.save}</button>
-<a class="btn" href="${BASE}/settings#apps">${a.back}</a>
-</div>
+${foot(html`<a class="btn" href="${BASE}/settings#apps">${a.back}</a>
+<button type="submit" class="btn btn-primary">${isNew ? a.create : a.save}</button>`)}
 </form>`,
   });
 }
@@ -857,7 +853,7 @@ ${csrfField(csrf)}
 ${input({ id: "current", label: s.current, type: "password", error: errors.current, extra: ' autocomplete="current-password"', required: true })}
 ${input({ id: "new", label: s.new, type: "password", hint: fill(s.newHint, { min: 12 }), error: errors.new, extra: ' autocomplete="new-password" minlength="12" maxlength="256"', required: true })}
 ${input({ id: "confirm", label: s.confirm, type: "password", error: errors.confirm, extra: ' autocomplete="new-password" minlength="12" maxlength="256"', required: true })}
-<button type="submit" class="btn btn-primary">${s.passwordSubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.passwordSubmit}</button>`)}
 </form>
 </section>
 
@@ -873,7 +869,7 @@ ${recoveryLeft <= 3 ? html`<p class="notice notice-warn">${s.recoveryLow}</p>` :
 <form method="post" action="${BASE}/security/authenticator" class="form">
 ${csrfField(csrf)}
 ${input({ id: "replace-password", name: "password", label: s.password, type: "password", error: errors.replace, extra: ' autocomplete="current-password"', required: true })}
-<button type="submit" class="btn btn-primary">${s.onSubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.onSubmit}</button>`)}
 </form>`
 }
 </div>
@@ -883,7 +879,7 @@ ${
 <section id="recovery" class="card">
 <h3 class="with-icon">${titled("ticket", s.recoveryTitle)}</h3>
 <p class="hint">${s.recoveryNewHint}</p>
-<p>${askTrigger(recovery, { label: s.recoveryNewOpen })}</p>
+${foot(askTrigger(recovery, { label: s.recoveryNewOpen }))}
 ${askDialog(recovery, csrf)}
 </section>
 <section id="replace" class="card">
@@ -893,14 +889,14 @@ ${askDialog(recovery, csrf)}
 ${csrfField(csrf)}
 ${input({ id: "replace-password", name: "password", label: s.password, type: "password", extra: ' autocomplete="current-password"', required: true })}
 ${input({ id: "replace-code", name: "code", label: s.code, error: errors.replace, extra: CODE, required: true })}
-<button type="submit" class="btn">${s.replaceSubmit}</button>
+${foot(html`<button type="submit" class="btn btn-primary">${s.replaceSubmit}</button>`)}
 </form>
 </section>
 </div>
 <section id="danger" class="card card-danger">
 <h3 class="with-icon">${titled("danger", s.offTitle, html` <span class="badge badge-failed">${s.danger}</span>`)}</h3>
 <p>${s.offHint}</p>
-<p>${askTrigger(off, { label: s.offOpen })}</p>
+${foot(askTrigger(off, { label: s.offOpen }))}
 ${askDialog(off, csrf)}
 </section>`
     : ""
@@ -911,7 +907,7 @@ ${askDialog(off, csrf)}
 <h2 id="h-sessions" class="with-icon">${titled("sessions", s.sessionsTitle)}</h2>
 ${dataTable({ id: "cap-sessions", caption: s.sessionsTitle, cols: [s.sessionFrom, s.sessionBrowser, s.sessionStarted, s.sessionSeen, t.accounts.actions], rows: sessionRows })}
 <p class="hint">${s.sessionsNote}</p>
-${sessions.length > 1 ? html`<p>${askTrigger(asks.closeOthers(), { label: s.closeOthers })}</p>${askDialog(asks.closeOthers(), csrf)}` : ""}
+${sessions.length > 1 ? html`${foot(askTrigger(asks.closeOthers(), { label: s.closeOthers }))}${askDialog(asks.closeOthers(), csrf)}` : ""}
 </section>
 
 <section id="history" class="card">

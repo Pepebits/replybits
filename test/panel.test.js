@@ -459,7 +459,8 @@ test("panel: every destructive action asks first, in a dialog and on a page of i
   assert.ok(list.includes(`<a class="btn btn-danger btn-icon" href="/panel/rules/${rule.id}/delete" data-ask>`));
   assert.match(list, new RegExp(`<button type="button" class="btn btn-danger btn-icon" commandfor="del-${rule.id}" command="show-modal" data-ask hidden>`));
   assert.match(list, new RegExp(`<dialog id="del-${rule.id}" class="ask" closedby="any" aria-labelledby="del-${rule.id}-title" aria-describedby="del-${rule.id}-body">`));
-  assert.match(list, /formmethod="dialog" formnovalidate class="btn" autofocus>Cancelar<\/button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la regla<\/button>/);
+  // Cancel closes without sending; the confirm button, the form's only submit, is what Enter presses.
+  assert.match(list, new RegExp(`<div class="card-foot"><button type="button" class="btn" commandfor="del-${rule.id}" command="close" autofocus>Cancelar</button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la regla</button></div>`));
   assert.match(list, /role="switch" aria-checked="true"/);
 
   // Each one as a page: the same question, nothing done until it is sent.

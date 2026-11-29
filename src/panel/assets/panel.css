@@ -296,7 +296,7 @@ input:user-invalid, select:user-invalid, textarea:user-invalid, [aria-invalid="t
 input[type="file"] { max-width: 100%; min-height: 44px; }
 input[type="file"]::file-selector-button { font: 700 0.875rem/1.2 var(--font-body); min-height: 44px; padding: 8px 14px; margin-right: 12px; border: 2px solid var(--btn-border); background: var(--btn-bg); color: var(--btn-fg); box-shadow: 2px 2px 0 var(--btn-shadow); cursor: pointer; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 14px 16px; align-items: end; background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 16px; }
-.filters .actions { grid-column: 1 / -1; }
+.filters .card-foot { grid-column: 1 / -1; margin-top: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
 .actions-start { justify-content: flex-start; }
 .pager { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -320,9 +320,8 @@ dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-beh
 dialog > h1 { display: flex; align-items: center; gap: 10px; padding: 14px 20px; font-size: 1.35rem; background: var(--danger-bg); color: var(--error-text); border-bottom: 2px solid var(--border); }
 dialog.ask { border-color: var(--danger-fg); box-shadow: 4px 4px 0 var(--danger-fg); }
 .ask-form { padding: 16px 20px 0; gap: 18px; }
-.ask-form .actions { justify-self: stretch; margin-inline: -20px; padding: 14px 20px; border-top: 2px solid var(--border); }
+dialog .ask-form .card-foot { margin: 4px -20px 0; padding: 14px 20px; }
 .ask-page .ask-form { padding: 0; }
-.ask-page .actions { justify-content: flex-start; margin: 0; padding: 16px 0 0; }
 
 /* Two-step sign-in, settings, security */
 input.code { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 0.18em; max-width: 14rem; }
@@ -334,6 +333,18 @@ input.code { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 
 details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; padding-block: 10px; margin-block: -10px; }
 .card > h3, .form > h3 { margin: 6px 0 0; }
 
+/* A card's footer: a strip edge to edge at the bottom, holding the card's actions. They sit at the right with the
+   main one last; a note, if any, takes the left. A form inside it only groups, it does not box. */
+.card-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 12px;
+  align-self: stretch; justify-self: stretch; margin: 6px -16px -16px; padding: 12px 16px;
+  border-top: 2px solid var(--border); background: var(--surface);
+}
+.card-foot > form { display: contents; }
+.card-foot .foot-note { margin-right: auto; color: var(--muted); font-size: 0.875rem; }
+/* On a phone the buttons grow to fill their row and wrap whole, one per row when they do not fit side by side. */
+@media (max-width: 34rem) { .card-foot > :is(.btn, form > .btn) { flex: 1 1 auto; } }
+
 /* Section headings carry an icon, so blocks that look alike are told apart at a glance. */
 .icon { display: block; flex: none; }
 .with-icon { display: flex; align-items: center; gap: 10px; }
@@ -342,13 +353,14 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
 .card > h3.with-icon { margin: -16px -16px 2px; padding: 10px 16px; background: var(--surface); border-bottom: 2px solid var(--border); }
 /* Related blocks (the second step and what hangs from it) sit together, the ones that depend on it set in. */
 .group { display: grid; gap: 16px; }
-.group > :not(:first-child) { margin-left: clamp(0px, 4vw - 12px, 28px); }
-.group-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 16px; align-items: start; }
+.group-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 16px; }
+/* The pair is one row: same height, footers on one line at the bottom. */
+.group-grid > .card { display: flex; flex-direction: column; }
+.group-grid > .card > form { flex: 1 0 auto; display: flex; flex-direction: column; }
+.group-grid .card-foot { margin-top: auto; }
 /* The danger zone: red frame, red band, the words "Zona peligrosa". */
 .card-danger { border-color: var(--danger-fg); box-shadow: 3px 3px 0 var(--danger-fg); }
 .card.card-danger > :is(h2, h3) { background: var(--danger-bg); color: var(--error-text); border-bottom-color: var(--danger-fg); }
-.dry-run { display: grid; gap: 8px; justify-items: start; padding-bottom: 16px; border-bottom: 2px solid var(--line); }
-.dry-run-state { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .clear-secret { margin-top: -12px; }
 .card > form + form { border-top: 2px solid var(--line); padding-top: 16px; }
 .form > h2 { justify-self: stretch; }
