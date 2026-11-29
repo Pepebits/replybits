@@ -1,5 +1,4 @@
-// Small progressive touches. The panel works without this file, except opening a confirmation dialog in a
-// browser that has no `commandfor` yet.
+// Small progressive touches. The panel works without this file: every confirmation is then a page of its own.
 (() => {
   "use strict";
 
@@ -8,6 +7,13 @@
   for (const el of document.querySelectorAll("time[datetime]")) {
     const d = new Date(el.dateTime);
     if (!Number.isNaN(d.getTime())) el.textContent = fmt.format(d);
+  }
+
+  // A destructive action asks in a dialog: the link to the page that asks the same gives way to the button that opens it.
+  for (const button of document.querySelectorAll("button[data-ask][hidden]")) {
+    const link = button.previousElementSibling;
+    if (link && link.matches("a[data-ask]")) link.remove();
+    button.hidden = false;
   }
 
   // <button commandfor="id" command="show-modal"> where the browser does not do it by itself.
@@ -20,6 +26,32 @@
       else if (button.getAttribute("command") === "close") target.close();
     });
   }
+
+  // A click on the backdrop closes a dialog where `closedby="any"` is not known yet. Press and release both outside.
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e, d) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      let down = false;
+      dialog.addEventListener("pointerdown", (e) => (down = outside(e, dialog)));
+      dialog.addEventListener("pointerup", (e) => {
+        if (down && outside(e, dialog)) dialog.close();
+      });
+    }
+  }
+
+  // Escape hides the tooltip of an icon button without moving the pointer or the focus. It comes back on the next one.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const b of document.querySelectorAll(".btn-icon:hover, .btn-icon:focus-visible")) b.dataset.tipOff = "";
+  });
+  const tipBack = (e) => {
+    if (e.target instanceof Element && e.target.matches(".btn-icon")) delete e.target.dataset.tipOff;
+  };
+  document.addEventListener("focusout", tipBack);
+  document.addEventListener("pointerleave", tipBack, true);
 
   // Characters left in a text area with a limit.
   for (const area of document.querySelectorAll("textarea[data-count]")) {
@@ -65,7 +97,7 @@
   // A form sent once is not sent twice.
   document.addEventListener("submit", (e) => {
     const form = e.target;
-    if (!(form instanceof HTMLFormElement) || form.method === "dialog") return;
+    if (!(form instanceof HTMLFormElement) || form.method === "dialog" || e.submitter?.formMethod === "dialog") return;
     if (form.dataset.sent) e.preventDefault();
     form.dataset.sent = "1";
   });
