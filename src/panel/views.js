@@ -33,7 +33,8 @@ const badge = (kind, label) => html`<span class="badge badge-${kind}">${label}</
 const statusBadge = (s) => badge(s, t.status[s] ?? s);
 const csrfField = (csrf) => html`<input type="hidden" name="csrf" value="${csrf}">`;
 
-function page({ title, body, nav = null, csrf = null, dryRun = false, flash = null, error = null, narrow = false }) {
+// `bare` is a signed-in step that is not the panel yet: no menu, only a way out.
+function page({ title, body, nav = null, csrf = null, dryRun = false, flash = null, error = null, narrow = false, bare = false }) {
   const link = (key, href) => html`<li><a href="${href}"${nav === key ? raw(' aria-current="page"') : ""}>${t.nav[key]}</a></li>`;
   return html`<!doctype html>
 <html lang="${t.lang}">
@@ -54,18 +55,18 @@ function page({ title, body, nav = null, csrf = null, dryRun = false, flash = nu
 <header class="side">
 <a class="brand" href="${BASE}"><img src="${BASE}/assets/icon.svg" width="40" height="40" alt=""><span><strong class="brand-name">${t.brand}</strong><span class="brand-tag">${t.tagline}</span></span></a>
 ${
-  csrf
+  csrf && !bare
     ? html`<nav aria-label="${t.nav.label}"><ul>
-${link("home", BASE)}${link("accounts", `${BASE}/accounts`)}${link("rules", `${BASE}/rules`)}${link("log", `${BASE}/log`)}${link("simulator", `${BASE}/simulator`)}
+${link("home", BASE)}${link("accounts", `${BASE}/accounts`)}${link("rules", `${BASE}/rules`)}${link("log", `${BASE}/log`)}${link("simulator", `${BASE}/simulator`)}${link("settings", `${BASE}/settings`)}${link("security", `${BASE}/security`)}
 </ul></nav>
 <form class="logout" method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.nav.logout}</button></form>`
     : ""
 }
 </header>
 <div class="main">
-<div class="topbar"><h1>${title}</h1>${csrf ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
+<div class="topbar"><h1>${title}</h1>${csrf && !bare ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
 <main id="main" class="content">
-${dryRun && csrf ? html`<p class="notice notice-warn">${t.dryRun.note}</p>` : ""}
+${dryRun && csrf && !bare ? html`<p class="notice notice-warn">${t.dryRun.note}</p>` : ""}
 ${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
 ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
 ${body}
@@ -103,6 +104,81 @@ export const messagePage = ({ title, message, isError = false, link = null }) =>
     narrow: true,
     ...(isError ? { error: message } : { flash: message }),
     body: link ? html`<p><a class="btn" href="${link.href}">${link.label}</a></p>` : "",
+  });
+
+// ---------- between the password and the panel ----------
+
+const codeInput = (id, name, label, { autofocus = false, describedBy = null } = {}) => html`<div class="field">
+<label for="${id}">${label}</label>
+<input type="text" id="${id}" name="${name}" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" required autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"${attr("autofocus", autofocus)}${describedBy ? raw(` aria-describedby="${describedBy}"`) : ""}>
+</div>`;
+const wayOut = (csrf) => html`<form method="post" action="${BASE}/logout" class="way-out">${csrfField(csrf)}<button type="submit" class="btn btn-small">${t.login2.cancel}</button></form>`;
+
+export const loginCodePage = ({ csrf, error = null, recoveryOpen = false }) =>
+  page({
+    title: t.login2.title,
+    narrow: true,
+    bare: true,
+    csrf,
+    error,
+    body: html`<form method="post" action="${BASE}/login/code" class="card form">
+${csrfField(csrf)}
+<p id="code-intro">${t.login2.intro}</p>
+${codeInput("code", "code", t.login2.code, { autofocus: !recoveryOpen, describedBy: "code-intro" })}
+<button type="submit" class="btn btn-primary">${t.login2.submit}</button>
+</form>
+<details class="card"${attr("open", recoveryOpen)}>
+<summary>${t.login2.recoveryTitle}</summary>
+<form method="post" action="${BASE}/login/recovery" class="form">
+${csrfField(csrf)}
+<p id="recovery-intro">${t.login2.recoveryIntro}</p>
+<div class="field">
+<label for="recovery">${t.login2.recovery}</label>
+<input type="text" id="recovery" name="recovery" class="code" required maxlength="20" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="recovery-intro">
+</div>
+<button type="submit" class="btn">${t.login2.recoverySubmit}</button>
+</form>
+</details>
+${wayOut(csrf)}`,
+  });
+
+export const setupPage = ({ csrf, secret, uri, qr, error = null }) =>
+  page({
+    title: t.setup.title,
+    narrow: true,
+    bare: true,
+    csrf,
+    error,
+    body: html`<div class="card">
+<p>${t.setup.intro}</p>
+<h2>${t.setup.step1}</h2>
+<p class="qr"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${qr.size} ${qr.size}" width="220" height="220" role="img" aria-label="${t.setup.qrAlt}" shape-rendering="crispEdges"><rect width="${qr.size}" height="${qr.size}" fill="#fff"/><path d="${qr.d}" fill="#000"/></svg></p>
+<p>${t.setup.manual}</p>
+<p class="secret mono">${secret.match(/.{1,4}/g).join(" ")}</p>
+<p><a href="${uri}">${t.setup.openApp}</a></p>
+</div>
+<form method="post" action="${BASE}/setup" class="card form">
+${csrfField(csrf)}
+<h2>${t.setup.step2}</h2>
+${codeInput("code", "code", t.setup.code, { autofocus: true })}
+<button type="submit" class="btn btn-primary">${t.setup.submit}</button>
+</form>
+${wayOut(csrf)}`,
+  });
+
+// Right after the second step is set up there is a new session and no menu yet (`first`).
+export const recoveryCodesPage = ({ csrf = null, dryRun = false, codes, first = false }) =>
+  page({
+    title: t.recovery.title,
+    narrow: first,
+    nav: first ? null : "security",
+    csrf,
+    dryRun,
+    body: html`<div class="card">
+<p>${t.recovery.intro}${first ? "" : ` ${t.recovery.replaced}`}</p>
+<ul class="codes mono" aria-label="${t.recovery.caption}">${codes.map((c) => html`<li>${c}</li>`)}</ul>
+<p><a class="btn btn-primary" href="${first ? BASE : `${BASE}/security`}">${t.recovery.done}</a></p>
+</div>`,
   });
 
 // ---------- shared pieces ----------
@@ -213,10 +289,11 @@ ${logTable(recent, accounts, "cap-recent")}
   });
 }
 
-export function accountsPage({ csrf, dryRun, accounts, loginUrl, missingEnv, callbackUrl, flash = null, error = null, pasted = "" }) {
+export function accountsPage({ csrf, dryRun, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
+  const ready = links.filter((l) => l.url);
   const rows = accounts.map(
     (a) => html`<tr>
-<th scope="row" class="nowrap">${accountName(a)}</th>
+<th scope="row" class="nowrap">${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}</th>
 <td class="mono">${a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id}</td>
 <td>${tokenBadge(a.tokenState)}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}</td>
 <td class="nowrap">${fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget })}</td>
@@ -247,10 +324,14 @@ ${confirmDialog({ id: `rm-${a.id}`, title: fill(t.accounts.removeTitle, { name: 
 <section id="connect" aria-labelledby="h-connect" class="card">
 <h2 id="h-connect">${t.accounts.connectTitle}</h2>
 ${
-  loginUrl
+  !links.length
+    ? html`<p>${t.accounts.noApps}</p><p><a class="btn" href="${BASE}/settings/apps/new">${t.accounts.goSettings}</a></p>`
+    : html`${links.filter((l) => !l.url).map((l) => html`<p class="hint">${fill(t.accounts.missingFor, { name: l.name, names: l.missing.join(", ") })}</p>`)}
+${
+  ready.length
     ? html`<h3>${t.accounts.step1}</h3>
 <p>${t.accounts.step1Body}</p>
-<p><a class="btn btn-primary" href="${loginUrl}" target="_blank" rel="noopener noreferrer">${t.accounts.openLink}</a></p>
+<p class="actions actions-start">${ready.map((l) => html`<a class="btn btn-primary" href="${l.url}" target="_blank" rel="noopener noreferrer">${links.length > 1 ? fill(t.accounts.openLinkApp, { name: l.name }) : t.accounts.openLink}</a>`)}</p>
 <h3>${t.accounts.step2}</h3>
 <p>${fill(t.accounts.step2Body, { callback: callbackUrl })}</p>
 <form method="post" action="${BASE}/accounts/connect" class="form">
@@ -262,7 +343,8 @@ ${csrfField(csrf)}
 </div>
 <button type="submit" class="btn">${t.accounts.pasteSubmit}</button>
 </form>`
-    : html`<p>${fill(t.accounts.missingEnv, { names: missingEnv.join(", ") })}</p>`
+    : ""
+}`
 }
 </section>`,
   });
@@ -474,5 +556,209 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.accou
 <button type="submit" class="btn btn-primary">${s.submit}</button>
 </form>
 ${outcome()}`,
+  });
+}
+
+// ---------- settings and security ----------
+
+// One labelled input with its hint and its error wired for screen readers.
+function input({ id, name = id, label, type = "text", value = "", hint = null, error = null, extra = "", required = false }) {
+  const ids = [hint ? `${id}-hint` : "", error ? `err-${id}` : ""].filter(Boolean).join(" ");
+  return html`<div class="field">
+<label for="${id}">${label}${required ? html` <span aria-hidden="true">*</span>` : ""}</label>
+<input type="${type}" id="${id}" name="${name}" value="${value}"${attr("required", required)}${raw(extra)}${ids ? raw(` aria-describedby="${ids}"`) : ""}${error ? raw(' aria-invalid="true"') : ""}>
+${hint ? html`<span id="${id}-hint" class="hint">${hint}</span>` : ""}${error ? html`<span id="err-${id}" class="field-error">${error}</span>` : ""}
+</div>`;
+}
+const NO_FILL = ' autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+// A secret is never sent back to the page: the field is empty and says whether one is stored.
+function secretInput({ id, label, state, hint = "", error = null, clearable = true }) {
+  const stored = state?.configured ? `${fill(t.settings.secretSet, { hint: state.hint })} ${t.settings.secretKeep}` : t.settings.secretNone;
+  return html`${input({ id, label, type: "password", hint: `${hint} ${stored}`.trim(), error, extra: NO_FILL })}${
+    state?.configured && clearable ? html`<div class="check"><input type="checkbox" id="clear_${id}" name="clear_${id}" value="1"><label for="clear_${id}">${t.settings.clear}: ${label}</label></div>` : ""
+  }`;
+}
+
+export function settingsPage({ csrf, dryRun, values, apps, keySource, webhookUrl, reporting, errors = {}, typed = {}, flash = null, error = null }) {
+  const v = (key) => typed[key] ?? values[key].value ?? "";
+  const s = t.settings;
+  const appRows = apps.map(
+    (a) => html`<tr>
+<th scope="row">${a.name}</th>
+<td class="mono">${a.appId}</td>
+<td>${a.accounts}</td>
+<td><div class="row-actions"><a class="btn btn-small" href="${BASE}/settings/apps/${a.id}">${t.apps.edit}</a>
+<button type="button" class="btn btn-small" commandfor="rm-app-${a.id}" command="show-modal">${t.apps.remove}</button></div>
+${confirmDialog({ id: `rm-app-${a.id}`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, action: `${BASE}/settings/apps/${a.id}/delete`, csrf, confirm: t.apps.remove, cancel: t.apps.cancel })}</td>
+</tr>`,
+  );
+  return page({
+    title: s.title,
+    nav: "settings",
+    csrf,
+    dryRun,
+    flash,
+    error,
+    body: html`<form id="behaviour" method="post" action="${BASE}/settings/behaviour" class="card form form-wide">
+${csrfField(csrf)}
+<h2>${s.behaviour.title}</h2>
+<div class="check">
+<input type="checkbox" id="dryRun" name="dryRun" value="1"${attr("checked", typed.dryRun === undefined ? values.dryRun.value : typed.dryRun === "1")} aria-describedby="dryRun-hint">
+<label for="dryRun">${s.behaviour.dryRun}</label>
+</div>
+<span id="dryRun-hint" class="hint">${s.behaviour.dryRunHint}</span>
+${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
+${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: s.behaviour.retentionDaysHint, error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
+<button type="submit" class="btn btn-primary">${s.save}</button>
+</form>
+
+<section id="apps" class="card" aria-labelledby="h-apps">
+<h2 id="h-apps">${t.apps.title}</h2>
+<p>${t.apps.intro}</p>
+${
+  apps.length
+    ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-apps">
+<table>
+<caption id="cap-apps" class="sr-only">${t.apps.title}</caption>
+<thead><tr><th scope="col">${t.apps.name}</th><th scope="col">${t.apps.appId}</th><th scope="col">${t.apps.accounts}</th><th scope="col">${t.apps.actions}</th></tr></thead>
+<tbody>${appRows}</tbody>
+</table>
+</div>`
+    : html`<p class="notice notice-warn">${t.apps.none}</p>`
+}
+${webhookUrl ? html`<p class="hint">Webhook: <span class="mono">${webhookUrl}</span></p>` : ""}
+<p><a class="btn" href="${BASE}/settings/apps/new">${t.apps.add}</a></p>
+</section>
+
+<form id="notify" method="post" action="${BASE}/settings/notify" class="card form form-wide">
+${csrfField(csrf)}
+<h2>${s.notify.title}</h2>
+<p>${s.notify.intro}</p>
+${input({ id: "notifyWebhookUrl", label: s.notify.webhookUrl, type: "url", value: v("notifyWebhookUrl"), hint: s.notify.webhookUrlHint, error: errors.notifyWebhookUrl, extra: NO_FILL })}
+${secretInput({ id: "notifyWebhookSecret", label: s.notify.webhookSecret, state: values.notifyWebhookSecret, hint: s.notify.webhookSecretHint, error: errors.notifyWebhookSecret })}
+${secretInput({ id: "telegramBotToken", label: s.notify.telegramToken, state: values.telegramBotToken, error: errors.telegramBotToken })}
+${input({ id: "telegramChatId", label: s.notify.telegramChat, value: v("telegramChatId"), hint: s.notify.telegramChatHint, error: errors.telegramChatId, extra: NO_FILL })}
+<button type="submit" class="btn btn-primary">${s.save}</button>
+</form>
+
+<div id="errors" class="card">
+<h2>${s.errors.title} ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}</h2>
+<p>${s.errors.intro}</p>
+<form method="post" action="${BASE}/settings/errors" class="form form-wide">
+${csrfField(csrf)}
+${secretInput({ id: "errorDsn", label: s.errors.dsn, state: values.errorDsn, hint: s.errors.dsnHint, error: errors.errorDsn })}
+<button type="submit" class="btn btn-primary">${s.save}</button>
+</form>
+${reporting ? html`<form method="post" action="${BASE}/settings/errors/test">${csrfField(csrf)}<button type="submit" class="btn">${s.errors.test}</button></form>` : ""}
+</div>
+
+<section class="card" aria-labelledby="h-key">
+<h2 id="h-key">${s.key.title}</h2>
+<p${keySource === "file" ? raw(' class="notice notice-warn"') : ""}>${s.key[keySource] ?? s.key.env}</p>
+<p class="hint">${s.envOnly}</p>
+</section>`,
+  });
+}
+
+export function appFormPage({ csrf, dryRun, app, errors = {}, isNew, webhookUrl, callbackUrl }) {
+  const a = t.apps;
+  const keep = isNew ? "" : ` ${t.settings.secretKeep}`;
+  return page({
+    title: isNew ? a.newTitle : fill(a.editTitle, { name: app.name }),
+    nav: "settings",
+    csrf,
+    dryRun,
+    error: Object.keys(errors).length ? t.settings.notSaved : null,
+    body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card form form-wide">
+${csrfField(csrf)}
+${input({ id: "name", label: a.name, value: app.name, hint: a.nameHint, error: errors.name, extra: ' maxlength="60" autocomplete="off"', required: true })}
+${input({ id: "app_id", label: a.appId, value: app.appId, hint: a.appIdHint, error: errors.appId, extra: ` inputmode="numeric" pattern="[0-9]+"${NO_FILL}`, required: true })}
+${input({ id: "app_secret", label: a.appSecret, type: "password", hint: a.appSecretHint + keep, error: errors.appSecret, extra: NO_FILL, required: isNew })}
+${input({ id: "verify_token", label: a.verifyToken, type: "password", hint: a.verifyTokenHint + keep, error: errors.verifyToken, extra: NO_FILL, required: isNew })}
+${input({ id: "login_config_id", label: a.loginConfigId, value: app.loginConfigId, hint: a.loginConfigIdHint, error: errors.loginConfigId, extra: ` inputmode="numeric" pattern="[0-9]*"${NO_FILL}` })}
+${webhookUrl ? html`<p class="hint">${fill(a.inMeta, { webhook: webhookUrl, callback: callbackUrl })}</p>` : ""}
+<div class="actions actions-start">
+<button type="submit" class="btn btn-primary">${isNew ? a.create : a.save}</button>
+<a class="btn" href="${BASE}/settings#apps">${a.back}</a>
+</div>
+</form>`,
+  });
+}
+
+export function securityPage({ csrf, dryRun, sessions, currentKey, recoveryLeft, events, errors = {}, flash = null, error = null }) {
+  const s = t.security;
+  const sessionRows = sessions.map(
+    (x) => html`<tr>
+<td class="mono">${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}</td>
+<td class="text">${x.userAgent ?? ""}</td>
+<td class="nowrap">${when(x.createdAt)}</td>
+<td class="nowrap">${when(x.lastSeen)}</td>
+<td><form method="post" action="${BASE}/security/sessions/${x.key}/delete">${csrfField(csrf)}<button type="submit" class="btn btn-small">${s.close}</button></form></td>
+</tr>`,
+  );
+  return page({
+    title: s.title,
+    nav: "security",
+    csrf,
+    dryRun,
+    flash,
+    error,
+    body: html`<form method="post" action="${BASE}/security/password" class="card form form-wide">
+${csrfField(csrf)}
+<h2>${s.passwordTitle}</h2>
+${input({ id: "current", label: s.current, type: "password", error: errors.current, extra: ' autocomplete="current-password"', required: true })}
+${input({ id: "new", label: s.new, type: "password", hint: fill(s.newHint, { min: 12 }), error: errors.new, extra: ' autocomplete="new-password" minlength="12" maxlength="256"', required: true })}
+${input({ id: "confirm", label: s.confirm, type: "password", error: errors.confirm, extra: ' autocomplete="new-password" minlength="12" maxlength="256"', required: true })}
+<button type="submit" class="btn btn-primary">${s.passwordSubmit}</button>
+</form>
+
+<section class="card" aria-labelledby="h-two">
+<h2 id="h-two">${s.twoTitle} ${badge("on", s.twoOn)}</h2>
+<p>${fill(s.recoveryLeft, { n: recoveryLeft, total: 10 })}</p>
+${recoveryLeft <= 3 ? html`<p class="notice notice-warn">${s.recoveryLow}</p>` : ""}
+<form method="post" action="${BASE}/security/recovery" class="form form-wide">
+${csrfField(csrf)}
+<h3>${s.recoveryNew}</h3>
+${input({ id: "recovery-code", name: "code", label: s.code, hint: s.recoveryNewHint, error: errors.recoveryCode, extra: ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"', required: true })}
+<button type="submit" class="btn">${s.recoveryNew}</button>
+</form>
+<form method="post" action="${BASE}/security/authenticator" class="form form-wide">
+${csrfField(csrf)}
+<h3>${s.replaceTitle}</h3>
+<p id="replace-hint" class="hint">${s.replaceHint}</p>
+${input({ id: "replace-password", name: "password", label: s.password, type: "password", extra: ' autocomplete="current-password"', required: true })}
+${input({ id: "replace-code", name: "code", label: s.code, error: errors.replace, extra: ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"', required: true })}
+<button type="submit" class="btn">${s.replaceSubmit}</button>
+</form>
+</section>
+
+<section class="card" aria-labelledby="h-sessions">
+<h2 id="h-sessions">${s.sessionsTitle}</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-sessions">
+<table>
+<caption id="cap-sessions" class="sr-only">${s.sessionsTitle}</caption>
+<thead><tr><th scope="col">${s.sessionFrom}</th><th scope="col">${s.sessionBrowser}</th><th scope="col">${s.sessionStarted}</th><th scope="col">${s.sessionSeen}</th><th scope="col">${t.accounts.actions}</th></tr></thead>
+<tbody>${sessionRows}</tbody>
+</table>
+</div>
+<p class="hint">${s.sessionsNote}</p>
+${sessions.length > 1 ? html`<form method="post" action="${BASE}/security/sessions/others">${csrfField(csrf)}<button type="submit" class="btn">${s.closeOthers}</button></form>` : ""}
+</section>
+
+<section class="card" aria-labelledby="h-history">
+<h2 id="h-history">${s.historyTitle}</h2>
+<p class="hint">${s.historyNote}</p>
+${
+  events.length
+    ? html`<div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-history">
+<table>
+<caption id="cap-history" class="sr-only">${s.historyTitle}</caption>
+<thead><tr><th scope="col">${s.when}</th><th scope="col">${s.what}</th><th scope="col">${s.from}</th></tr></thead>
+<tbody>${events.map((e) => html`<tr><td class="nowrap">${when(e.at)}</td><td>${fill(t.events[e.kind] ?? e.kind, e.args)}</td><td class="mono">${e.ip ?? html`<span class="muted">${s.system}</span>`}</td></tr>`)}</tbody>
+</table>
+</div>`
+    : html`<p class="empty">${s.historyNone}</p>`
+}
+</section>`,
   });
 }

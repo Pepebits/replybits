@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { sign } from "../src/signature.js";
-import { makeState } from "../src/server.js";
 import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
 
 const MIN = 60_000;
@@ -272,7 +271,7 @@ test("http: the login callback needs a state this service signed", async (t) => 
   assert.equal((await fetch(`${base}/auth/callback?code=abc&state=123.abc`)).status, 403);
   assert.equal(app.fetch.calls.length, 0);
   assert.equal(app.tokens.get(), null);
-  assert.equal((await fetch(`${base}/auth/callback?state=${makeState(SECRET, app.clock.t)}`)).status, 400);
+  assert.equal((await fetch(`${base}/auth/callback?state=${app.connector.newState()}`)).status, 400);
 });
 
 test("a rule with several messages sends one of them per comment, drawn by weight", async () => {

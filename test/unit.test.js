@@ -88,16 +88,21 @@ test("log: one JSON line, tokens and secrets never written", () => {
 });
 
 test("login state: signed and short-lived", () => {
-  const s = makeState(SECRET, 1000);
-  assert.equal(validState(SECRET, s, 2000), true);
-  assert.equal(validState("other", s, 2000), false);
-  assert.equal(validState(SECRET, s, 1000 + 16 * 60_000), false);
-  assert.equal(validState(SECRET, "9999999999999.deadbeef", 2000), false);
-  assert.equal(validState(SECRET, null, 2000), false);
+  const s = makeState(SECRET, 7, 1000);
+  assert.equal(validState(SECRET, s, 2000), 7); // the app the login was started for
+  assert.equal(validState("other", s, 2000), null);
+  assert.equal(validState(SECRET, s, 1000 + 16 * 60_000), null);
+  assert.equal(validState(SECRET, s.replace(".7.", ".8."), 2000), null); // another app cannot reuse it
+  assert.equal(validState(SECRET, "9999999999999.7.abc.deadbeef", 2000), null);
+  assert.notEqual(makeState(SECRET, 7, 1000), s); // two logins started at the same instant are two logins
+  assert.equal(validState(SECRET, "9999999999999.deadbeef", 2000), null);
+  assert.equal(validState(SECRET, null, 2000), null);
 });
 
-test("config: secrets are required, DRY_RUN is read", () => {
-  assert.throws(() => loadConfig({}), /META_APP_SECRET, META_VERIFY_TOKEN/);
+test("config: the Meta app is optional but never half set, DRY_RUN is read", () => {
+  assert.equal(loadConfig({}).appSecret, ""); // the app can be added in the panel
+  assert.throws(() => loadConfig({ META_APP_SECRET: "s" }), /go together/);
+  assert.throws(() => loadConfig({ META_VERIFY_TOKEN: "v" }), /go together/);
   const c = loadConfig({ META_APP_SECRET: "s", META_VERIFY_TOKEN: "v", DRY_RUN: "true", PUBLIC_URL: "https://x.test/" });
   assert.equal(c.dryRun, true);
   assert.equal(c.publicUrl, "https://x.test");

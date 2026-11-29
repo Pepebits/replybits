@@ -1,4 +1,5 @@
-// Everything comes from the environment. Secrets are never logged (src/log.js).
+// What the environment sets. The values under "Settings" in the panel start from here and then live in the
+// database (src/settings.js); the rest is read from the environment only. Secrets are never logged (src/log.js).
 
 const bool = (v) => /^(1|true|yes|on)$/i.test(String(v ?? "").trim());
 const int = (v, d) => (Number.isFinite(Number(v)) && String(v ?? "").trim() !== "" ? Number(v) : d);
@@ -35,13 +36,26 @@ export function loadConfig(env = process.env) {
     telegramBotToken: str(env.NOTIFY_TELEGRAM_BOT_TOKEN),
     telegramChatId: str(env.NOTIFY_TELEGRAM_CHAT_ID),
     notifyMaxAttempts: int(env.NOTIFY_MAX_ATTEMPTS, 6),
+    // Seals tokens and secrets in the database. Without it a key is made and kept in the data folder.
+    secretKey: str(env.REPLYBITS_SECRET_KEY),
+    // Optional: a Sentry or GlitchTip project that receives this service's errors.
+    errorDsn: str(env.ERROR_REPORTING_DSN),
+    environment: str(env.REPLYBITS_ENVIRONMENT) || "production",
   };
-  const missing = [];
-  if (!c.appSecret) missing.push("META_APP_SECRET");
-  if (!c.verifyToken) missing.push("META_VERIFY_TOKEN");
-  if (missing.length) throw new Error(`missing env: ${missing.join(", ")}`);
+  // The text each variable had, to tell a value that was set from a default and a new value from the one seen
+  // at the last start.
+  c.fromEnv = {
+    dryRun: str(env.DRY_RUN),
+    hourlyBudget: str(env.HOURLY_BUDGET),
+    retentionDays: str(env.LOG_RETENTION_DAYS),
+    notifyWebhookUrl: c.notifyWebhookUrl,
+    notifyWebhookSecret: c.notifyWebhookSecret,
+    telegramBotToken: c.telegramBotToken,
+    telegramChatId: c.telegramChatId,
+    errorDsn: c.errorDsn,
+  };
+  if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");
   if (c.notifyWebhookUrl && !/^https?:\/\//i.test(c.notifyWebhookUrl)) throw new Error("NOTIFY_WEBHOOK_URL must start with http:// or https://");
-  if (c.notifyWebhookUrl && !c.notifyWebhookSecret) throw new Error("NOTIFY_WEBHOOK_SECRET is needed with NOTIFY_WEBHOOK_URL");
   return c;
 }

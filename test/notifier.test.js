@@ -136,13 +136,15 @@ test("notifier: Telegram gets a short text, and its bot token never reaches the 
   assert.equal(app.store.notifications()[0].target, "telegram");
 });
 
-test("notifier: off without a target, and the config asks for a secret with the URL", async () => {
+test("notifier: off without a target, and a URL without its secret is not a target", async () => {
   const app = makeApp();
   await send(app);
   assert.deepEqual(app.notifier.targets, []);
   assert.equal(app.store.notifications().length, 0);
   const base = { META_APP_SECRET: "s", META_VERIFY_TOKEN: "v" };
-  assert.throws(() => loadConfig({ ...base, NOTIFY_WEBHOOK_URL: HOOK }), /NOTIFY_WEBHOOK_SECRET/);
+  const half = makeApp({ env: { notifyWebhookUrl: HOOK } });
+  await send(half);
+  assert.deepEqual(half.notifier.targets, []);
   assert.throws(() => loadConfig({ ...base, NOTIFY_WEBHOOK_URL: "ftp://x", NOTIFY_WEBHOOK_SECRET: "s" }), /http/);
   assert.throws(() => loadConfig({ ...base, PANEL_PASSWORD: "short" }), /12 characters/);
   assert.equal(loadConfig({ ...base, NOTIFY_WEBHOOK_URL: HOOK, NOTIFY_WEBHOOK_SECRET: "s" }).notifyWebhookUrl, HOOK);

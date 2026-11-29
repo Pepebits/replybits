@@ -54,10 +54,47 @@ CREATE TABLE IF NOT EXISTS notifications (
   error      TEXT
 );
 CREATE INDEX IF NOT EXISTS notifications_due ON notifications (status, next_at);
+CREATE TABLE IF NOT EXISTS meta_apps (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  name            TEXT NOT NULL UNIQUE,
+  app_id          TEXT NOT NULL,
+  app_secret      TEXT NOT NULL,
+  login_config_id TEXT,
+  verify_token    TEXT NOT NULL,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id_hash    TEXT PRIMARY KEY,
+  stage      TEXT NOT NULL,
+  csrf       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  ip         TEXT,
+  user_agent TEXT
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+  key          TEXT PRIMARY KEY,
+  failures     INTEGER NOT NULL,
+  first_at     INTEGER NOT NULL,
+  locked_until INTEGER,
+  lock_count   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS recovery_codes (code_hash TEXT PRIMARY KEY, used_at INTEGER);
+CREATE TABLE IF NOT EXISTS events (
+  id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  at   INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  args TEXT NOT NULL DEFAULT '{}',
+  ip   TEXT
+);
 `;
 
 // Columns added after the first release. An older database gets them on start.
-const ADDED = { comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" }, rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" } };
+const ADDED = { comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" }, rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" }, accounts: { app_id: "INTEGER" } };
+
+// Without a box (tests of the queue alone) values are stored as they come.
+const PLAIN = { seal: (v) => v, open: (v) => v, tryOpen: (v) => v, isSealed: () => true };
 
 // Stored messages are [{ text, weight }]. `dm_text` and `public_reply` keep the plain texts, as a rules file has them.
 const asVariants = (json) => JSON.parse(json).map((v) => (typeof v === "string" ? { text: v, weight: 1 } : v));
@@ -80,9 +117,11 @@ const ruleRow = (r) => ({
 const dmOf = (r) => r.dmVariants ?? [{ text: r.dmText, weight: 1 }];
 const publicOf = (r) => r.publicVariants ?? (r.publicReplies ?? []).map((text) => ({ text, weight: 1 }));
 
-export function openStore(path) {
+// `box` seals what must not be readable in a copy of the file: account tokens, app secrets and the secret settings.
+export function openStore(path, { box = PLAIN } = {}) {
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+  // secure_delete: what is deleted or replaced is overwritten in the file, not left in a free page.
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;");
   db.exec(SCHEMA);
   for (const [table, cols] of Object.entries(ADDED)) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
@@ -97,6 +136,18 @@ export function openStore(path) {
     return s;
   };
   let rulesVersion = 0;
+
+  // Tokens written before they were sealed. The file is then rewritten, so the old pages do not keep them.
+  const open = db.prepare(`SELECT id, token FROM accounts WHERE token IS NOT NULL`).all().filter((a) => !box.isSealed(a.token));
+  for (const a of open) db.prepare(`UPDATE accounts SET token = ? WHERE id = ?`).run(box.seal(a.token), a.id);
+  // Rewrites the whole file, so nothing an older version wrote unsealed stays in a free page or in the log.
+  const compact = () => {
+    if (path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+  };
+  if (open.length) compact();
+  // A token sealed with another key reads as missing: the account shows up as needing a new login.
+  const accountRow = (a) => (a ? { ...a, token: a.token ? box.tryOpen(a.token) : null } : null);
+  const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
 
   // WHERE for the log page and its counter.
   const filter = ({ account, rule, status, q: text } = {}) => {
@@ -165,16 +216,17 @@ export function openStore(path) {
     },
 
     // ---------- accounts ----------
-    accounts: () => q(`SELECT * FROM accounts ORDER BY connected_at, id`).all(),
-    account: (id) => q(`SELECT * FROM accounts WHERE id = ?`).get(String(id)) ?? null,
+    accounts: () => q(`SELECT * FROM accounts ORDER BY connected_at, id`).all().map(accountRow),
+    account: (id) => accountRow(q(`SELECT * FROM accounts WHERE id = ?`).get(String(id)) ?? null),
     // New account, or a new token / username for one we have. Empty values keep what was stored.
-    saveAccount({ id, username = null, token = null }, now) {
-      q(`INSERT INTO accounts (id, username, token, token_at, token_ok, connected_at) VALUES (?, ?, ?, ?, 1, ?)
+    saveAccount({ id, username = null, token = null, appId = null }, now) {
+      q(`INSERT INTO accounts (id, username, token, token_at, token_ok, connected_at, app_id) VALUES (?, ?, ?, ?, 1, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            username = COALESCE(excluded.username, username),
+           app_id = COALESCE(excluded.app_id, app_id),
            token_at = CASE WHEN excluded.token IS NULL THEN token_at ELSE excluded.token_at END,
            token_ok = CASE WHEN excluded.token IS NULL THEN token_ok ELSE 1 END,
-           token = COALESCE(excluded.token, token)`).run(String(id), username, token, token ? now : null, now);
+           token = COALESCE(excluded.token, token)`).run(String(id), username, token ? box.seal(token) : null, token ? now : null, now, appId);
     },
     setTokenOk: (id, ok) => q(`UPDATE accounts SET token_ok = ? WHERE id = ?`).run(ok ? 1 : 0, String(id)),
     // An account kept from an older install without its id takes the id of the first webhook it gets.
@@ -253,10 +305,59 @@ export function openStore(path) {
     notifications: (status = null) => (status ? q(`SELECT * FROM notifications WHERE status = ? ORDER BY id`).all(status) : q(`SELECT * FROM notifications ORDER BY id`).all()),
     pendingNotifications: () => q(`SELECT COUNT(*) AS n FROM notifications WHERE status = 'pending'`).get().n,
 
+    // ---------- Meta apps ----------
+    metaApps: () => q(`SELECT * FROM meta_apps ORDER BY id`).all().map(appRow),
+    metaApp: (id) => appRow(q(`SELECT * FROM meta_apps WHERE id = ?`).get(Number(id)) ?? null),
+    insertMetaApp: (a, now) =>
+      Number(q(`INSERT INTO meta_apps (name, app_id, app_secret, login_config_id, verify_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(a.name, a.appId, box.seal(a.appSecret), a.loginConfigId || null, box.seal(a.verifyToken), now, now).lastInsertRowid),
+    updateMetaApp: (id, a, now) =>
+      q(`UPDATE meta_apps SET name = ?, app_id = ?, app_secret = ?, login_config_id = ?, verify_token = ?, updated_at = ? WHERE id = ?`).run(a.name, a.appId, box.seal(a.appSecret), a.loginConfigId || null, box.seal(a.verifyToken), now, Number(id)).changes > 0,
+    deleteMetaApp: (id) => q(`DELETE FROM meta_apps WHERE id = ?`).run(Number(id)).changes > 0,
+    // Accounts connected before apps were kept apart belong to the app that was there.
+    adoptAccounts: (id) => q(`UPDATE accounts SET app_id = ? WHERE app_id IS NULL`).run(Number(id)).changes,
+    accountsOfApp: (id) => q(`SELECT COUNT(*) AS n FROM accounts WHERE app_id = ?`).get(Number(id)).n,
+
+    // ---------- panel sessions ----------
+    insertSession: (s) => q(`INSERT INTO sessions (id_hash, stage, csrf, created_at, last_seen, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(s.idHash, s.stage, s.csrf, s.now, s.now, s.ip ?? null, s.userAgent ?? null),
+    session: (idHash) => q(`SELECT * FROM sessions WHERE id_hash = ?`).get(idHash) ?? null,
+    touchSession: (idHash, now) => q(`UPDATE sessions SET last_seen = ? WHERE id_hash = ?`).run(now, idHash),
+    deleteSession: (idHash) => q(`DELETE FROM sessions WHERE id_hash = ?`).run(idHash).changes > 0,
+    deleteOtherSessions: (idHash) => q(`DELETE FROM sessions WHERE id_hash != ?`).run(idHash ?? "").changes,
+    deleteSessionsBefore: (lastSeen, created) => q(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`).run(lastSeen, created).changes,
+    sessions: () => q(`SELECT * FROM sessions WHERE stage = 'full' ORDER BY last_seen DESC`).all(),
+
+    // ---------- failed sign-ins ----------
+    attempt: (key) => q(`SELECT * FROM login_attempts WHERE key = ?`).get(key) ?? null,
+    saveAttempt: (a) =>
+      q(`INSERT INTO login_attempts (key, failures, first_at, locked_until, lock_count) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET failures = excluded.failures, first_at = excluded.first_at, locked_until = excluded.locked_until, lock_count = excluded.lock_count`).run(a.key, a.failures, a.first_at, a.locked_until ?? null, a.lock_count ?? 0),
+    clearAttempt: (key) => q(`DELETE FROM login_attempts WHERE key = ?`).run(key),
+    pruneAttempts: (before) => q(`DELETE FROM login_attempts WHERE first_at < ? AND (locked_until IS NULL OR locked_until < ?)`).run(before, before),
+
+    // ---------- recovery codes ----------
+    replaceRecoveryCodes(hashes) {
+      q(`DELETE FROM recovery_codes`).run();
+      for (const h of hashes) q(`INSERT INTO recovery_codes (code_hash) VALUES (?)`).run(h);
+    },
+    // True once per code.
+    useRecoveryCode: (hash, now) => q(`UPDATE recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL`).run(now, hash).changes > 0,
+    recoveryCodesLeft: () => q(`SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NULL`).get().n,
+
+    // ---------- history of what was changed, never with the values ----------
+    addEvent: (kind, args, ip, now) => q(`INSERT INTO events (at, kind, args, ip) VALUES (?, ?, ?, ?)`).run(now, kind, JSON.stringify(args ?? {}), ip ?? null),
+    events: (limit = 50) => q(`SELECT * FROM events ORDER BY id DESC LIMIT ?`).all(limit).map((e) => ({ ...e, args: JSON.parse(e.args) })),
+    pruneEvents: (keep = 500) => q(`DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM events) - ?`).run(keep),
+
     // ---------- settings ----------
+    getSecret: (key) => {
+      const v = q(`SELECT value FROM settings WHERE key = ?`).get(key)?.value;
+      return v == null ? null : box.tryOpen(v);
+    },
+    setSecret: (key, value) => q(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(key, box.seal(String(value))),
     getSetting: (key) => q(`SELECT value FROM settings WHERE key = ?`).get(key)?.value ?? null,
     setSetting: (key, value) => q(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(key, String(value)),
     deleteSetting: (key) => q(`DELETE FROM settings WHERE key = ?`).run(key),
+    compact,
     close: () => {
       cache.clear();
       db.close();

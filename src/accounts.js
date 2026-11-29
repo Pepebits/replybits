@@ -22,6 +22,11 @@ export function createAccounts({ store, meta, config, log, now = Date.now }) {
     }
     store.setSetting("accounts_migrated", now());
   }
+  // The copy the single-account install kept in `settings` was not sealed. The account has it now.
+  if (store.getSetting("token") !== null && store.accounts().some((a) => a.token)) {
+    store.deleteSetting("token");
+    store.compact();
+  }
   // A new value in IG_ACCESS_TOKEN (different from the one seen last time) replaces the stored token.
   if (config.accessToken && store.getSetting("token_seed") !== hash(config.accessToken)) {
     const all = store.accounts();
@@ -50,11 +55,11 @@ export function createAccounts({ store, meta, config, log, now = Date.now }) {
       log("account_identified", { account_id: entryId });
       return accounts.get(entryId);
     },
-    save({ id, username = null, token = null }) {
+    save({ id, username = null, token = null, appId = null }) {
       if (token) log.addSecret(token);
       // The same account, now with its real id.
       if (store.account(PENDING_ID) && !store.account(id) && store.accounts().length === 1) store.renameAccount(PENDING_ID, id);
-      store.saveAccount({ id, username, token }, now());
+      store.saveAccount({ id, username, token, appId }, now());
       return accounts.get(id);
     },
     remove: (id) => store.deleteAccount(id),
