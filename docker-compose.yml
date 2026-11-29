@@ -15,6 +15,12 @@ services:
       - data:/data
       # Optional: an existing rules.json, imported once on the first start.
       # - ./rules.json:/config/rules.json:ro
+    # Docker's log files: at most three of 10 MB, so the service's output never fills the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

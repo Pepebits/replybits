@@ -8,6 +8,7 @@ import { createLogger } from "../src/log.js";
 import { makeState, validState } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { deviceLabel } from "../src/panel/views.js";
+import { pageCount, pageNumber, pageWindow } from "../src/panel/paging.js";
 import { ACCOUNT, RULES, SECRET, commentPayload } from "./helpers.js";
 
 test("signature: accepts the HMAC of the raw body, refuses anything else", () => {
@@ -158,4 +159,15 @@ test("panel: a User-Agent becomes a short browser and system label", () => {
   assert.equal(deviceLabel("curl/8.7.1"), "curl/8.7.1");
   assert.equal(deviceLabel("x".repeat(60)), `${"x".repeat(39)}…`);
   assert.equal(deviceLabel(null), "");
+});
+
+test("panel: page arithmetic", () => {
+  assert.deepEqual([pageCount(0, 50), pageCount(50, 50), pageCount(51, 50), pageCount(130, 50)], [1, 1, 2, 3]);
+  assert.deepEqual(["", "abc", "-1", "0", "2.9", "3", "1e308", "Infinity", null].map((v) => pageNumber(v, 3)), [1, 1, 1, 1, 2, 3, 3, 1, 1]);
+  assert.deepEqual(pageWindow(1, 1), [1]);
+  assert.deepEqual(pageWindow(2, 3), [1, 2, 3]);
+  assert.deepEqual(pageWindow(1, 12), [1, 2, null, 12]);
+  assert.deepEqual(pageWindow(7, 12), [1, null, 6, 7, 8, null, 12]);
+  assert.deepEqual(pageWindow(4, 12), [1, 2, 3, 4, 5, null, 12]); // a gap of one page shows that page
+  assert.deepEqual(pageWindow(12, 12), [1, null, 11, 12]);
 });

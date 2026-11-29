@@ -31,13 +31,13 @@ const timers = [
   setInterval(guard("tick_error", () => processor.tick()), 5000),
   setInterval(guard("notify_error", () => notifier.tick()), 15_000),
   setInterval(guard("token_refresh_failed", daily), 6 * HOUR),
-  setInterval(guard("prune_error", () => store.prune(Date.now() - config.retentionDays * 24 * HOUR)), 24 * HOUR),
+  setInterval(guard("prune_error", () => app.prune()), 24 * HOUR),
   setInterval(guard("cleanup_error", () => app.panel.cleanUp()), HOUR),
 ];
 guard("cleanup_error", () => app.panel.cleanUp())();
 guard("token_refresh_failed", daily)();
 guard("tick_error", () => processor.tick())();
-guard("prune_error", () => store.prune(Date.now() - config.retentionDays * 24 * HOUR))();
+guard("prune_error", () => app.prune())();
 
 server.listen(config.port, "0.0.0.0", () => {
   log("started", {

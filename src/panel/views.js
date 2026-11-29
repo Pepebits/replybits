@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { strings, fill } from "./strings.js";
 import { WORDMARK } from "./wordmark.js";
 import { iconSvg } from "./icons.js";
+import { pageWindow } from "./paging.js";
+import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX } from "../store.js";
 import { PENDING_ID } from "../accounts.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
@@ -308,6 +310,17 @@ ${input({ id: "off-code", name: "code", label: t.security.code, error: errors.of
     const hidden = { ...Object.fromEntries(s.keep.map((k) => [k, values[k]?.value ?? ""])), ...Object.fromEntries(s.empty.map((k) => [k, ""])), [`clear_${key}`]: "1" };
     return { id: `clear-${key}`, nav: "settings", href: `${BASE}/settings/clear/${key}`, action: `${BASE}/settings/${s.group}`, back: `${BASE}/settings#${s.group}`, title: fill(t.settings.clearAsk, { label: s.label() }), body: `${t.settings.clearBody} ${s.also()}`.trim(), confirm: t.settings.clearConfirm, hidden };
   },
+  // Lowering the log's retention deletes entries for good. `typed` is what the form sent, kept for the answer.
+  retentionDown: (typed, to, n) => ({
+    id: "retention-down",
+    nav: "settings",
+    action: `${BASE}/settings/behaviour`,
+    back: `${BASE}/settings#behaviour`,
+    title: fill(t.settings.behaviour.retentionAsk, { to }),
+    body: fill(n === 1 ? t.settings.behaviour.retentionAskOne : t.settings.behaviour.retentionAskMany, { n, to }),
+    confirm: t.settings.behaviour.retentionConfirm,
+    hidden: { dryRun: typed.dryRun ?? "", hourlyBudget: typed.hourlyBudget ?? "", retentionDays: typed.retentionDays ?? "", confirm: "1" },
+  }),
   dryRunOff: (values) => ({
     id: "dry-run-off",
     nav: "settings",
@@ -390,16 +403,40 @@ ${i < list.length && list.length > 1 ? html`<span class="hint">${fill(t.rules.ch
 </fieldset>`;
 }
 
+// Links through a long list: where we are, then first, previous, a few numbers, next and last. Plain links, so it
+// works without the page's script. `href(n)` is the address of page n, with the list's filters kept.
+function pager({ label, page: n, pages, total, per, href }) {
+  if (pages <= 1) return "";
+  const p = t.pager;
+  const item = (to, text, rel = null) => html`<li${rel ? "" : raw(' class="pager-end"')}><a class="btn" href="${href(to)}"${rel ? raw(` rel="${rel}"`) : ""}>${text}</a></li>`;
+  return html`<nav class="pager" aria-label="${label}">
+<p class="pager-where">${fill(p.range, { from: (n - 1) * per + 1, to: Math.min(total, n * per), total })} · ${fill(p.page, { page: n, pages })}</p>
+<ul>
+${n > 1 ? html`${item(1, p.first)}${item(n - 1, p.prev, "prev")}` : ""}
+${pageWindow(n, pages).map((k) =>
+  k === null
+    ? html`<li class="pager-gap" aria-hidden="true">…</li>`
+    : html`<li><a class="btn${k === n ? " btn-primary" : ""}" href="${href(k)}" aria-label="${fill(p.goTo, { n: k })}"${k === n ? raw(' aria-current="page"') : ""}>${k}</a></li>`,
+)}
+${n < pages ? html`${item(n + 1, p.next, "next")}${item(pages, p.last)}` : ""}
+</ul>
+</nav>`;
+}
+
+// What the figures cover: the days the log keeps.
+const period = (days) => (Number(days) === 1 ? t.period.one : fill(t.period.many, { n: days }));
+
 // ---------- signed-in pages ----------
 
-export function homePage({ csrf, dryRun, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications }) {
+export function homePage({ csrf, dryRun, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications, days = 30 }) {
   const tile = (label, n, hint, kind = "") => html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${n}</span><span class="hint">${hint}</span></dd></div>`;
   return page({
     title: t.home.title,
     nav: "home",
     csrf,
     dryRun,
-    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/security#two-step">${t.security.twoOffLink}</a></p>`}<dl class="stats">
+    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/security#two-step">${t.security.twoOffLink}</a></p>`}<p class="muted">${period(days)}</p>
+<dl class="stats">
 ${tile(t.home.comments, counts.comments, t.home.commentsHint)}
 ${tile(t.home.sent, counts.sent, dryRun && counts.dryRun ? fill(t.home.sentDry, { n: counts.dryRun }) : t.home.sentHint, "stat-sent")}
 ${tile(t.home.failed, counts.failed, t.home.failedHint, counts.failed ? "stat-failed" : "")}
@@ -492,7 +529,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.accounts.pasteSubm
 const ruleSwitch = (r, csrf) =>
   html`<form method="post" action="${BASE}/rules/${r.id}/toggle" class="switch-form">${csrfField(csrf)}<button type="submit" class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">${r.enabled ? t.rules.on : t.rules.off}</span><span class="sr-only">${fill(t.rules.switchName, { name: r.name })}</span></button></form>`;
 
-export function rulesPage({ csrf, dryRun, rules, accounts, flash = null, error = null, importText = "" }) {
+export function rulesPage({ csrf, dryRun, rules, accounts, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const who = (r) => (r.account_id == null ? t.rules.allAccounts : byId.has(r.account_id) ? accountName(byId.get(r.account_id)) : fill(t.rules.goneAccount, { id: r.account_id }));
   return page({
@@ -525,6 +562,7 @@ ${askDialog(asks.deleteRule(r), csrf)}`,
       })
     : html`<p class="empty">${t.rules.none}</p>`
 }
+${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => `${BASE}/rules${k > 1 ? `?page=${k}` : ""}` })}
 <section aria-labelledby="h-import" class="card">
 <h2 id="h-import">${t.rules.importTitle}</h2>
 <p>${t.rules.importBody}</p>
@@ -596,7 +634,7 @@ ${foot(html`<a class="btn" href="${BASE}/rules">${t.rules.cancel}</a>
   });
 }
 
-export function logPage({ csrf, dryRun, rows, total, page: n, pages, filters, accounts, ruleNames }) {
+export function logPage({ csrf, dryRun, rows, total, page: n, pages, per = 50, filters, accounts, ruleNames, days = 30 }) {
   const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
   const qs = (p) => {
     const u = new URLSearchParams();
@@ -622,13 +660,9 @@ export function logPage({ csrf, dryRun, rows, total, page: n, pages, filters, ac
 ${foot(html`<a class="btn" href="${BASE}/log">${t.log.clear}</a><button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
 </form>
 </search>
-<p class="muted">${fill(t.log.total, { n: total })}${pages > 1 ? html` · ${fill(t.log.page, { page: n, pages })}` : ""}</p>
+<p class="muted">${fill(Number(days) === 1 ? t.log.totalOne : t.log.total, { n: total, days })}</p>
 ${logTable(rows, accounts, "cap-log")}
-${
-  pages > 1
-    ? html`<nav class="pager" aria-label="${t.log.page.replace(/\s*\{.*$/, "")}">${n > 1 ? html`<a class="btn" href="${qs(n - 1)}" rel="prev">${t.log.prev}</a>` : ""}${n < pages ? html`<a class="btn" href="${qs(n + 1)}" rel="next">${t.log.next}</a>` : ""}</nav>`
-    : ""
-}`,
+${pager({ label: t.log.pages, page: n, pages, total, per, href: qs })}`,
   });
 }
 
@@ -752,7 +786,7 @@ ${dryOn ? askDialog(dryAsk, csrf) : ""}
 ${csrfField(csrf)}
 <input type="hidden" name="dryRun" value="${dryOn ? "1" : ""}">
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
-${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: s.behaviour.retentionDaysHint, error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
+${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: fill(s.behaviour.retentionDaysHint, { dedup: DEDUP_DAYS }), error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>
@@ -827,7 +861,7 @@ ${foot(html`<a class="btn" href="${BASE}/settings#apps">${a.back}</a>
 
 const CODE = ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"';
 
-export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKey, recoveryLeft, events, errors = {}, flash = null, error = null }) {
+export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKey, recoveryLeft, events, eventPage = 1, eventPages = 1, eventTotal = events.length, eventsPer = 25, errors = {}, flash = null, error = null }) {
   const s = t.security;
   const sessionRows = sessions.map((x) => [
     cell(html`${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}`, "mono"),
@@ -912,7 +946,7 @@ ${sessions.length > 1 ? html`${foot(askTrigger(asks.closeOthers(), { label: s.cl
 
 <section id="history" class="card">
 <h2 id="h-history" class="with-icon">${titled("history", s.historyTitle)}</h2>
-<p class="hint">${s.historyNote}</p>
+<p class="hint">${fill(s.historyNote, { days: EVENT_DAYS, max: EVENT_MAX })}</p>
 ${
   events.length
     ? dataTable({
@@ -923,6 +957,7 @@ ${
       })
     : html`<p class="empty">${s.historyNone}</p>`
 }
+${pager({ label: s.historyPages, page: eventPage, pages: eventPages, total: eventTotal, per: eventsPer, href: (k) => `${BASE}/security${k > 1 ? `?h=${k}` : ""}#history` })}
 </section>`,
   });
 }

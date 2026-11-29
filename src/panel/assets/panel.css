@@ -299,7 +299,15 @@ input[type="file"]::file-selector-button { font: 700 0.875rem/1.2 var(--font-bod
 .filters .card-foot { grid-column: 1 / -1; margin-top: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
 .actions-start { justify-content: flex-start; }
-.pager { display: flex; flex-wrap: wrap; gap: 12px; }
+/* Pages of a long list: where we are, then the links, wrapping on a phone. The current page is the yellow one. */
+.pager { display: grid; gap: 10px; }
+.pager-where { color: var(--muted); font: 600 0.85rem/1.4 var(--font-mono); }
+.pager ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pager .btn { padding: 8px 12px; font-variant-numeric: tabular-nums; }
+.pager-gap { min-width: 20px; text-align: center; color: var(--muted); }
+.pager [aria-current="page"] { text-decoration: underline 3px; text-underline-offset: 4px; }   /* not the colour alone */
+/* On a phone the first and last pages are already among the numbers: their word links go, so the row stays short. */
+@media (max-width: 34rem) { .pager-end { display: none; } }
 
 /* Several messages to draw from: each one with its weight on the right. */
 .variants { border: 2px solid var(--border); background: var(--surface); padding: 14px; margin: 0; width: 100%; min-width: 0; max-width: var(--measure); display: grid; gap: 14px; justify-items: start; }
@@ -374,6 +382,7 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .btn-danger { border-style: double; border-width: 4px; }
   .btn:disabled, .btn[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
   .side nav a[aria-current="page"] { border-color: Highlight; text-decoration: underline 3px; }
+  .pager [aria-current="page"] { border-color: Highlight; }
   .btn-icon .btn-label { border: 2px solid CanvasText; }
   .switch-track { border-color: ButtonText; }
   .switch-thumb { background: ButtonText; }

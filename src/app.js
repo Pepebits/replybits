@@ -67,9 +67,15 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
     getRules = rulesFromStore(store);
   }
   const notifier = createNotifier({ store, config, log, fetch, now });
+  // The log's retention, applied now. At start, once a day, and when the setting changes in the panel.
+  const prune = () => {
+    const out = store.prune({ now: now(), days: config.retentionDays });
+    if (out.deleted || out.stripped) log("prune", { decision: "retention", days: config.retentionDays, deleted: out.deleted, stripped: out.stripped });
+    return out;
+  };
   const processor = createProcessor({ store, meta, accounts, getRules, notifier, config, log, now, random, sleep });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, box, keySource: master.source, log, now });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, box, keySource: master.source, log, now, prune });
   const server = createServer({ config, processor, store, accounts, apps, connector, panel, log, getRules, now });
-  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, connector, panel, server, getRules, version: VERSION };
+  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, connector, panel, server, getRules, prune, version: VERSION };
 }
