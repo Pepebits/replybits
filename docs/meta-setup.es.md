@@ -36,7 +36,7 @@ Abre [business.facebook.com/settings](https://business.facebook.com/settings) y 
 - URL de política de privacidad, de condiciones del servicio y de borrado de datos: páginas de tu propia web.
 - Una categoría.
 
-Copia el **App ID** a `META_APP_ID` y el **App secret** a `META_APP_SECRET` en tu `.env`.
+Copia el **App ID** y el **App secret**. Van en tu `.env` (`META_APP_ID`, `META_APP_SECRET`) o en el panel, en **Ajustes → Apps de Meta → Añadir app**.
 
 > **Tropiezo: Enter guarda el formulario.** En este formulario la tecla Enter guarda y recarga la página, aunque estés a mitad de un campo. Rellénalo con el ratón o con Tab, y repasa todos los campos después de cada guardado.
 
@@ -47,7 +47,7 @@ En el panel de la app: **Use cases → Customize** (en el caso de uso de Instagr
 1. **Create new configuration → Create from template.**
 2. Activos: deja **Instagram accounts**. Quita **Pages** y **Ad accounts**.
 3. Permisos: `business_management`, `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`.
-4. Guarda y copia el **Configuration ID** a `META_LOGIN_CONFIG_ID`.
+4. Guarda y copia el **Configuration ID** a `META_LOGIN_CONFIG_ID`, o al campo **Id de la configuración de inicio de sesión** de la app en el panel.
 5. En **Register a new redirect URL** añade `https://TU-DOMINIO/auth/callback` y guarda.
 
 > **Tropiezo: Páginas en la configuración.** Si la configuración pide Páginas, el diálogo de login solo ofrece crear una Página de Facebook y nunca muestra tu cuenta de Instagram. Quita Pages de la configuración: la cuenta de Instagram se conecta sin ninguna.
@@ -64,7 +64,7 @@ docker compose up -d --force-recreate
 
 ## 6. El webhook
 
-Inventa `META_VERIFY_TOKEN` si aún no lo tienes (`openssl rand -hex 16`), reinicia y elige una de las dos:
+Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`). Es `META_VERIFY_TOKEN` en el `.env` (reinicia al cambiarlo) o el campo **Token de verificación** de la app en el panel. Después elige una de las dos:
 
 - Desde el servidor:
   ```bash
@@ -85,6 +85,10 @@ Inventa `META_VERIFY_TOKEN` si aún no lo tienes (`openssl rand -hex 16`), reini
 
 Para añadir otra cuenta de Instagram más adelante, repite este paso. Un mismo login puede compartir varias cuentas a la vez.
 
+### Una segunda app de Meta
+
+Cuando una cuenta de Instagram no puede ir por tu primera app, por ejemplo porque pertenece a otro portfolio empresarial, dale una app propia. Repite los pasos 1 a 6 para ella y añádela en **Ajustes → Apps de Meta → Añadir app** con su App ID, su secreto, su token de verificación y su Configuration ID. Usa la misma dirección de webhook y la misma dirección de vuelta que la primera. En **Cuentas** aparece entonces un botón de login por app: usa el de la app dueña de la cuenta.
+
 ## 8. Pruébalo
 
 1. Crea una regla en **Reglas**, o prueba tu palabra clave en **Simulador**.
@@ -97,12 +101,12 @@ Para añadir otra cuenta de Instagram más adelante, repite este paso. Un mismo 
 | Qué ves | Qué mirar |
 | --- | --- |
 | No llega nada a **Registro** | La app no está publicada, el webhook no apunta a tu dominio o el campo `comments` está apagado |
-| El log dice `bad_signature` | `META_APP_SECRET` no es el secreto de la app que envía el webhook |
+| El log dice `bad_signature` | Ninguna app de **Ajustes → Apps de Meta** tiene el secreto de la app que envía el webhook |
 | El diálogo de Meta no lista la cuenta de Instagram | Portfolio equivocado, la cuenta no está en el portfolio de la app o la configuración todavía pide Páginas |
 | El diálogo de Meta solo ofrece crear una Página | Quita Pages de la configuración de login |
 | «El enlace caducó o ya se usó» | Abre otra vez el enlace de login: cada uno vale una vez y 15 minutos |
 | Estado del token **No válido** | El token se revocó o caducó. Conecta la cuenta otra vez |
-| Meta rechaza el webhook | El servicio no es accesible por HTTPS, o `META_VERIFY_TOKEN` del `.env` no es el que escribiste |
+| Meta rechaza el webhook | El servicio no es accesible por HTTPS, o el token de verificación de la app (en el panel o en el `.env`) no es el que escribiste |
 
 `curl -s 127.0.0.1:8787/healthz` en el servidor muestra el estado de cada cuenta, la cola y la hora del último webhook.
 
