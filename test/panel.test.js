@@ -392,17 +392,56 @@ test("log and summary: comments, decisions, filters and the four numbers", async
   assert.ok((await p.request("/panel/log?status=sent")).text.includes("No hay comentarios con estos filtros."));
 });
 
-test("log: after the retention time the text and the username are gone, the decision stays", async (t) => {
-  const p = await panel(t);
-  await p.login();
-  await p.post("/panel/rules", RULE);
-  p.app.processor.ingest(commentPayload({ id: "c1" }));
-  p.app.processor.ingest(commentPayload({ id: "c2", text: "hola", userId: "u2" }));
-  await p.app.processor.tick();
-  p.app.store.prune(p.app.clock.t + 1);
-  assert.deepEqual([p.app.store.get("c1").text, p.app.store.get("c1").username, p.app.store.get("c1").status], [null, null, "sent"]);
-  assert.equal(p.app.store.get("c2"), null);
-  assert.ok((await p.request("/panel/log")).text.includes("(texto borrado por antigüedad)"));
+test("log: after the retention time a row goes, unless a waiting period, a repeated delivery or the queue needs it", async (t) => {
+  const p = await panel(t, { rules: null });
+  const { store, clock } = p.app;
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = clock.t;
+  store.insertRule({ name: "long", keywords: ["DEMO"], dmText: "a", cooldownDays: 60 }, now);
+  store.insertRule({ name: "none", keywords: ["otra"], dmText: "b", cooldownDays: 0 }, now);
+  const row = (id, rule, status, daysAgo, user = `u-${id}`) => store.insert({ commentId: id, userId: user, mediaId: null, accountId: ACCOUNT, username: `n-${id}`, text: `t-${id}` }, rule, status, now - daysAgo * DAY);
+  row("cooling", "long", "sent", 40, "u-cool"); // its rule still counts it for 20 more days
+  row("free", "none", "sent", 40); // no waiting period: nothing needs it
+  row("unmatched", null, "ignored", 40);
+  row("orphan", "deleted rule", "sent", 40); // its rule is gone: nothing to protect
+  row("waiting", "long", "queued", 40); // never deleted while queued
+  row("recent", "none", "sent", 3);
+  row("older", "none", "sent", 10);
+
+  assert.deepEqual(p.app.prune(), { deleted: 3, stripped: 1 });
+  assert.deepEqual([store.get("free"), store.get("unmatched"), store.get("orphan")], [null, null, null]);
+  const kept = store.get("cooling");
+  assert.deepEqual([kept.status, kept.rule, kept.user_id, kept.text, kept.username, kept.error], ["sent", "long", "u-cool", null, null, null]);
+  assert.equal(store.get("waiting").text, "t-waiting");
+  // The waiting period still works on the row kept without text.
+  assert.equal(p.app.processor.decide({ accountId: ACCOUNT, commentId: "new", userId: "u-cool", text: "DEMO" }).reason, "user_cooldown");
+  // Past the retention, kept rows do not show in the log or its figures; the queue always does.
+  const since = now - 30 * DAY;
+  assert.deepEqual(store.search({ since }).rows.map((r) => r.comment_id).sort(), ["older", "recent", "waiting"]);
+  assert.deepEqual(store.counts(null, since), { comments: 3, sent: 2, dryRun: 0, failed: 0, queued: 1 });
+
+  // With one day, the last DEDUP_DAYS are still kept, without text, so a repeated delivery is not answered again.
+  p.app.config.retentionDays = 1;
+  assert.deepEqual(p.app.prune(), { deleted: 1, stripped: 1 });
+  assert.equal(store.get("older"), null);
+  assert.deepEqual([store.get("recent").text, store.get("recent").username], [null, null]);
+  assert.equal(store.insert({ commentId: "recent", userId: "x", mediaId: null }, "none", "queued", now), false);
+});
+
+test("store: the history keeps 180 days and at most 2000 entries", async () => {
+  const { openStore } = await import("../src/store.js");
+  const store = openStore(":memory:");
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 10, 29);
+  store.addEvent("settings.changed", { name: "old" }, null, now - 200 * DAY);
+  store.addEvent("settings.changed", { name: "month" }, null, now - 30 * DAY);
+  for (let i = 0; i < 2100; i++) store.addEvent("auth.locked", {}, null, now - 1000);
+  store.pruneEvents(now);
+  assert.equal(store.eventCount(), 2000);
+  store.pruneEvents(now, { max: 5000 });
+  const all = store.events(5000);
+  assert.equal(all.some((e) => e.args.name === "old"), false);
+  store.close();
 });
 
 test("accounts: state of each one, the login link, a pasted callback address and disconnecting", async (t) => {
@@ -497,4 +536,69 @@ test("panel: every destructive action asks first, in a dialog and on a page of i
   assert.deepEqual(sent, { telegramChatId: "", notifyWebhookUrl: "", clear_notifyWebhookSecret: "1" }); // the URL goes with it
   assert.equal((await p.post("/panel/settings/notify", sent)).status, 303);
   assert.equal(p.app.settings.view().notifyWebhookSecret.configured, false);
+});
+
+test("settings: fewer log days asks first and keeps what was typed; more days or the same does not ask", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = p.app.clock.t;
+  for (let i = 0; i < 5; i++) p.app.store.insert({ commentId: `c${i}`, userId: `u${i}`, mediaId: null, text: "hola" }, null, "ignored", now - (i * 5 + 1) * DAY); // 1, 6, 11, 16, 21 days ago
+  const save = (form) => p.post("/panel/settings/behaviour", { dryRun: "", hourlyBudget: "300", ...form });
+
+  // 30 -> 10: three entries would go. The answer is the question, with the typed values; nothing changes yet.
+  const ask = await save({ retentionDays: "10" });
+  assert.equal(ask.status, 200);
+  assert.match(ask.text, /<h1>¿Guardar solo 10 días de registro\?<\/h1>/);
+  assert.match(ask.text, /Se borran ahora 3 entradas del registro/);
+  for (const [k, v] of [["hourlyBudget", "300"], ["retentionDays", "10"], ["confirm", "1"]]) assert.ok(ask.text.includes(`name="${k}" value="${v}"`), k);
+  assert.deepEqual([p.app.config.retentionDays, p.app.config.hourlyBudget, p.app.store.search({}).total], [30, 700, 5]);
+
+  // Confirmed: saved, the entries are gone at once, and the history says so.
+  const done = await save({ retentionDays: "10", confirm: "1" });
+  assert.equal(done.location, "/panel/settings?m=settings.saved#behaviour");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual([p.app.config.retentionDays, p.app.config.hourlyBudget, p.app.store.search({}).total], [10, 300, 2]);
+  assert.ok(p.app.store.events().some((e) => e.kind === "log.trimmed" && e.args.n === 3 && e.args.days === 10));
+
+  // More days, or the same, saves straight away.
+  assert.equal((await save({ retentionDays: "20" })).status, 303);
+  assert.equal((await save({ retentionDays: "20" })).status, 303);
+  assert.equal(p.app.config.retentionDays, 20);
+  // Fewer days with nothing to delete does not ask either.
+  assert.equal((await save({ retentionDays: "15" })).status, 303);
+  assert.equal(p.app.config.retentionDays, 15);
+  // The figures say which days they cover.
+  assert.ok((await p.request("/panel")).text.includes("Cifras de los últimos 15 días"));
+  assert.ok((await p.request("/panel/log")).text.includes("2 comentarios en los últimos 15 días"));
+});
+
+test("panel: long lists go a page at a time, with their filters, and any page number lands on a real page", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  const now = p.app.clock.t;
+  for (let i = 0; i < 130; i++) p.app.store.insert({ commentId: `c${i}`, userId: `u${i}`, mediaId: null, text: i % 2 ? "par" : "impar" }, null, "ignored", now - i * 60_000);
+  const first = (await p.request("/panel/log")).text;
+  assert.match(first, /<nav class="pager" aria-label="Páginas del registro">/);
+  assert.ok(first.includes("1–50 de 130 · Página 1 de 3"));
+  assert.match(first, /href="\/panel\/log" aria-label="Página 1" aria-current="page">1<\/a>/);
+  assert.match(first, /href="\/panel\/log\?page=2" rel="next">Siguiente<\/a>/);
+  assert.ok(!first.includes('rel="prev"'));
+  for (const odd of ["1e308", "999", "-3", "abc", "2.7"]) {
+    const res = await p.request(`/panel/log?page=${odd}`);
+    assert.equal(res.status, 200, odd);
+  }
+  assert.ok((await p.request("/panel/log?page=1e308")).text.includes("101–130 de 130 · Página 3 de 3"));
+  // A filter stays in every link.
+  const filtered = (await p.request("/panel/log?q=impar&page=2")).text;
+  assert.ok(filtered.includes("51–65 de 65 · Página 2 de 2"));
+  assert.match(filtered, /href="\/panel\/log\?q=impar" rel="prev">Anterior<\/a>/);
+
+  // The history: its own parameter, and back on its card.
+  for (let i = 0; i < 60; i++) p.app.store.addEvent("auth.locked", {}, "127.0.0.1", now);
+  const history = (await p.request("/panel/security?h=2")).text;
+  assert.match(history, /<nav class="pager" aria-label="Páginas del historial">/);
+  assert.ok(history.includes("26–50 de"));
+  assert.match(history, /href="\/panel\/security#history" rel="prev">Anterior<\/a>/);
+  assert.match(history, /href="\/panel\/security\?h=3#history" aria-label="Página 3">3<\/a>/);
 });

@@ -9,7 +9,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Keyword rules.** A rule has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
 - **Several messages per rule.** Give a rule more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. A rule applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
-- **A web panel** behind a password and, when you turn it on, a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, four numbers (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
+- **A web panel** behind a password and, when you turn it on, a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, kept for the days you choose, four numbers over those days (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
@@ -32,7 +32,7 @@ Fill in `.env` (at least `PUBLIC_URL`, `PANEL_PASSWORD` and `REPLYBITS_SECRET_KE
 docker compose up -d
 ```
 
-The container listens on `127.0.0.1:8787` only. Put your reverse proxy in front of it. With Caddy:
+The container listens on `127.0.0.1:8787` only, and Docker keeps at most three 10 MB files of its output (`logging` in the compose file). Put your reverse proxy in front of it. With Caddy:
 
 ```caddy
 replybits.example.com {
@@ -90,7 +90,7 @@ Two kinds of values. Secrets are never logged.
 | `META_APP_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `META_LOGIN_CONFIG_ID` | | The first Meta app. More apps are added in the panel |
 | `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
 | `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
-| `LOG_RETENTION_DAYS` | `30` | Days the comment text and usernames stay in the log |
+| `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that a rule's `cooldown_days` still counts, a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
 | `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
 | `NOTIFY_WEBHOOK_SECRET` | | Signs the notification. Needed with the URL |
 | `NOTIFY_TELEGRAM_BOT_TOKEN`, `NOTIFY_TELEGRAM_CHAT_ID` | | A short Telegram message for each private reply |
@@ -198,7 +198,8 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 - A signed-in session can change where notifications and error reports are sent, and the server will call whatever address it is given. Keep the panel behind HTTPS and sign out on shared computers.
 - The panel: a password kept as a scrypt hash, an optional second step with an authenticator app, sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
 - Account tokens, app secrets and the secrets set in the panel are sealed with AES-256-GCM. The key is `REPLYBITS_SECRET_KEY`. Without that variable a key is made and kept in the data folder (`.secret_key`), which protects nothing if the whole folder is copied: the panel warns about it. To move to the variable, copy that file's content into `REPLYBITS_SECRET_KEY` (`docker compose exec replybits cat /data/.secret_key`), restart, and delete the file. Keep the key outside the server too, because without it the database cannot be read.
-- **Seguridad → Historial** records what was changed and from which address, never the values.
+- **Seguridad → Historial** records what was changed and from which address, never the values. It keeps 180 days, and never more than the last 2000 entries.
+- The log keeps `LOG_RETENTION_DAYS` days. Deleted rows are overwritten in the database file (`secure_delete`), and the write-ahead log is reset after each clean-up, so they do not linger in free pages.
 - The image runs as a non-root user and works with a read-only root filesystem.
 
 ## Development

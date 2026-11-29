@@ -202,7 +202,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
     cleanUp() {
       store.deleteSessionsBefore(now() - IDLE_MS, now() - ABSOLUTE_MS);
       store.pruneAttempts(now() - 24 * 60 * MIN);
-      store.pruneEvents();
+      store.pruneEvents(now());
     },
 
     validCsrf: (session, token) => Boolean(session) && Boolean(token) && eq(token, session.csrf),

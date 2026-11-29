@@ -93,6 +93,15 @@ CREATE TABLE IF NOT EXISTS events (
 // Columns added after the first release. An older database gets them on start.
 const ADDED = { comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" }, rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" }, accounts: { app_id: "INTEGER" } };
 
+const DAY = 24 * 60 * 60 * 1000;
+// A comment row stays at least this long, whatever the log's retention: Meta can deliver a webhook again, and the
+// row is what tells a second delivery from a new comment. Past the 7 days in which a private reply is allowed, a late
+// delivery could not be answered anyway; one more day covers clocks and time zones.
+export const DEDUP_DAYS = 8;
+// The history of changes: this long, and never more than this many entries.
+export const EVENT_DAYS = 180;
+export const EVENT_MAX = 2000;
+
 // Without a box (tests of the queue alone) values are stored as they come.
 const PLAIN = { seal: (v) => v, open: (v) => v, tryOpen: (v) => v, isSealed: () => true };
 
@@ -149,10 +158,12 @@ export function openStore(path, { box = PLAIN } = {}) {
   const accountRow = (a) => (a ? { ...a, token: a.token ? box.tryOpen(a.token) : null } : null);
   const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
 
-  // WHERE for the log page and its counter.
-  const filter = ({ account, rule, status, q: text } = {}) => {
+  // WHERE for the log page and its counter. `since`: rows older than that are past the log's retention, kept only
+  // for a waiting period or to spot a repeated delivery, and are not shown; a queued comment always is.
+  const filter = ({ account, rule, status, q: text, since = null } = {}) => {
     const where = [];
     const args = [];
+    if (since !== null) where.push("(created_at >= ? OR status = 'queued')"), args.push(since);
     if (account) where.push("account_id = ?"), args.push(account);
     if (rule) where.push("rule = ?"), args.push(rule);
     if (status) where.push("status = ?"), args.push(status);
@@ -194,19 +205,39 @@ export function openStore(path, { box = PLAIN } = {}) {
     markDone: (id, status, error = null) => q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
     expire: (before) => q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND created_at < ?`).run(before).changes,
-    // After the retention time: unmatched comments go, the rest lose the comment text and the username.
-    prune(before) {
-      const gone = q(`DELETE FROM comments WHERE status = 'ignored' AND created_at < ?`).run(before).changes;
-      const cleared = q(`UPDATE comments SET text = NULL, username = NULL WHERE created_at < ? AND (text IS NOT NULL OR username IS NOT NULL)`).run(before).changes;
-      q(`DELETE FROM notifications WHERE status != 'pending' AND created_at < ?`).run(before);
-      return gone + cleared;
+    // The log keeps `days` days: an older row is deleted, unless something still needs it. Then it stays, without the
+    // comment text, the username or the error, only as long as that need lasts:
+    //  - while it is queued (the queue expires it after 7 days, then it goes like any other);
+    //  - for DEDUP_DAYS after it came in, so a webhook delivered again is not answered twice;
+    //  - while the waiting period of its rule still counts it: a sent, queued or simulated row of a rule that exists,
+    //    younger than that rule's cooldown_days today. A deleted or renamed rule protects nothing.
+    // Notifications already delivered or given up go at `days` too. Pending ones carry their own payload.
+    prune({ now, days }) {
+      const before = now - days * DAY;
+      const needed = `status = 'queued' OR created_at >= ? OR (status IN ('sent', 'queued', 'dry_run') AND EXISTS (SELECT 1 FROM rules r WHERE r.name = comments.rule AND r.cooldown_days > 0 AND comments.created_at >= ? - r.cooldown_days * ${DAY}))`;
+      const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now).changes;
+      const stripped = q(`UPDATE comments SET text = NULL, username = NULL, error = NULL WHERE created_at < ? AND status != 'queued' AND (text IS NOT NULL OR username IS NOT NULL OR error IS NOT NULL)`).run(before).changes;
+      const notes = q(`DELETE FROM notifications WHERE status != 'pending' AND created_at < ?`).run(before).changes;
+      // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
+      if ((deleted || stripped || notes) && path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      return { deleted, stripped };
     },
-    counts(accountId = null) {
-      const where = accountId === null ? "" : "WHERE account_id = ?";
-      const rows = db.prepare(`SELECT status, COUNT(*) AS n FROM comments ${where} GROUP BY status`).all(...(accountId === null ? [] : [accountId]));
+    // How many entries the log stops showing when its retention goes from `from` days to `to`.
+    leavingLog: (now, from, to) =>
+      to >= from ? 0 : q(`SELECT COUNT(*) AS n FROM comments WHERE status != 'queued' AND created_at < ? AND created_at >= ?`).get(now - to * DAY, now - from * DAY).n,
+    // Figures for what the log shows: rows since `since` (and the queue), as `search` does.
+    counts(accountId = null, since = null) {
+      const where = [];
+      const args = [];
+      if (accountId !== null) where.push("account_id = ?"), args.push(accountId);
+      if (since !== null) where.push("(created_at >= ? OR status = 'queued')"), args.push(since);
+      const rows = db.prepare(`SELECT status, COUNT(*) AS n FROM comments ${where.length ? `WHERE ${where.join(" AND ")}` : ""} GROUP BY status`).all(...args);
       const by = Object.fromEntries(rows.map((r) => [r.status, r.n]));
       return { comments: rows.reduce((a, r) => a + r.n, 0), sent: by.sent ?? 0, dryRun: by.dry_run ?? 0, failed: by.failed ?? 0, queued: by.queued ?? 0 };
     },
+    // Rules a page at a time, for the panel; the matching always uses them all.
+    rulesPage: (limit, offset) => q(`SELECT * FROM rules ORDER BY id LIMIT ? OFFSET ?`).all(limit, offset).map(ruleRow),
+    ruleCount: () => q(`SELECT COUNT(*) AS n FROM rules`).get().n,
     search(f = {}, limit = 50, offset = 0) {
       const { sql, args } = filter(f);
       return {
@@ -345,8 +376,14 @@ export function openStore(path, { box = PLAIN } = {}) {
 
     // ---------- history of what was changed, never with the values ----------
     addEvent: (kind, args, ip, now) => q(`INSERT INTO events (at, kind, args, ip) VALUES (?, ?, ?, ?)`).run(now, kind, JSON.stringify(args ?? {}), ip ?? null),
-    events: (limit = 50) => q(`SELECT * FROM events ORDER BY id DESC LIMIT ?`).all(limit).map((e) => ({ ...e, args: JSON.parse(e.args) })),
-    pruneEvents: (keep = 500) => q(`DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM events) - ?`).run(keep),
+    events: (limit = 50, offset = 0) => q(`SELECT * FROM events ORDER BY id DESC LIMIT ? OFFSET ?`).all(limit, offset).map((e) => ({ ...e, args: JSON.parse(e.args) })),
+    eventCount: () => q(`SELECT COUNT(*) AS n FROM events`).get().n,
+    // Kept EVENT_DAYS days, and never more than EVENT_MAX entries: a burst cannot push out last month's changes
+    // unless it is larger than that.
+    pruneEvents: (now, { days = EVENT_DAYS, max = EVENT_MAX } = {}) => {
+      q(`DELETE FROM events WHERE at < ?`).run(now - days * DAY);
+      q(`DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM events) - ?`).run(max);
+    },
 
     // ---------- settings ----------
     getSecret: (key) => {

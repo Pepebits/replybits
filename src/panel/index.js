@@ -4,12 +4,16 @@ import { strings, fill } from "./strings.js";
 import { Busy, PASSWORD_MIN, createAuth } from "./auth.js";
 import { accountsPage, appFormPage, asks, confirmPage, homePage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, securityPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
+import { pageCount, pageNumber } from "./paging.js";
 import { MAX_WEIGHT, importRules, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
 const MAX_FORM = 256 * 1024;
 const PER_PAGE = 50;
+const RULES_PER_PAGE = 50;
+const EVENTS_PER_PAGE = 25;
+const DAY = 24 * HOUR;
 const t = strings();
 
 const ASSETS = {
@@ -56,7 +60,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and the security page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, box, keySource, log, now = Date.now }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
   // The history of changes: what and from where, never the values.
   const record = (req, kind, args = {}) => store.addEvent(kind, args, auth.visitor(req), now());
@@ -88,6 +92,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
     }));
   const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun });
+  // What the log shows: the days it keeps, and the queue.
+  const since = () => now() - config.retentionDays * DAY;
   const FLASH = {
     "rules.saved": t.rules.saved,
     "rules.created": t.rules.created,
@@ -111,13 +117,23 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const appRows = () => apps.list().map((a) => ({ id: a.id, name: a.name, appId: a.app_id, loginConfigId: a.login_config_id ?? "", accounts: apps.accountsOf(a.id) }));
   const showSettings = (res, session, extra = {}, status = 200) =>
     page(res, status, settingsPage({ ...view(session), values: settings.view(), apps: appRows(), keySource, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, reporting: reporter.enabled(), ...extra }));
-  const showSecurity = (res, session, extra = {}, status = 200) =>
-    page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(), sessions: auth.sessions(), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(), events: store.events(40), ...extra }));
+  const showSecurity = (res, session, { historyPage = 1, ...extra } = {}, status = 200) => {
+    const eventTotal = store.eventCount();
+    const eventPages = pageCount(eventTotal, EVENTS_PER_PAGE);
+    const eventPage = pageNumber(historyPage, eventPages);
+    const events = store.events(EVENTS_PER_PAGE, (eventPage - 1) * EVENTS_PER_PAGE);
+    return page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(), sessions: auth.sessions(), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(), events, eventPage, eventPages, eventTotal, eventsPer: EVENTS_PER_PAGE, ...extra }));
+  };
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
   // A destructive action asked on a page of its own: where a link goes when the page's script did not open the dialog.
   const ask = (res, session, question, status = 200, extra = {}) => page(res, status, confirmPage({ ...view(session), ask: question, ...extra }));
-  const showRules = (res, session, extra = {}, status = 200) => page(res, status, rulesPage({ ...view(session), rules: store.rules(), accounts: accountRows(), ...extra }));
+  const showRules = (res, session, { page: asked = 1, ...extra } = {}, status = 200) => {
+    const total = store.ruleCount();
+    const pages = pageCount(total, RULES_PER_PAGE);
+    const n = pageNumber(asked, pages);
+    return page(res, status, rulesPage({ ...view(session), rules: store.rulesPage(RULES_PER_PAGE, (n - 1) * RULES_PER_PAGE), accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
+  };
 
   // The rule form as text fields -> one rule ready for the store, or the errors to show next to each field.
   function readRule(form, currentId = null) {
@@ -176,7 +192,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/" && get) {
       const rows = accountRows();
-      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(), counts: store.counts(), accounts: rows, recent: store.search({}, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
+      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(), days: config.retentionDays, counts: store.counts(null, since()), accounts: rows, recent: store.search({ since: since() }, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
     }
 
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
@@ -203,7 +219,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/accounts?m=accounts.removed`);
     }
 
-    if (path === "/rules" && get) return showRules(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
+    if (path === "/rules" && get) return showRules(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, page: url.searchParams.get("page") });
     if (path === "/rules/new" && get) {
       const blank = { name: "", account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), rule: blank, accounts: accountRows(), isNew: true }));
@@ -255,9 +271,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/log" && get) {
       const p = url.searchParams;
       const filters = { account: p.get("account") || "", rule: p.get("rule") || "", status: p.get("status") || "", q: (p.get("q") || "").slice(0, 100) };
-      const n = Math.min(1_000_000, Math.max(1, Math.floor(Number(p.get("page")) || 1)));
-      const { rows, total } = store.search(filters, PER_PAGE, (n - 1) * PER_PAGE);
-      return page(res, 200, logPage({ ...view(session), rows, total, page: n, pages: Math.max(1, Math.ceil(total / PER_PAGE)), filters, accounts: accountRows(), ruleNames: store.rules().map((r) => r.name) }));
+      const shown = { ...filters, since: since() };
+      const pages = pageCount(store.search(shown, 0).total, PER_PAGE);
+      const n = pageNumber(p.get("page"), pages);
+      const { rows, total } = store.search(shown, PER_PAGE, (n - 1) * PER_PAGE);
+      return page(res, 200, logPage({ ...view(session), rows, total, page: n, pages, per: PER_PAGE, days: config.retentionDays, filters, accounts: accountRows(), ruleNames: store.rules().map((r) => r.name) }));
     }
 
     if (path === "/simulator" && get) return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows() }));
@@ -273,7 +291,19 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       const keys = { behaviour: ["dryRun", "hourlyBudget", "retentionDays"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
+      // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
+      // saved or deleted until the answer comes back with `confirm`.
+      const from = config.retentionDays;
+      const to = m[1] === "behaviour" ? Number(values.retentionDays) : from;
+      const leaving = Number.isInteger(to) && to >= 1 && to < from ? store.leavingLog(now(), from, to) : 0;
+      if (leaving > 0 && form.get("confirm") !== "1") return ask(res, session, asks.retentionDown(values, to, leaving));
       const out = settings.save(values, { clear: keys.filter((k) => form.get(`clear_${k}`) === "1"), ip: auth.visitor(req) });
+      // A new retention applies now, after the answer has gone out.
+      if (out.changed.includes("retentionDays"))
+        setImmediate(() => {
+          prune();
+          if (leaving > 0) record(req, "log.trimmed", { days: config.retentionDays, n: leaving });
+        });
       if (Object.keys(out.errors).length) return showSettings(res, session, { errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
       return redirect(res, `${BASE}/settings?m=${out.changed.length ? "settings.saved" : "settings.same"}#${m[1]}`);
     }
@@ -309,7 +339,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
 
     // ---------- security ----------
-    if (path === "/security" && get) return showSecurity(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
+    if (path === "/security" && get) return showSecurity(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, historyPage: url.searchParams.get("h") });
     if (path === "/security/password" && form) {
       const next = String(form.get("new") ?? "");
       const errors = {};
