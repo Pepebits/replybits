@@ -44,7 +44,7 @@ function importRulesFile(store, config, log, now) {
 // `pushPost` and `resolve`: how browser notifications reach a push service and how its name is resolved (see push.js).
 export function createApp({ config, fetch = globalThis.fetch, now = Date.now, random, sleep, write, dbPath, getRules, pushPost, resolve } = {}) {
   const log = createLogger(write, now);
-  for (const s of [config.appSecret, config.verifyToken, config.accessToken, config.panelPassword, config.secretKey]) log.addSecret(s);
+  for (const s of [config.appSecret, config.verifyToken, config.accessToken, config.panelPassword, config.secretKey, config.healthToken]) log.addSecret(s);
   const inMemory = dbPath === ":memory:";
   if (!dbPath) {
     mkdirSync(config.dataDir, { recursive: true });

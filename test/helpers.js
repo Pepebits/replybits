@@ -41,6 +41,10 @@ export function stubFetch(responses = []) {
   return fetch;
 }
 
+// /healthz's details are for HEALTH_TOKEN (or an administrator's session): the test apps have this one.
+export const HEALTH_TOKEN = "health-token-for-tests-0123456789";
+export const healthOf = async (base) => (await fetch(`${base}/healthz`, { headers: { Authorization: `Bearer ${HEALTH_TOKEN}` } })).json();
+
 // Names as a test's DNS answers them: every name has one public address (from a documentation range), unless the test
 // passes its own `resolve`.
 export const publicResolve = async () => [{ address: "203.0.113.7", family: 4 }];
@@ -74,6 +78,7 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     panelPassword: "",
     trustProxy: false,
     pushHosts: ["push.example.test"],
+    healthToken: HEALTH_TOKEN,
     notifyWebhookUrl: "",
     notifyWebhookSecret: "",
     telegramBotToken: "",

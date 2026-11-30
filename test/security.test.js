@@ -13,7 +13,7 @@ import { sign } from "../src/signature.js";
 import { base32Decode, base32Encode, codeAt, verify } from "../src/totp.js";
 import { qrMatrix, qrSvgPath } from "../src/qr.js";
 import { MAX_FAILS, hashPasswordSync, verifyPassword } from "../src/panel/auth.js";
-import { ACCOUNT, SECRET, UNIFIED_TOKEN, commentPayload, makeApp } from "./helpers.js";
+import { ACCOUNT, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, healthOf } from "./helpers.js";
 import { PASSWORD, adminId, panel } from "./panel-helper.js";
 
 const KEY = "another-master-key-0123456789abcdefgh";
@@ -337,7 +337,7 @@ test("apps: each app signs its own webhooks and answers its own verify token", a
   assert.deepEqual(["c1", "c2", "c3"].map((id) => app.store.get(id)?.status ?? null), ["dry_run", "dry_run", null]);
   const check = (token) => fetch(`${base}/webhook?hub.mode=subscribe&hub.challenge=42&hub.verify_token=${token}`).then((r) => r.status);
   assert.deepEqual(await Promise.all([check("verify-me-please"), check(SECOND.verify_token), check("nope")]), [200, 200, 403]);
-  assert.equal((await (await fetch(`${base}/healthz`)).json()).apps, 2);
+  assert.equal((await healthOf(base)).apps, 2);
 });
 
 test("apps: a login started for one app is finished with that app's secret, and its accounts remember it", async () => {

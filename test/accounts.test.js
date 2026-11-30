@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { createApp, databasePath } from "../src/app.js";
 import { PENDING_ID } from "../src/accounts.js";
-import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
+import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch, HEALTH_TOKEN } from "./helpers.js";
 
 const MIN = 60_000;
 const OTHER = "17841400000000002";
@@ -104,7 +104,7 @@ test("/healthz reports every account and never a token", async (t) => {
   app.server.listen(0, "127.0.0.1");
   await once(app.server, "listening");
   t.after(() => app.server.close());
-  const res = await fetch(`http://127.0.0.1:${app.server.address().port}/healthz`);
+  const res = await fetch(`http://127.0.0.1:${app.server.address().port}/healthz`, { headers: { Authorization: `Bearer ${HEALTH_TOKEN}` } });
   const text = await res.text();
   const health = JSON.parse(text);
   assert.equal(health.token, "invalid");
@@ -253,4 +253,30 @@ test("connect: reads the code and state out of a pasted callback address", () =>
   assert.deepEqual(connector.fromPastedUrl(" https://dm.example.test/auth/callback?code=AQD&state=9.abc#_=_ "), { state: "9.abc", code: "AQD", error: null });
   assert.equal(connector.fromPastedUrl("https://dm.example.test/auth/callback?error=access_denied&error_description=No&state=9.abc").error, "No");
   for (const bad of ["", "not a url", "https://dm.example.test/auth/callback", "https://dm.example.test/auth/callback?code=AQD"]) assert.equal(connector.fromPastedUrl(bad), null);
+});
+
+test("/healthz says only that the service is up, unless asked with HEALTH_TOKEN or an administrator's session", async (t) => {
+  const { panel, PASSWORD } = await import("./panel-helper.js");
+  const p = await panel(t);
+  const get = (headers = {}) => fetch(`${p.base}/healthz`, { headers });
+  // Anybody: the status code and { ok: true }, nothing about accounts, queues or the webhook.
+  const open = await get();
+  assert.equal(open.status, 200);
+  assert.equal(open.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await open.json(), { ok: true });
+  for (const auth of ["Bearer wrong-token-0123456789", `Bearer ${HEALTH_TOKEN}x`, `Basic ${HEALTH_TOKEN}`, HEALTH_TOKEN]) assert.deepEqual(await (await get({ Authorization: auth })).json(), { ok: true }, auth);
+  assert.equal((await fetch(`${p.base}/healthz`, { method: "HEAD" })).status, 200);
+  // The token: the details.
+  const detail = await (await get({ Authorization: `Bearer ${HEALTH_TOKEN}` })).json();
+  assert.equal(detail.accounts[0].id, ACCOUNT);
+  // An administrator's session: the details. An editor's: not.
+  await p.login(PASSWORD, {}, { twoStep: false });
+  assert.ok(JSON.parse((await p.request("/healthz")).text).accounts);
+  p.addUser("eva", "editor");
+  const eva = p.as("eva");
+  await eva.login("eva-password-123", {}, { twoStep: false });
+  assert.deepEqual(JSON.parse((await eva.request("/healthz")).text), { ok: true });
+  // Without HEALTH_TOKEN set, a bearer token is never enough.
+  const q = await panel(t, { env: { healthToken: "" } });
+  assert.deepEqual(await (await fetch(`${q.base}/healthz`, { headers: { Authorization: "Bearer " } })).json(), { ok: true });
 });

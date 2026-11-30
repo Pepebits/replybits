@@ -1,4 +1,5 @@
 import { createServer as httpServer } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { t, fill, strings } from "./panel/strings/index.js";
 import { CODE, destination, isRobot } from "./links.js";
 import { addressKey } from "./panel/auth.js";
@@ -107,6 +108,15 @@ export function createServer({ config, processor, inbox = null, live = null, sto
     res.end();
   }
 
+  // Who may read the details of /healthz: HEALTH_TOKEN as a bearer token, or an administrator's panel session (read
+  // without counting as using it). Anybody else gets { ok: true } and the status code.
+  const digest = (v) => createHash("sha256").update(String(v)).digest();
+  const mayReadHealth = (req) => {
+    const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1];
+    if (config.healthToken && bearer && timingSafeEqual(digest(bearer), digest(config.healthToken))) return true;
+    const session = panel?.enabled?.() ? panel.auth?.session?.(req, { touch: false }) : null;
+    return Boolean(session && session.stage === "full" && session.user?.role === "admin");
+  };
   function health() {
     const list = accounts.list().map((a) => {
       const held = processor.heldUntil(a.id);
@@ -132,7 +142,10 @@ export function createServer({ config, processor, inbox = null, live = null, sto
   const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
-      if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, JSON.stringify(health()), "application/json");
+      if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/healthz") {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        return res.end(req.method === "HEAD" ? undefined : JSON.stringify(mayReadHealth(req) ? health() : { ok: true }));
+      }
       if (url.pathname === "/webhook" && req.method === "GET") {
         // Meta's check when the webhook is saved: echo hub.challenge if the verify token is ours.
         const ok = url.searchParams.get("hub.mode") === "subscribe" && apps.knowsVerifyToken(url.searchParams.get("hub.verify_token") ?? "");

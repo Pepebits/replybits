@@ -66,6 +66,9 @@ export function loadConfig(env = process.env) {
     telegramBotToken: str(env.NOTIFY_TELEGRAM_BOT_TOKEN),
     telegramChatId: str(env.NOTIFY_TELEGRAM_CHAT_ID),
     notifyMaxAttempts: int(env.NOTIFY_MAX_ATTEMPTS, 6),
+    // /healthz answers only { "ok": true } to anybody; with "Authorization: Bearer <this>" (or an administrator's panel
+    // session) it gives the state of every account, the queues and the webhook.
+    healthToken: str(env.HEALTH_TOKEN),
     // Seals tokens and secrets in the database. Without it a key is made and kept in the data folder.
     secretKey: str(env.REPLYBITS_SECRET_KEY),
     // Optional: a Sentry or GlitchTip project that receives this service's errors.
@@ -97,6 +100,7 @@ export function loadConfig(env = process.env) {
   if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");
   if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(c.panelUsername)) throw new Error("PANEL_USERNAME: 3 to 32 of a-z, 0-9, dot, dash and underscore, starting with a letter or a digit");
+  if (c.healthToken && c.healthToken.length < 16) throw new Error("HEALTH_TOKEN must have at least 16 characters (openssl rand -base64 24)");
   if (c.clientIpHeader && !/^[a-z0-9-]{1,64}$/.test(c.clientIpHeader)) throw new Error("CLIENT_IP_HEADER: a header name, such as X-Real-IP or CF-Connecting-IP");
   if (c.clientIpHeader && !c.trustProxy) throw new Error("CLIENT_IP_HEADER needs TRUST_PROXY=true: the header is only read from your proxy");
   for (const p of c.trustedProxies) if (!/^[0-9a-f.:]+(\/\d{1,3})?$/i.test(p)) throw new Error(`TRUSTED_PROXIES: "${p}" is not an address or a range such as 172.16.0.0/12`);
