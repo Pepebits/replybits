@@ -1946,7 +1946,7 @@ ${variants.map(
 </div>`,
 )}
 </fieldset>
-<fieldset class="variants">
+<fieldset class="variants" data-buttons data-add="${F.addButton}">
 <legend>${F.buttons}</legend>
 <p class="hint">${k.buttonsNote}</p>
 ${buttons.map(
@@ -2015,7 +2015,7 @@ ${errors.length ? html`<div class="notice notice-error" role="alert"><ul class="
 ${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}">
 ${tagList}
 ${graph.steps.map(
-  (s, i) => html`<section class="card card-measure flow-step${errsOf(s.id).length ? " flow-step-bad" : ""}" id="step-${s.id}" aria-labelledby="h-step-${s.id}">
+  (s, i) => html`<section class="card card-measure flow-step${errsOf(s.id).length ? " flow-step-bad" : ""}" id="step-${s.id}" aria-labelledby="h-step-${s.id}" data-summary="${stepSummary(s, graph, rule).join(" · ")}">
 <h2 id="h-step-${s.id}" class="with-icon">${titled(s.type === "message" ? "send" : s.type === "wait" ? "history" : s.type === "tag" ? "tag" : s.type === "start" ? "rules" : "behaviour", stepName(s))}</h2>
 <input type="hidden" name="step" value="${s.id}"><input type="hidden" name="${s.id}.type" value="${s.type}"><input type="hidden" name="${s.id}.x" value="${s.x}"><input type="hidden" name="${s.id}.y" value="${s.y}">
 ${errsOf(s.id).map((e) => html`<p class="field-error">${flowError(e)}</p>`)}

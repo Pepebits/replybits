@@ -241,3 +241,28 @@ test("steps: the simulator shows the steps that follow the first message", async
   const res = await p.post("/panel/simulator", { trigger: "dm", text: "PRECIO" });
   assert.match(res.text, /Y luego sigue con sus pasos:[\s\S]*<ol class="flow-list">[\s\S]*Paso 4: Espera/);
 });
+
+// With the page's script the form folds each step and hides the empty button slots, which then are not sent (their
+// fields are disabled). Without it every slot is sent, empty. Both store the very same graph.
+test("steps: the shorter form (script on) and the full form (script off) store the very same graph", async (t) => {
+  const { p, id, rev } = await setUp(t);
+  const full = await p.post(`/panel/automations/${id}/flow/form`, { ...FORM, rev: String(rev()), do: "save" });
+  assert.equal(full.location, `/panel/automations/${id}/flow/form?m=flows.saved`);
+  const withoutScript = JSON.stringify(p.app.store.flow(id).draft);
+  const other = p.app.store.insertRule(parseRules({ rules: [{ ...RULE, name: "corta" }] }, { keepDisabled: true })[0], p.app.clock.t);
+  const short = Object.fromEntries(Object.entries(FORM).filter(([k]) => !k.startsWith("s2.b3.")));
+  await p.post(`/panel/automations/${other}/flow/form`, { ...short, rev: String(p.app.store.flow(other).rev), do: "save" });
+  assert.equal(JSON.stringify(p.app.store.flow(other).draft), withoutScript);
+  // A button added with "Add a button" is the next slot, sent whole.
+  const added = { ...short, "s3.b1.id": "b1", "s3.b1.title": "Más", "s3.b1.kind": "link", "s3.b1.url": "https://example.test/mas", "s3.b1.next": "" };
+  await p.post(`/panel/automations/${other}/flow/form`, { ...added, rev: String(p.app.store.flow(other).rev), do: "save" });
+  assert.deepEqual(p.app.store.flow(other).draft.steps.find((s) => s.id === "s3").buttons, [{ id: "b1", title: "Más", kind: "link", url: "https://example.test/mas" }]);
+  // The page carries what the script needs, and every slot is still there for a browser without it.
+  const page = (await p.request(`/panel/automations/${id}/flow/form`)).text;
+  assert.match(page, /<section class="card card-measure flow-step" id="step-s2" aria-labelledby="h-step-s2" data-summary="[^"]+">/);
+  assert.match(page, /<fieldset class="variants" data-buttons data-add="Añadir un botón">/);
+  assert.equal((page.match(/name="s3\.b\d\.title"/g) ?? []).length, 3);
+  const script = (await (await fetch(`${p.base}/panel/assets/panel.js`)).text());
+  assert.match(script, /f\.disabled = !on/);
+  assert.match(script, /setAttribute\("hidden", "until-found"\)/);
+});
