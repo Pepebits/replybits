@@ -9,29 +9,44 @@
 export const isUnifiedToken = (token) => String(token ?? "").startsWith("EAA");
 
 export class MetaError extends Error {
-  constructor(status, error) {
-    super(`instagram ${status}${error?.code ? ` code ${error.code}` : ""}: ${error?.message ?? "request failed"}`);
+  // `raw`: the start of an answer that was not Meta's JSON (a proxy's page), to learn from in the log.
+  constructor(status, error, raw = null) {
+    const page = raw ? String(raw).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "";
+    super(`instagram ${status}${error?.code ? ` code ${error.code}` : ""}: ${error?.message ?? (page ? `request failed (${page})` : "request failed")}`);
     this.status = status;
     this.code = error?.code ?? null;
     this.subcode = error?.error_subcode ?? null;
   }
 }
 
-// What to do with a failed private reply:
+// What to do with a failed private reply or message:
 // - "auth":      the token is invalid or expired (code 190). Nothing sends until it is replaced.
-// - "hold":      Meta's rate limit for the app or the account (4, 17, 32, 80002, 80006). Stop every call for a while.
+// - "blocked":   Meta blocked the account for a while (368, a policy block). Stop every call for an hour.
+// - "hold":      a rate limit for the app or the account (4, 17, 32, 80002, 80006, or an HTTP 429). Stop every call for
+//                a while.
 // - "throttled": too many new conversations lately ("thread does not exist"). Wait an hour for this one.
-// - "retry":     the hourly cap on private replies (613, subcode 2534040), a 5xx or a network problem.
-// - "fatal":     anything else (comment deleted, already answered, too old). Never retried.
+// - "retry":     the hourly cap on private replies (613, subcode 2534040), a timeout (408), a 5xx, Meta's own transient
+//                errors (1, 2) or a network problem.
+// - "unclear":   a 4xx without Meta's error in it (a proxy's page, a limit Meta has not documented). Tried again a few
+//                times only.
+// - "fatal":     anything else Meta refused (comment deleted, already answered, too old). Never retried.
+// Whether a retry may send a message twice is not decided here: see mayHaveArrived.
 export function classify(err) {
   if (!(err instanceof MetaError)) return "retry"; // fetch failed, timeout
   if (err.code === 190) return "auth";
+  if (err.code === 368) return "blocked";
   if (err.subcode === 2534040 || err.code === 613) return "retry";
-  if ([4, 17, 32, 80002, 80006].includes(err.code)) return "hold";
+  if ([4, 17, 32, 80002, 80006].includes(err.code) || err.status === 429) return "hold";
   if (/thread does not exist/i.test(err.message)) return "throttled";
-  if (err.status >= 500 || err.code === 1 || err.code === 2) return "retry";
+  if (err.status === 408 || err.status >= 500 || err.code === 1 || err.code === 2) return "retry";
+  if (err.code == null && err.status >= 400) return "unclear";
   return "fatal";
 }
+
+// Whether an ordinary message may have reached the person although the send failed: no answer at all (a timeout, a
+// dropped connection), or a 5xx that is not Meta's own error (a gateway that gave up while Meta may have taken it).
+// Such a message is never sent again. A private reply to a comment is not judged by this: Meta refuses a second one.
+export const mayHaveArrived = (err) => !(err instanceof MetaError) || (err.code == null && err.status >= 500);
 
 // Whether Meta refused a message because of its human agent tag: the app does not have the Human Agent feature
 // approved, or Instagram does not take the tag. Meta does not document the exact error for Instagram, so this is
@@ -66,8 +81,15 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
 
   async function call(url, init = {}) {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+    const text = await res.text().catch(() => "");
+    let body = {};
+    let raw = null;
+    try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      raw = text;
+    }
+    if (!res.ok || body?.error) throw new MetaError(res.status, body?.error, raw);
     return body;
   }
   const auth = (token, json) => ({ Authorization: `Bearer ${token}`, ...(json ? { "Content-Type": "application/json" } : {}) });
