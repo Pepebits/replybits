@@ -342,6 +342,11 @@ main { flex: 1 0 auto; }
 .notice-warn { background: var(--warn-bg); }
 .notice-error { background: var(--danger-bg); color: var(--error-text); }
 .empty { color: var(--muted); padding: 20px 16px; border: 2px dashed var(--border); max-width: none; }
+/* An empty list that says what will fill it, and what may be keeping it empty. */
+.empty-state > p { max-width: 60ch; }
+.empty-checks { display: grid; gap: 6px; }
+.empty-checks p { margin: 0; }
+.empty-checks ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 4px; font-weight: 500; }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 0; }
 .stat { background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 14px 16px; display: grid; gap: 6px; align-content: start; }
@@ -463,24 +468,94 @@ main { flex: 1 0 auto; }
   .convos-side { display: grid; gap: 10px; }
   .back-link { display: none; }
 }
-/* A conversation: who wrote each message is written above it, and theirs sit at the left, the account's at the
-   right with a heavier border. Never colour alone. */
-.thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
-.msg { display: grid; gap: 4px; max-width: min(36rem, 90%); }
-.msg-out { justify-self: end; justify-items: end; text-align: right; }
-.msg-who { display: inline-flex; align-items: center; gap: 6px; font: 700 0.78rem/1.3 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
-.msg .bubble { max-width: 100%; text-align: left; }
-.msg-out .bubble { background: var(--card); border-width: 3px; }
+/* A conversation, as a chat: one card with the person's name at the top, the messages in their own scrolling box on
+   a desk, the composer at its foot. The person's messages sit at the left on a plain card colour, with their initial;
+   the account's at the right in an ink bubble with a yellow shadow (an automation's carries its name on a yellow tag),
+   each bubble's square corner on its own side. Who wrote it is always written above it, read out even where a run of messages by one
+   author shows it once. Never colour alone: the side, the words and the corner say it too. */
+.chat { padding: 0; gap: 0; overflow: clip; }
+.chat > .chat-head { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px; background: var(--surface); border-bottom: 2px solid var(--border); font-size: 1.1rem; }
+.chat-title { display: grid; min-width: 0; margin-right: auto; }
+.chat-name { overflow-wrap: anywhere; }
+.chat-sub { color: var(--muted); font: 600 0.75rem/1.4 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; overflow-wrap: anywhere; }
+.chat-scroll {
+  padding: 8px 16px 20px; background-color: var(--bg);
+  background-image: radial-gradient(var(--line) 1px, transparent 1.5px); background-size: 18px 18px;
+}
+.chat-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.chat-scroll > .empty { margin: 12px 0 0; background: var(--card); }
+/* On a desk the messages scroll inside the card, so the composer stays under them. */
+@media (min-width: 901px) {
+  .chat-scroll { max-block-size: max(16rem, 100dvh - 36rem); overflow-y: auto; overscroll-behavior: contain; }
+}
+.thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+/* The line between two days: the date in a box, centred. */
+.thread-day { justify-self: center; margin: 14px 0 2px; }
+.thread-day time { display: inline-block; padding: 3px 12px; border: 2px solid var(--border); background: var(--card); box-shadow: var(--shadow-sm); font: 700 0.72rem/1.4 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.msg { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 10px; max-width: min(36rem, 88%); margin-top: 12px; }
+.msg-cont { margin-top: 0; }
+.msg-out { grid-template-columns: minmax(0, 1fr); justify-self: end; }
+.msg-avatar {
+  display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; margin-top: 22px;
+  border: 2px solid var(--border); border-radius: 50%; background: var(--primary-bg); color: var(--primary-fg);
+  box-shadow: var(--shadow-sm); font: 800 1rem/1 var(--font-head);
+}
+.msg-cont .msg-avatar { visibility: hidden; height: 0; margin: 0; border-width: 0; box-shadow: none; }
+.chat-head .msg-avatar { width: 40px; height: 40px; margin: 0; font-size: 1.1rem; }
+.msg-body { position: relative; display: grid; gap: 4px; justify-items: start; min-width: 0; }
+.msg-out .msg-body { justify-items: end; }
+.msg-who { display: inline-flex; align-items: center; gap: 6px; margin: 0; font: 700 0.72rem/1.3 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
+/* An automation's message carries its name on a tag. */
+.msg-auto .msg-who { padding: 2px 8px; border: 2px solid var(--border); background: var(--primary-bg); color: var(--primary-fg); box-shadow: var(--shadow-sm); }
+/* Inside a run the name is only read out. */
+.msg-cont .msg-who { position: absolute; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+/* The text exactly as written: its line breaks and spaces kept, long words wrapped. */
+.msg .bubble { max-width: 100%; margin: 0; padding: 10px 14px; text-align: left; white-space: pre-wrap; overflow-wrap: break-word; }
+.msg-in .bubble { background: var(--card); color: var(--text); border-radius: 0 14px 14px 14px; }
+.msg-out .bubble { background: var(--text); color: var(--bg); border-color: var(--text); border-radius: 14px 0 14px 14px; box-shadow: 3px 3px 0 var(--primary-bg); }
+/* The square corner marks the first message of a run; the rest of the run is round all over. */
+.msg-cont .bubble { border-radius: 14px; }
 .bubble-note { font-style: italic; border-style: dashed; }
+.msg-out .bubble-note { border-color: var(--border); }
 .msg-deleted .bubble { color: var(--muted); }
 /* A conversation opens at its newest message, as a chat does. Only the view moves, never the focus. */
-.msg-latest { scroll-initial-target: nearest; scroll-margin-bottom: 6rem; }
-.msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 0.82rem; }
+.msg-latest { scroll-initial-target: nearest; scroll-margin-bottom: 1rem; }
+.msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; color: var(--muted); font: 600 0.72rem/1.4 var(--font-mono); }
 .msg-out .msg-meta { justify-content: flex-end; }
+.msg-meta .badge { padding: 1px 6px; font-size: 0.66rem; }
+.msg-meta .err { flex-basis: 100%; text-align: inherit; font-family: var(--font-body); font-size: 0.8rem; }
 /* A reaction and an edit are said in words, beside the message they belong to. */
-.msg-reaction { margin: 0; font-size: 0.82rem; color: var(--muted); }
+.msg-reaction { margin: 0; padding: 2px 8px; border: 2px solid var(--border); background: var(--card); color: var(--text); font-size: 0.8rem; box-shadow: var(--shadow-sm); }
 .msg-edited { font-style: italic; }
-.composer textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
+/* The composer: its label and the window it can write in on one line, the text and the button side by side. The
+   text grows with what is typed, up to a limit, where the browser can. */
+.chat-compose { display: grid; gap: 8px; padding: 12px 16px 14px; border-top: 2px solid var(--border); background: var(--surface); }
+.compose-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
+.compose-head label { gap: 8px; }
+/* The window it can write in, as a tag beside the label. */
+.compose-window { margin: 0; padding: 3px 10px; min-width: 0; border: 2px solid var(--border); background: var(--card); font-size: 0.82rem; font-weight: 600; }
+.compose-head .notice { flex: 1 1 100%; margin: 0; }
+.compose-window .icon { display: inline-block; margin-right: 6px; vertical-align: -3px; }
+.compose-window .badge { white-space: normal; }
+/* A grid, not a row of flex items: the text grows in height with what is typed, never in width. */
+.compose-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.compose-row textarea { inline-size: 100%; min-block-size: calc(2lh + 20px); field-sizing: content; max-block-size: 12lh; overflow-wrap: break-word; }
+.compose-send { min-height: 44px; }
+.compose-foot { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; }
+.compose-foot output { font: 600 0.8rem/1.45 var(--font-mono); white-space: nowrap; }
+.chat-compose textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
+/* On a phone the page scrolls the messages and the composer stays at the bottom of the screen while it can write;
+   the browser keeps a focused field clear of it. */
+@media (max-width: 900px) {
+  .inbox-thread .chat { overflow: visible; }
+  .chat-compose-open { position: sticky; bottom: 0; z-index: 20; padding-bottom: max(14px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -2px 0 var(--border); }
+  .chat-compose-open .compose-foot .hint:not(output) { display: none; }
+  .compose-row textarea { max-block-size: 8lh; }
+  html:has(.chat-compose-open) { scroll-padding-bottom: 12rem; }
+}
+@media (max-width: 34rem) {
+  .msg { max-width: 94%; }
+}
 .live a { margin-left: 4px; }
 
 /* ---------- an automation's steps ---------- */
@@ -579,11 +654,26 @@ a.tag-name { display: inline-flex; align-items: center; min-height: 44px; }
 .tag-list .tag-chip { padding-right: 0; }
 .tag-list .tag-chip:not(:has(.tag-delete)) { padding-right: 10px; }
 .tag-delete { margin: -2px -2px -2px 4px; box-shadow: none; }
-.tag-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; width: 100%; max-width: var(--measure); }
-.tag-add .field { flex: 1 1 14rem; width: auto; }
+/* Adding a tag: the label, then the field and its button on one row, both 44 px high and lined up at the bottom, the
+   hint under them. The field's parts join the form's grid; the order of the controls stays the order in the page. On
+   the narrowest screens the button takes a row of its own. */
+.tag-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 10px; width: 100%; max-width: var(--measure); }
+.tag-add .field { display: contents; }
+.tag-add label { grid-column: 1 / -1; }
+.tag-add input { grid-column: 1; grid-row: 2; block-size: 44px; }
+.tag-add > .btn { grid-column: 2; grid-row: 2; block-size: 44px; }
+.tag-add .hint { grid-column: 1 / -1; grid-row: 3; }
+@media (max-width: 22rem) {
+  .tag-add { grid-template-columns: minmax(0, 1fr); }
+  .tag-add > .btn { grid-column: 1; grid-row: 3; justify-self: start; }
+  .tag-add .hint { grid-row: 4; }
+}
 .chips { display: inline-flex; flex-wrap: wrap; }
 .card > h3.tag-heading { margin: 4px 0 -4px; padding: 0; background: none; border: 0; }
 .list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+/* A contact's page: its card and its tags side by side, the same height, the card's footer at the bottom. */
+.contact-pair > .card { display: flex; flex-direction: column; gap: 14px; }
+.contact-pair > .card > .card-foot { margin-top: auto; }
 .back-always { display: block; }
 .back-always a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 700; }
 /* A question that is not destructive (a download): the ink frame and a plain band, a yellow main button. */
@@ -822,6 +912,9 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .avatar { border: 2px solid CanvasText; }
   .nav-count, .badge-count { border-color: CanvasText; }
   .tag-chip, .tag-remove { border-color: CanvasText; }
+  .msg-out .bubble { border-style: double; border-width: 4px; }
+  .msg-avatar, .thread-day time, .msg-auto .msg-who, .msg-reaction, .compose-window { border-color: CanvasText; }
+  .chat-scroll { background-image: none; }
   .flow-card-box, .flow-card-head { fill: Canvas; stroke: CanvasText; }
   .flow-card-title, .flow-card-text, .flow-out, .flow-card-fig { fill: CanvasText; }
   .flow-edge { stroke: CanvasText; }

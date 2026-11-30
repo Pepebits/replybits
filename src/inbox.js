@@ -9,6 +9,9 @@ export const HUMAN_AGENT_MS = 7 * DAY;
 // Instagram's limit for a text message: 1000 bytes of UTF-8.
 export const REPLY_MAX_BYTES = 1000;
 export const replyTooLong = (text) => Buffer.byteLength(String(text), "utf8") > REPLY_MAX_BYTES;
+// A message typed in a form, as it is kept and sent: its line breaks as "\n" (a browser sends "\r\n"), every space
+// and empty line inside it as typed, only the whitespace around the whole message taken off.
+export const typedText = (v) => String(v ?? "").replace(/\r\n?/g, "\n").trim();
 // The webhook fields an account is subscribed to (POST /<account>/subscribed_apps). Meta refuses message_echoes
 // there: it is not one of the fields that call takes, so it is only switched on for the app (APP_FIELDS).
 // Reactions (message_reactions) and edits (message_edit) are asked for too; an app that refuses those two still gets
@@ -20,6 +23,8 @@ export const FIELDS_COMMENTS = "comments";
 // from the Instagram app; without them a reply typed in the app does not show in the inbox.
 export const APP_FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
 export const APP_FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+// The setting that holds when the last messaging event arrived (see heard()).
+export const WEBHOOK_SEEN = "inbox_webhook_at";
 
 // Which rule lets a reply typed in the inbox go out now, and for how long. `humanAgent`: the setting. { kind, left }:
 // "standard" inside 24 hours of the person's last message; "human_agent" from then up to 7 days, when the setting is
@@ -50,6 +55,15 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
     return a;
   };
 
+  // When Meta last delivered a messaging event for an account here: the empty inbox says when none ever came. Written
+  // at most once a minute.
+  let heardAt = 0;
+  const heard = () => {
+    if (now() - heardAt < 60_000) return;
+    heardAt = now();
+    store.setSetting(WEBHOOK_SEEN, String(heardAt));
+  };
+
   // A delivery of the messaging webhooks. Returns how many events changed something.
   function ingest(payload, { appId = null } = {}) {
     let changed = 0;
@@ -59,6 +73,7 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
         log("dm_in", { ...base, decision: "skip", reason: "unknown_account" });
         continue;
       }
+      heard();
       if (e.type === "deleted") {
         if (store.unsendMessage(e.accountId, e.userId, e.mid, now())) changed++;
         continue;

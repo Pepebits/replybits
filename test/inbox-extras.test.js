@@ -288,7 +288,7 @@ test("live: the messages after the last one, as JSON, for a session only, withou
   assert.equal(body.more, false);
   assert.equal(body.messages.length, 1);
   const v = body.messages[0];
-  assert.deepEqual(Object.keys(v).sort(), ["body", "deleted", "edited", "error", "id", "note", "reaction", "side", "status", "time", "who"]);
+  assert.deepEqual(Object.keys(v).sort(), ["avatar", "body", "by", "deleted", "edited", "error", "id", "note", "reaction", "side", "status", "time", "who"]);
   assert.equal(v.body, hostile);
   assert.equal(v.side, "in");
   // Reading it marks nothing read and changes nothing.

@@ -825,6 +825,9 @@ export function openStore(path, { box = PLAIN } = {}) {
     setClosed: (id, closed) => q(`UPDATE contacts SET closed = ? WHERE id = ?`).run(closed ? 1 : 0, Number(id)).changes > 0,
     // Something new since: the newest message id, and how many open conversations have something unread.
     // `changed`: the last reaction, edit or unsend anywhere.
+    // Whether Meta has ever brought a message here: one from a person, or the account's own from the Instagram app.
+    // Messages the service wrote itself (automations, replies, the simulator) do not count.
+    messageArrived: () => Boolean(q(`SELECT 1 FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE c.simulated = 0 AND (m.direction = 'in' OR m.source = 'instagram') LIMIT 1`).get()),
     inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n, changed: q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0 }),
     // A conversation's messages after the one with id `after`, oldest first, at most `limit`.
     messagesAfter: (contactId, after, limit = 50) => q(`SELECT * FROM messages WHERE contact_id = ? AND id > ? ORDER BY id LIMIT ?`).all(Number(contactId), Number(after), limit).map(messageRow),
