@@ -1,0 +1,40 @@
+name: Announce again
+
+# Sends the announcement of a release that is already published, by hand. Use it to try a message in the
+# test chat (dry run first), or to announce a release again. The notes come from CHANGELOG.md as it is at
+# that tag, so it only works for tags made after CHANGELOG.md was added (1.1.0 and older have none).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v1.2.3
+        required: true
+      chat:
+        type: choice
+        options: [test, announcements]
+        default: test
+      dry_run:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    permissions:
+      contents: read
+    uses: Pepebits/release-announce/.github/workflows/announce.yml@v1
+    with:
+      tag: ${{ inputs.tag }}
+      chat: ${{ inputs.chat }}
+      dry_run: ${{ inputs.dry_run }}
+      project_name: ReplyBits
+      notes_source: changelog
+      install_title: 🐳 Docker image
+      install_command: docker pull pepebits/replybits:{version}
+      buttons: >-
+        [{"text": "📝 Changelog", "url": "{repo_url}/blob/{tag}/CHANGELOG.md"},
+         {"text": "🐳 Docker Hub", "url": "https://hub.docker.com/r/pepebits/replybits/tags"}]
+      footer: 🏷️ Also tagged {minor} and latest
+    secrets: inherit

@@ -1,7 +1,8 @@
 name: Release
 
 # A version tag (v1.2.3) runs the tests, pushes pepebits/replybits:1.2.3, :1.2 and :latest to Docker Hub,
-# and announces the release. Tag with `git tag -a`: the tag's message becomes the release notes.
+# and announces the release. The notes come from the version's section in CHANGELOG.md, grouped as
+# Added / Changed / Fixed / Security / Upgrade, so write that section before tagging.
 on:
   push:
     tags: ["v*.*.*"]
@@ -26,6 +27,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: The tag matches the version in package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: CHANGELOG.md has a section for this version
+        run: grep -q "^## \[${GITHUB_REF_NAME#v}\] - " CHANGELOG.md
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -58,11 +61,11 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       project_name: ReplyBits
-      notes_source: tag
+      notes_source: changelog
       install_title: 🐳 Docker image
       install_command: docker pull pepebits/replybits:{version}
       buttons: >-
-        [{"text": "📝 Notes", "url": "{repo_url}/releases/tag/{tag}"},
+        [{"text": "📝 Changelog", "url": "{repo_url}/blob/{tag}/CHANGELOG.md"},
          {"text": "🐳 Docker Hub", "url": "https://hub.docker.com/r/pepebits/replybits/tags"}]
       footer: 🏷️ Also tagged {minor} and latest
     secrets: inherit
