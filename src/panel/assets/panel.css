@@ -5,7 +5,10 @@
 @font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url("fonts/inter.woff2") format("woff2"); }
 @font-face { font-family: "JetBrains Mono"; font-weight: 100 800; font-display: swap; src: url("fonts/jetbrains-mono.woff2") format("woff2"); }
 
-/* Semantic tokens: the dark theme only gives them other values. Ratios are for normal text on --card and --bg. */
+/* Semantic tokens: the dark theme only gives them other values. Ratios are for normal text on --card and --bg.
+   The theme comes from the server as data-theme on <html> (and the color-scheme <meta>): "auto" follows the device,
+   "light" and "dark" pin one. The dark values are written twice, once for each way of getting there, so the page
+   needs neither a script nor light-dark(). */
 :root {
   color-scheme: light dark;
   --bg: #fcf9f8;            /* bone */
@@ -41,6 +44,7 @@
   --btn-bg: #ffffff;        --btn-fg: #1c1b1b;      --btn-border: #1c1b1b;  --btn-shadow: #1c1b1b;  --btn-hover: #f0edec;
   --danger-btn-bg: #ffffff; --danger-btn-hover: #ffdad6;
   --danger-solid-hover: #8f0012;
+  --solid-danger-fg: #ffffff; --solid-danger-shadow: #1c1b1b;
   --disabled-bg: #e6e1e1;   --disabled-fg: #5c5a5a; --disabled-border: #a29c9a;
 
   --shadow-sm: 2px 2px 0 var(--shadow-color);
@@ -53,8 +57,11 @@
   --measure: 44rem;         /* the width of a form field, on every page */
   accent-color: var(--accent);
 }
+/* A pinned theme also pins the browser's own controls and scrollbars. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #131212; --card: #1a1919; --surface: #211f1f; --text: #e2dddb; --border: #8a8482;
     --shadow-color: #000000; --muted: #aca6a4; --line: #3a3636; --grey-bg: #2c2929;
     --sidebar-bg: #0e0d0d; --sidebar-fg: #e2dddb; --sidebar-muted: #aca6a4; --sidebar-line: #2c2929;
@@ -71,7 +78,27 @@
     --danger-btn-bg: #2c2929; --danger-btn-hover: #3a1014;
     --danger-solid-hover: #ffb3ad;
     --disabled-bg: #211f1f; --disabled-fg: #8a8482; --disabled-border: #4a4545;
+    --solid-danger-fg: #131212; --solid-danger-shadow: #5c5655;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #131212; --card: #1a1919; --surface: #211f1f; --text: #e2dddb; --border: #8a8482;
+  --shadow-color: #000000; --muted: #aca6a4; --line: #3a3636; --grey-bg: #2c2929;
+  --sidebar-bg: #0e0d0d; --sidebar-fg: #e2dddb; --sidebar-muted: #aca6a4; --sidebar-line: #2c2929;
+  --focus: #f2eeec; --halo: #000000; --accent: #cfae0c;   /* a light ring on black: 18:1 */
+  --primary-bg: #cfae0c; --primary-fg: #131212; --primary-hover: #e0bd14;
+  --ok-solid-bg: #0f2e2c; --ok-solid-fg: #6fe0d8;
+  --warn-solid-bg: #2e2700; --warn-solid-fg: #f2cf3c;
+  --danger-solid-bg: #3a1014; --danger-solid-fg: #ffa59c;
+  --danger-fg: #ff9a90; --danger-bg: #3a1014; --error-text: #ffb3ad; --ok-bg: #0f2e2c; --warn-bg: #2e2700;
+  --backdrop: rgb(0 0 0 / 0.7);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e2dddb' stroke-width='3' stroke-linecap='square'%3E%3Cpath d='M5 9l7 7 7-7'/%3E%3C/svg%3E");
+  /* A raised, lighter box with a light border and a grey offset, so a button reads as one on near-black. */
+  --btn-bg: #2c2929; --btn-fg: #f2eeec; --btn-border: #cfc9c7; --btn-shadow: #5c5655; --btn-hover: #3d3939;
+  --danger-btn-bg: #2c2929; --danger-btn-hover: #3a1014;
+  --danger-solid-hover: #ffb3ad;
+  --disabled-bg: #211f1f; --disabled-fg: #8a8482; --disabled-border: #4a4545;
+  --solid-danger-fg: #131212; --solid-danger-shadow: #5c5655;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -108,14 +135,40 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .brand-name::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.12em; background: var(--live); }
 .brand-tag { display: block; margin-top: 5px; font: 600 0.68rem/1.3 var(--font-mono); color: var(--sidebar-muted); letter-spacing: 0.06em; text-transform: uppercase; }
 .side ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.side nav a { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border: 2px solid transparent; overflow-wrap: normal; }
-.side nav a:hover { border-color: var(--sidebar-fg); }
-.side nav a[aria-current="page"] { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-fg); box-shadow: 3px 3px 0 var(--sidebar-line); }
+.side nav a, .whoami { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border: 2px solid transparent; overflow-wrap: normal; }
+.side nav a:hover, .whoami:hover { border-color: var(--sidebar-fg); }
+.side nav a[aria-current="page"], .whoami[aria-current="page"] { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-fg); box-shadow: 3px 3px 0 var(--sidebar-line); }
 .side { --focus: var(--sidebar-fg); --halo: var(--sidebar-bg); }   /* bone on ink: 16.4:1 */
-.logout { margin-top: auto; padding-top: 12px; border-top: 2px solid var(--sidebar-line); display: grid; gap: 10px; }
-.logout .btn { width: 100%; --btn-shadow: var(--sidebar-line); }
-/* Who is signed in, and as what. */
-.whoami { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; overflow-wrap: anywhere; }
+/* The foot of the menu: who is signed in (a link to Mi cuenta), Salir in red, and the button that folds the menu. */
+.side-foot { margin-top: auto; padding-top: 12px; border-top: 2px solid var(--sidebar-line); display: grid; gap: 10px; }
+.side-foot form { margin: 0; }
+.side-btn { width: 100%; justify-content: flex-start; }
+.side-btn:not(.btn-danger) { --btn-shadow: var(--sidebar-line); }
+.whoami > .side-label { min-width: 0; overflow-wrap: anywhere; }
+.whoami-caption { display: block; font: 700 0.68rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--sidebar-muted); }
+.whoami[aria-current="page"] .whoami-caption { color: inherit; }
+
+/* Folded, on a desk: icons only. Each word stays in the link or button, so it is still its name, and shows beside it
+   as a tooltip on hover and on keyboard focus; Escape hides it (panel.js). Not on a phone, where the menu wraps. */
+@media (min-width: 901px) {
+  .shell.folded { grid-template-columns: 80px minmax(0, 1fr); }
+  .folded .side { overflow: visible; padding-inline: 16px; }
+  .folded .side :is(nav a, .whoami, .side-btn, .brand) { position: relative; justify-content: center; padding-inline: 0; }
+  .folded .side-btn { width: 44px; padding: 0; }
+  .folded .brand { padding: 0 0 16px; }
+  .folded .side-label {
+    position: absolute; left: 100%; top: 50%; translate: 0 -50%; z-index: 40; width: max-content; max-width: 16rem;
+    border-left: 18px solid transparent; background-clip: padding-box; padding: 6px 10px; text-align: left;
+    background-color: var(--text); color: var(--bg); font: 700 0.85rem/1.3 var(--font-body); white-space: nowrap;
+    clip-path: inset(50%);
+  }
+  .folded .brand .side-label { translate: 0 calc(-50% - 8px); }
+  .folded .side-label .brand-tag, .folded .side-label .whoami-caption { color: inherit; }
+  .folded .side-label .brand-name::after { display: none; }
+  .folded :is(a, button):focus-visible > .side-label { clip-path: none; }
+  @media (hover: hover) { .folded :is(a, button):hover > .side-label { clip-path: none; } }
+  .folded :is(a, button)[data-tip-off] > .side-label { clip-path: inset(50%); }
+}
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 main { flex: 1 0 auto; }
@@ -157,10 +210,33 @@ main { flex: 1 0 auto; }
   .side ul { display: flex; flex-wrap: wrap; gap: 4px; }
   .side nav a { padding: 8px; font-size: 0.875rem; white-space: nowrap; }
   .side nav .icon { display: none; }   /* on a phone the words alone keep the menu to two rows */
-  .logout { margin: 0 0 0 auto; padding: 0; border: 0; display: flex; align-items: center; gap: 10px; }
-  .logout .btn { width: auto; }
-  .whoami { font-size: 0.875rem; justify-content: flex-end; }
+  .side-foot { margin: 0 0 0 auto; padding: 0; border: 0; display: flex; align-items: center; gap: 10px; }
+  .side-btn { width: auto; }
+  .fold { display: none; }   /* the menu does not fold on a phone */
+  .whoami { font-size: 0.875rem; padding-inline: 8px; }
+  .whoami .icon { display: none; }
+  .whoami-caption { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
   h1 { font-size: 1.6rem; }
+}
+
+/* The tabs of Ajustes: links to pages of their own. The open one is yellow and underlined, never colour alone. On a
+   narrow screen the row scrolls sideways; the padding keeps the focus ring inside the scroller. */
+.tabs { min-width: 0; }   /* a grid item: without this the row of tabs would widen the page instead of scrolling */
+.tabs ul { list-style: none; margin: -12px; padding: 12px; display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+.tabs li { flex: none; }
+.tabs a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; border: 2px solid var(--border); background: var(--card); color: var(--text); box-shadow: var(--shadow-sm); text-decoration: none; font-weight: 700; white-space: nowrap; }
+.tabs a:hover { background: var(--surface); }
+.tabs a[aria-current] { background: var(--primary-bg); color: var(--primary-fg); text-decoration: underline 3px; text-underline-offset: 5px; }
+
+/* A choice of one among a few, each a full 44 px row. */
+.choices { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; justify-items: start; min-width: 0; }
+.choices legend { padding: 0; margin-bottom: 6px; }
+.check input[type="radio"] { border-radius: 50%; }
+/* "Automatic (light right now)": the words that match what the device asks for. */
+.now-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  .now-light { display: none; }
+  .now-dark { display: inline; }
 }
 
 /* ---------- cards, notices, figures ---------- */
@@ -275,8 +351,8 @@ td.cell-actions { width: 1%; }
 .btn:hover { background: var(--btn-hover); }
 .btn-primary { --btn-bg: var(--primary-bg); --btn-fg: var(--primary-fg); --btn-hover: var(--primary-hover); --btn-border: var(--border); }
 .btn-danger { --btn-bg: var(--danger-btn-bg); --btn-fg: var(--danger-fg); --btn-border: var(--danger-fg); --btn-shadow: var(--danger-fg); --btn-hover: var(--danger-btn-hover); }
-.btn-danger.btn-solid { --btn-bg: var(--danger-fg); --btn-fg: var(--card); --btn-hover: var(--danger-solid-hover); --btn-shadow: var(--shadow-color); }
-@media (prefers-color-scheme: dark) { .btn-danger.btn-solid { --btn-fg: #131212; --btn-shadow: #5c5655; } }
+.btn-danger.btn-solid { --btn-bg: var(--danger-fg); --btn-fg: var(--solid-danger-fg); --btn-hover: var(--danger-solid-hover); --btn-shadow: var(--solid-danger-shadow); }
+
 @media (prefers-reduced-motion: no-preference) { .btn:active { transform: translate(3px, 3px); box-shadow: none; } }
 @media (prefers-reduced-motion: reduce) { .btn:active { box-shadow: 1px 1px 0 var(--btn-shadow); } }
 .btn:disabled, .btn[aria-disabled="true"] { --btn-bg: var(--disabled-bg); --btn-fg: var(--disabled-fg); --btn-border: var(--disabled-border); --btn-hover: var(--disabled-bg); box-shadow: none; transform: none; cursor: not-allowed; }
@@ -392,7 +468,8 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .btn { border-color: ButtonText; }
   .btn-danger { border-style: double; border-width: 4px; }
   .btn:disabled, .btn[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
-  .side nav a[aria-current="page"] { border-color: Highlight; text-decoration: underline 3px; }
+  .side nav a[aria-current="page"], .whoami[aria-current="page"], .tabs a[aria-current] { border-color: Highlight; text-decoration: underline 3px; }
+  .folded .side-label { border: 2px solid CanvasText; }
   .pager [aria-current="page"] { border-color: Highlight; }
   .btn-icon .btn-label { border: 2px solid CanvasText; }
   .switch-track { border-color: ButtonText; }

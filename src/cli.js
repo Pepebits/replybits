@@ -10,7 +10,6 @@
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
-import { strings } from "./panel/strings.js";
 
 const fail = (message) => {
   console.error(message);
@@ -62,12 +61,13 @@ if (cmd === "apps") {
   const u = user(name ?? config.panelUsername ?? "admin");
   app.panel.auth.totp.reset(u.id);
   store.addEvent("users.totp_reset_cli", { name: u.username }, null, Date.now());
-  console.log(`Two-step sign-in turned off for ${u.username} and their sessions closed. They can turn it on again under Seguridad.`);
+  console.log(`Two-step sign-in turned off for ${u.username} and their sessions closed. They can turn it on again under My account (Mi cuenta).`);
 } else if (cmd === "set-role") {
   const u = user(name);
   const out = app.panel.users.setRole(u.id, extra);
   if (!out.ok) fail(out.reason === "last_admin" ? "There must be at least one active admin left." : "Usage: node src/cli.js set-role <username> admin|editor");
-  store.addEvent("users.role", { name: u.username, role: strings().users.roles[extra] }, null, Date.now());
+  // The role by its key: the history shows it in the reader's language.
+  store.addEvent("users.role", { name: u.username, role: extra }, null, Date.now());
   console.log(`${u.username} is now ${extra}. Their sessions were closed.`);
 } else {
   fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | users | reset-2fa [username] | set-role <username> admin|editor");

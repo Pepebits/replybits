@@ -15,6 +15,7 @@ export const FIELDS = [
   { key: "telegramBotToken", env: "NOTIFY_TELEGRAM_BOT_TOKEN", type: "secret", pattern: /^\d{5,}:[\w-]{30,}$/ },
   { key: "telegramChatId", env: "NOTIFY_TELEGRAM_CHAT_ID", type: "text", pattern: /^-?\d{1,20}$|^@\w{4,64}$/ },
   { key: "errorDsn", env: "ERROR_REPORTING_DSN", type: "secret", dsn: true },
+  { key: "language", env: "PANEL_LANGUAGE", type: "choice", choices: ["es", "en"] },
 ];
 const BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
 
@@ -37,6 +38,7 @@ export function parseDsn(dsn) {
 export function parseValue(field, text) {
   const v = String(text ?? "").trim();
   if (field.type === "bool") return { value: /^(1|true|yes|on)$/i.test(v) };
+  if (field.type === "choice") return field.choices.includes(v.toLowerCase()) ? { value: v.toLowerCase() } : { error: "invalid" };
   if (v === "") return { value: "" };
   if (/[\u0000-\u001f\u007f]/.test(v)) return { error: "invalid" };
   if (field.type === "int") {
@@ -89,7 +91,8 @@ export function createSettings({ store, config, log, now = Date.now }) {
     }
     const text = stored(f);
     if (text === null) {
-      apply(f, config[f.key] ?? (f.type === "bool" ? false : ""));
+      // A choice from the environment that is not one of its values falls back to the first one.
+      apply(f, f.type === "choice" && !f.choices.includes(config[f.key]) ? f.choices[0] : (config[f.key] ?? (f.type === "bool" ? false : "")));
       continue;
     }
     const parsed = parseValue(f, text);

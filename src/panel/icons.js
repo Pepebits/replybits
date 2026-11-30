@@ -9,8 +9,13 @@ const PATHS = {
   log: "M8 6h13M8 12h13M8 18h13M3 6h2M3 12h2M3 18h2",
   simulator: "M9 3h6M10 3v6L4 21h16L14 9V3M7 15h10",
   settings: SLIDERS,
-  security: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6z",
-  // Seguridad and Ajustes blocks
+  account: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9 10a3 3 0 1 0 6 0a3 3 0 1 0-6 0M6.5 18.5a6 6 0 0 1 11 0",
+  // The menu folded to its icons, and open again: a column with an arrow out of it or into it.
+  sidebarFold: "M3 3h18v18H3zM9 3v18M17 9l-3 3 3 3",
+  sidebarOpen: "M3 3h18v18H3zM9 3v18M14 9l3 3-3 3",
+  // Mi cuenta and Ajustes blocks
+  contrast: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 3v18M12 7l5-3M12 12l8-3M12 17l7-1",
+  globe: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
   users: "M5 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 20v-2a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v2M15 5a3 3 0 0 1 0 6M17 15a3 3 0 0 1 3 3v2",
   key: "M3 15a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10 12l10-10M16 6l3 3M13 9l2 2",
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8 12l3 3 5-6",

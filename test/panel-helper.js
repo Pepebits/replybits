@@ -30,16 +30,26 @@ export async function panel(t, opts = {}) {
 }
 
 function browser(app, base, as) {
+  // The session cookie, and apart from it the preference cookies (theme, language, folded menu), as a browser keeps
+  // them: one that comes back with Max-Age=0 is gone.
   let cookie = "";
+  const prefs = new Map();
+  const jar = () => [cookie, ...[...prefs].map(([k, v]) => `${k}=${v}`)].filter(Boolean).join("; ");
   const request = async (path, { method = "GET", form = null, headers = {} } = {}) => {
+    const sent = jar();
     const res = await fetch(base + path, {
       method,
       redirect: "manual",
-      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...headers },
+      headers: { ...(sent ? { Cookie: sent } : {}), ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...headers },
       body: form ? encode(form).toString() : undefined,
     });
-    const set = res.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0];
+    for (const set of res.headers.getSetCookie()) {
+      const pair = set.split(";")[0];
+      const name = pair.slice(0, pair.indexOf("="));
+      if (/^(__Host-)?replybits$/.test(name)) cookie = pair;
+      else if (/;\s*Max-Age=0/i.test(set)) prefs.delete(name);
+      else prefs.set(name, pair.slice(name.length + 1));
+    }
     return { status: res.status, headers: res.headers, location: res.headers.get("location"), text: await res.text() };
   };
   const field = (html, name) => html.match(new RegExp(`name="${name}" value="([^"]+)"`))?.[1] ?? null;
@@ -61,13 +71,13 @@ function browser(app, base, as) {
     state.recovery = [...done.text.matchAll(/<li>([0-9a-f]{5}-[0-9a-f]{5})<\/li>/g)].map((m) => m[1]);
     return done;
   };
-  // Signs in. The first time it also turns the second step on (from Seguridad), unless `twoStep` is false; after
+  // Signs in. The first time it also turns the second step on (from Mi cuenta), unless `twoStep` is false; after
   // that every sign-in is password and code.
   const login = async (value = PASSWORD, headers = {}, { twoStep = true } = {}) => {
     const first = await password(value, headers);
     if (first.location === "/panel" && twoStep && !state.secret) {
       const token = field((await request("/panel", { headers })).text, "csrf");
-      const go = await request("/panel/security/authenticator", { method: "POST", form: { csrf: token, password: value }, headers });
+      const go = await request("/panel/account/authenticator", { method: "POST", form: { csrf: token, password: value }, headers });
       if (go.location !== "/panel/setup") return go;
       return setUp(headers);
     }
@@ -77,5 +87,5 @@ function browser(app, base, as) {
   };
   const csrf = async () => field((await request("/panel")).text, "csrf");
   const post = async (path, form = {}) => request(path, { method: "POST", form: { csrf: await csrf(), ...form } });
-  return { app, base, username: as, request, password, login, setUp, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
+  return { app, base, username: as, prefs, request, password, login, setUp, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
 }
