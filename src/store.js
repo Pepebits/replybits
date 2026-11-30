@@ -210,6 +210,19 @@ CREATE TABLE IF NOT EXISTS test_codes (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+-- Tags the owner puts on contacts: free text, at most MAX_TAGS per installation and MAX_CONTACT_TAGS per contact.
+CREATE TABLE IF NOT EXISTS tags (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contact_tags (
+  contact_id INTEGER NOT NULL,
+  tag_id     INTEGER NOT NULL,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (contact_id, tag_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS contact_tags_tag ON contact_tags (tag_id);
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -275,6 +288,18 @@ export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "
 export const TRIGGERS = ["comment_keyword", "dm_keyword", "story_reply", "story_mention", "inbox"];
 // The triggers of automation runs, as daily_stats keeps them: every one but the inbox.
 export const RUN_TRIGGERS = TRIGGERS.filter((k) => k !== "inbox");
+// Tags: how many an installation and a contact may have, and how long a name may be.
+export const MAX_TAGS = 30;
+export const MAX_CONTACT_TAGS = 10;
+export const TAG_MAX = 32;
+// The longest a tagged contact may be kept past its last message, whatever the setting says.
+export const TAGGED_DAYS_MAX = 730;
+// A tag name as it is kept: trimmed, spaces folded, in NFC. null when it is not one (empty, too long, control
+// characters).
+export const cleanTag = (v) => {
+  const s = String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+  return s && [...s].length <= TAG_MAX && !/[\u0000-\u001f\u007f]/.test(s) ? s : null;
+};
 // Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 // The UTC day of a time, as daily_stats keeps it.
@@ -506,6 +531,12 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
+  // The automations that reached a contact: an automated message to them that was not a test.
+  const REACHED = "SELECT 1 FROM messages x WHERE x.contact_id = c.id AND x.source = 'automation' AND x.test = 0 AND x.rule_id > 0";
+  const sameTag = (name) => {
+    const key = String(name).normalize("NFC").toLocaleLowerCase();
+    return q(`SELECT * FROM tags`).all().find((x) => x.name.toLocaleLowerCase() === key) ?? null;
+  };
   // ---------- inbox ----------
   const texts = box.sealer ? box.sealer("messages") : { seal: (v) => v, tryOpen: (v) => v };
   const messageRow = (m) => (m ? { ...m, text: m.text == null ? null : texts.tryOpen(m.text) } : null);
@@ -518,6 +549,15 @@ export function openStore(path, { box = PLAIN } = {}) {
     if (filter === "window") where.push("closed = 0 AND last_in_at > ? AND last_in_at > COALESCE(last_out_at, 0)"), args.push(now - WINDOW_MS);
     if (filter === "closed") where.push("closed = 1");
     if (text) where.push("username LIKE ? ESCAPE '\\'"), args.push(`%${String(text).replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`);
+    return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
+  };
+  // WHERE for the contacts page: part of the username, a tag (its id) and an automation (its id) that reached them.
+  const directoryWhere = ({ q: text = "", tag = null, rule = null } = {}) => {
+    const where = [];
+    const args = [];
+    if (text) where.push("c.username LIKE ? ESCAPE '\\'"), args.push(`%${String(text).replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`);
+    if (tag != null) where.push("EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = c.id AND ct.tag_id = ?)"), args.push(Number(tag));
+    if (rule != null) where.push(`EXISTS (${REACHED} AND x.rule_id = ?)`), args.push(Number(rule));
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
   // A contact, made the first time a person writes or is written to.
@@ -618,16 +658,81 @@ export function openStore(path, { box = PLAIN } = {}) {
     setClosed: (id, closed) => q(`UPDATE contacts SET closed = ? WHERE id = ?`).run(closed ? 1 : 0, Number(id)).changes > 0,
     // Something new since: the newest message id, and how many open conversations have something unread.
     inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n }),
-    // A contact and every message of theirs go together.
+    // A contact and every message and tag of theirs go together.
     deleteContact(id) {
       const gone = tx(() => {
         q(`DELETE FROM messages WHERE contact_id = ?`).run(Number(id));
+        q(`DELETE FROM contact_tags WHERE contact_id = ?`).run(Number(id));
         return q(`DELETE FROM contacts WHERE id = ?`).run(Number(id)).changes > 0;
       });
       // secure_delete has zeroed the pages; the write-ahead log still has them until it is reset.
       if (gone) checkpoint();
       return gone;
     },
+    // ---------- contacts and tags ----------
+    // The contacts page: newest message first. Each row has its messages in and out.
+    directoryPage(f = {}, limit = 25, offset = 0) {
+      const { sql, args } = directoryWhere(f);
+      return db
+        .prepare(`SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.contact_id = c.id AND m.direction = 'in') AS msgs_in, (SELECT COUNT(*) FROM messages m WHERE m.contact_id = c.id AND m.direction = 'out') AS msgs_out FROM contacts c ${sql} ORDER BY c.last_at DESC, c.id DESC LIMIT ? OFFSET ?`)
+        .all(...args, limit, offset);
+    },
+    directoryCount(f = {}) {
+      const { sql, args } = directoryWhere(f);
+      return db.prepare(`SELECT COUNT(*) AS n FROM contacts c ${sql}`).get(...args).n;
+    },
+    // Messages in and out of one contact.
+    contactCounts: (id) => {
+      const r = q(`SELECT SUM(direction = 'in') AS msgs_in, SUM(direction = 'out') AS msgs_out FROM messages WHERE contact_id = ?`).get(Number(id));
+      return { in: r.msgs_in ?? 0, out: r.msgs_out ?? 0 };
+    },
+    // The automations that reached each contact, by contact id: [{ ruleId, rule }].
+    automationsOf(ids) {
+      const out = new Map(ids.map((id) => [id, []]));
+      if (!ids.length) return out;
+      const rows = db.prepare(`SELECT DISTINCT contact_id, rule_id, rule FROM messages WHERE contact_id IN (${ids.map(() => "?").join(",")}) AND source = 'automation' AND test = 0 AND rule_id > 0 ORDER BY rule`).all(...ids);
+      for (const r of rows) if (!out.get(r.contact_id).some((x) => x.ruleId === r.rule_id)) out.get(r.contact_id).push({ ruleId: r.rule_id, rule: r.rule });
+      return out;
+    },
+    // Every tag, by name, with how many contacts have it.
+    tags: () => q(`SELECT t.id, t.name, t.created_at, (SELECT COUNT(*) FROM contact_tags ct WHERE ct.tag_id = t.id) AS contacts FROM tags t ORDER BY t.name COLLATE NOCASE`).all(),
+    tag: (id) => q(`SELECT * FROM tags WHERE id = ?`).get(Number(id)) ?? null,
+    // Names are told apart without case, in any alphabet ("Ó" is "ó"). There are never more than MAX_TAGS.
+    tagByName: (name) => sameTag(name),
+    tagCount: () => q(`SELECT COUNT(*) AS n FROM tags`).get().n,
+    // The tags of each contact, by contact id: [{ id, name }].
+    tagsOf(ids) {
+      const out = new Map(ids.map((id) => [id, []]));
+      if (!ids.length) return out;
+      for (const r of db.prepare(`SELECT ct.contact_id, t.id, t.name FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id IN (${ids.map(() => "?").join(",")}) ORDER BY t.name COLLATE NOCASE`).all(...ids)) out.get(r.contact_id).push({ id: r.id, name: r.name });
+      return out;
+    },
+    // A tag on a contact, made when no tag has that name yet. { ok, added } or { ok: false, reason }: bad_name,
+    // no_contact, contact_full (MAX_CONTACT_TAGS), installation_full (MAX_TAGS).
+    addContactTag(contactId, name, now) {
+      const clean = cleanTag(name);
+      if (!clean) return { ok: false, reason: "bad_name" };
+      return tx(() => {
+        if (!q(`SELECT 1 FROM contacts WHERE id = ?`).get(Number(contactId))) return { ok: false, reason: "no_contact" };
+        let tag = sameTag(clean);
+        if (tag && q(`SELECT 1 FROM contact_tags WHERE contact_id = ? AND tag_id = ?`).get(Number(contactId), tag.id)) return { ok: true, added: false, tag };
+        if (q(`SELECT COUNT(*) AS n FROM contact_tags WHERE contact_id = ?`).get(Number(contactId)).n >= MAX_CONTACT_TAGS) return { ok: false, reason: "contact_full" };
+        if (!tag) {
+          if (q(`SELECT COUNT(*) AS n FROM tags`).get().n >= MAX_TAGS) return { ok: false, reason: "installation_full" };
+          const id = Number(q(`INSERT INTO tags (name, created_at) VALUES (?, ?)`).run(clean, now).lastInsertRowid);
+          tag = { id, name: clean, created_at: now };
+        }
+        q(`INSERT INTO contact_tags (contact_id, tag_id, at) VALUES (?, ?, ?)`).run(Number(contactId), tag.id, now);
+        return { ok: true, added: true, tag };
+      });
+    },
+    removeContactTag: (contactId, tagId) => q(`DELETE FROM contact_tags WHERE contact_id = ? AND tag_id = ?`).run(Number(contactId), Number(tagId)).changes > 0,
+    // A tag, and every contact's copy of it.
+    deleteTag: (id) =>
+      tx(() => {
+        q(`DELETE FROM contact_tags WHERE tag_id = ?`).run(Number(id));
+        return q(`DELETE FROM tags WHERE id = ?`).run(Number(id)).changes > 0;
+      }),
     // Usernames are asked for later, a few at a time, at most once a day per contact.
     contactsWithoutUsername: (before, limit = 5) => q(`SELECT * FROM contacts WHERE username IS NULL AND simulated = 0 AND (username_at IS NULL OR username_at < ?) ORDER BY last_at DESC LIMIT ?`).all(before, limit),
     setContactUsername: (id, username, at) => q(`UPDATE contacts SET username = COALESCE(?, username), username_at = ? WHERE id = ?`).run(username, at, Number(id)),
@@ -849,7 +954,9 @@ export function openStore(path, { box = PLAIN } = {}) {
     //    younger than that rule's cooldown_days today. A deleted or renamed rule protects nothing.
     // Notifications already delivered or given up go at `days` too. Pending ones carry their own payload.
     // `conversationDays`: how long the inbox keeps a message (a queued reply stays until it is sent or fails).
-    prune({ now, days, conversationDays = null }) {
+    // `taggedDays`: how long a contact with a tag is kept after its last message, when that is longer than
+    // `conversationDays` (never more than TAGGED_DAYS_MAX).
+    prune({ now, days, conversationDays = null, taggedDays = 0 }) {
       const before = now - days * DAY;
       const needed = `status = 'queued' OR created_at >= ? OR (status IN ('sent', 'queued', 'dry_run') AND EXISTS (SELECT 1 FROM rules r WHERE r.name = comments.rule AND r.cooldown_days > 0 AND comments.created_at >= ? - r.cooldown_days * ${DAY}))`;
       const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now).changes;
@@ -863,7 +970,13 @@ export function openStore(path, { box = PLAIN } = {}) {
       if (conversationDays) {
         const old = now - conversationDays * DAY;
         messages = q(`DELETE FROM messages WHERE at < ? AND (status IS NULL OR status != 'queued')`).run(old).changes;
-        messages += q(`DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id)`).run(old).changes;
+        // A contact with no messages left goes, and its tags with it. A tagged one may stay longer, if the owner chose.
+        const keepTagged = Math.min(TAGGED_DAYS_MAX, Math.max(conversationDays, Number(taggedDays) || 0));
+        const oldTagged = now - keepTagged * DAY;
+        messages += q(
+          `DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id) AND (last_at < ? OR NOT EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = contacts.id))`,
+        ).run(old, oldTagged).changes;
+        q(`DELETE FROM contact_tags WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = contact_tags.contact_id)`).run();
       }
       // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
       if (deleted || stripped || notes || messages) checkpoint();
@@ -929,6 +1042,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     deleteAccount(id) {
       const gone = tx(() => {
         q(`DELETE FROM messages WHERE account_id = ?`).run(String(id));
+        q(`DELETE FROM contact_tags WHERE contact_id IN (SELECT id FROM contacts WHERE account_id = ?)`).run(String(id));
         q(`DELETE FROM contacts WHERE account_id = ?`).run(String(id));
         return q(`DELETE FROM accounts WHERE id = ?`).run(String(id)).changes > 0;
       });

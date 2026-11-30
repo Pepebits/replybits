@@ -30,6 +30,10 @@ const PATHS = {
   alert: "M8 2h8l6 6v8l-6 6H8l-6-6V8zM12 7v6M12 16v1",
   lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2",
   inbox: "M3 13l3-9h12l3 9v7H3zM3 13h5l1 3h6l1-3h5",
+  contacts: "M3 4h18v16H3zM6 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0M5 17a3 3 0 0 1 6 0M14 9h4M14 13h4",
+  tag: "M3 3h8l10 10-8 8L3 11zM7 7h1",
+  close: "M6 6l12 12M18 6L6 18",
+  download: "M12 3v12M7 10l5 5 5-5M4 21h16",
   // figures: a comparison with the period before, the chart, the service's state, a counted link
   trendUp: "M4 17l6-6 4 4 7-7M15 8h6v6",
   trendDown: "M4 7l6 6 4-4 7 7M15 16h6v-6",

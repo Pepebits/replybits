@@ -11,6 +11,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Several messages per automation.** Give an automation more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. An automation applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
 - **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, figures over 7, 30 or 90 days or all time (see [Figures](#figures)), a simulator that runs a comment or message you type through the automations without sending anything, a code to test an automation on the real account, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
+- **Contacts with tags**: every person who wrote or was written to, with search, filters by tag and automation, and a CSV download for administrators. See [Contacts](#contacts).
 - **An inbox** for the direct messages people send to your accounts: conversations with search and filters, unread counts, and replies typed by hand inside Instagram's 24-hour window, through the same queue and hourly budget as the automatic ones. See [Inbox](#inbox).
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
@@ -95,6 +96,7 @@ Two kinds of values. Secrets are never logged.
 | `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
 | `PERSON_DAILY_CAP` | `5` | Automated messages one person may get from one account in a day, whatever set them off (1–100). See [Triggers](#triggers) |
 | `CONVERSATION_RETENTION_DAYS` | `30` | Days the inbox keeps messages (1–3650). See [Inbox](#inbox) |
+| `TAGGED_CONTACT_RETENTION_DAYS` | `0` | Days a contact with tags is kept after its last message, when longer than the conversations (0–730; 0 is the same). See [Contacts](#contacts) |
 | `LINK_RETENTION_DAYS` | `90` | Days a counted link keeps working (7–3650). See [Counting clicks](#counting-clicks) |
 | `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that an automation's `cooldown_days` still counts, a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
 | `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
@@ -173,6 +175,16 @@ An automation with **Contar los clics en los enlaces** on sends each link of its
 A reply is text only, up to Instagram's 1000 bytes, and goes out through the same queue and hourly budget as the private replies, with the same retries. Instagram only allows it within 24 hours of the person's last message: the server checks it when you send and again when it goes out, and the page says how long is left or why the box is off. In dry run it is kept as simulated and nothing is sent. Every reply is written to the history with who sent it, never the text. Administrators and editors read and reply; only administrators delete a conversation, which deletes the person and every message of theirs from the server after asking. The simulator can make up an incoming message, kept as simulated, to try it all without Instagram.
 
 What is stored: per account and person, their Instagram-scoped id, their username (asked for after a message arrives), and their messages both ways with time, kind and, for text, the text sealed with a key of its own derived from `REPLYBITS_SECRET_KEY`. Messages older than `CONVERSATION_RETENTION_DAYS` (Ajustes → Registro, 30 by default) are deleted every night, and a person with none left goes too. Disconnecting an account deletes its conversations too. The history names a conversation by its number, never the person. Read receipts (`messaging_seen`) mark the account's messages as seen and feed the "seen, at least" figure: only people who share read receipts send them. With the page's script, an open inbox asks every 20 seconds, while the tab is in sight, whether something new arrived, and offers to reload; that check does not keep the session alive. The webhook fields to switch on in the Meta app are in [docs/meta-setup.md](docs/meta-setup.md#6-the-webhook).
+
+### Contacts
+
+**Contactos** lists every person who wrote to a connected account or was written to, newest first, 25 a page: username, account, first contact, last message, messages each way, the automations that wrote to them and their tags. It searches by username and filters by tag and by automation. Each contact has a page with the same details and a link to the conversation.
+
+**Tags** are free text chosen in the panel, at most 30 per installation and 10 per contact, up to 32 characters. They are added and removed on the contact's page and inside the conversation. Administrators and editors read contacts and change their tags; only administrators delete a contact (with its messages and tags) or a tag, after asking.
+
+Administrators can download the contacts that match the current filters as CSV, after a confirmation. The file holds the username, account, dates, message counts, automations and tags, never the text of a message; any cell that a spreadsheet would read as a formula starts with an apostrophe. Each download is written to the history with who made it.
+
+What is stored, and for how long: the contact row the inbox already keeps, plus its tags. A contact is deleted when no message of theirs is left (`CONVERSATION_RETENTION_DAYS`), and its tags with it. `TAGGED_CONTACT_RETENTION_DAYS` (Ajustes → Registro) keeps a contact with tags longer, never more than 730 days after its last message. This is a list of people: the owner of the installation is responsible for having a reason to keep it.
 
 ### Triggers
 

@@ -72,7 +72,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   const notifier = createNotifier({ store, config, log, fetch, now });
   // The log's retention, applied now. At start, once a day, and when the setting changes in the panel.
   const prune = () => {
-    const out = store.prune({ now: now(), days: config.retentionDays, conversationDays: config.conversationDays });
+    const out = store.prune({ now: now(), days: config.retentionDays, conversationDays: config.conversationDays, taggedDays: Number(config.taggedContactDays) || 0 });
     if (out.deleted || out.stripped) log("prune", { decision: "retention", days: config.retentionDays, deleted: out.deleted, stripped: out.stripped });
     return out;
   };
