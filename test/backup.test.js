@@ -72,3 +72,11 @@ test("backup: with the key in the data folder it says so, and writes the key apa
   assert.equal(statSync(join(dir, "b.sqlite.key")).mode & 0o777, 0o600);
   assert.equal(readFileSync(join(dir, "b.sqlite")).includes(readFileSync(join(dir, ".secret_key"), "utf8").trim()), false);
 });
+
+test("store: temporary tables and sorts stay in memory, so a read-only file system never stops VACUUM or a big sort", (t) => {
+  const dir = tmp(t);
+  const app = makeApp({ dbPath: join(dir, "replybits.sqlite") });
+  // 2 is MEMORY.
+  assert.deepEqual(app.store.pragmas(), { journal_mode: "wal", temp_store: 2, secure_delete: 1 });
+  app.store.close();
+});
