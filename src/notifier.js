@@ -98,6 +98,8 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
       for (const t of targets()) store.addNotification(String(key ?? ""), t, body, now());
     },
     tick,
+    // Resolves when the deliveries going on now have ended (for a clean stop).
+    settled: () => (current ? current.catch(() => {}) : Promise.resolve()),
     // Fire and forget, after the queue of replies moved.
     kick: () => void tick().catch((e) => log("notify_error", { level: "error", error: String(e.message ?? e) })),
   };

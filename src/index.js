@@ -37,6 +37,8 @@ const timers = [
 ];
 // The panel's live updates (and the browser notifications they set off): the inbox looked at once a second.
 app.live.start();
+// What a stop left taken for sending (between Meta's answer and writing it down) is never sent again.
+guard("tick_error", () => processor.failClaims())();
 guard("cleanup_error", () => app.panel.cleanUp())();
 guard("token_refresh_failed", daily)();
 guard("tick_error", () => processor.tick())();
@@ -69,15 +71,28 @@ process.on("uncaughtException", (e) => {
   setTimeout(() => process.exit(1), 6000).unref();
 });
 
+// A clean stop: no new connections and no new turn of the queues; the message being sent goes out and is written down
+// (up to STOP_MS), then the database closes. A message still on its way after that stays taken, and the next start
+// marks it "may have been sent" instead of sending it again. docker-compose.yml gives the container 30 seconds.
+const STOP_MS = 20_000;
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([promise.then(() => true), new Promise((r) => (timer = setTimeout(() => r(false), ms)))]).finally(() => clearTimeout(timer));
+};
+let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => {
+  process.on(sig, async () => {
+    if (stopping) return;
+    stopping = true;
     log("stopping", { signal: sig });
     timers.forEach(clearInterval);
-    server.close(() => {
-      store.close();
-      process.exit(0);
-    });
+    setTimeout(() => process.exit(0), STOP_MS + 5000).unref();
+    const closed = new Promise((r) => server.close(r));
     server.closeIdleConnections?.();
-    setTimeout(() => process.exit(0), 5000).unref();
+    const [sent] = await Promise.all([processor.stop(STOP_MS), within(closed, STOP_MS), within(notifier.settled(), STOP_MS)]);
+    if (!sent) log("stopping", { level: "warn", reason: "send_in_flight", detail: "marked may_have_been_sent at the next start" });
+    app.live.stop();
+    store.close();
+    process.exit(0);
   });
 }

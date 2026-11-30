@@ -309,7 +309,10 @@ const ADDED = {
     // never tried twice), and when that person then wrote the keyword by private message.
     asked_at: "INTEGER", ask_failed: "INTEGER NOT NULL DEFAULT 0", wrote_at: "INTEGER",
     // The private message such a person then wrote: the asked comment it answers.
-    asked_of: "TEXT" },
+    asked_of: "TEXT",
+    // When the queue took it to send, just before calling Meta; cleared with whatever came of it. A queued row still
+    // claimed when the service starts may have gone out: it is never sent again (see failClaims).
+    claimed_at: "INTEGER" },
   // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
   // any_reply (story_reply): any reply, without keywords.
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0",
@@ -337,7 +340,9 @@ const ADDED = {
     // The person's reaction to this message (a short name such as love, and its emoji), NULL when there is none or it
     // was taken back. edited_at: when the person last edited it (its text is then the new one, sealed as any text).
     // changed_at: the last reaction, edit or unsend, for the page's live check.
-    reaction: "TEXT", reaction_emoji: "TEXT", edited_at: "INTEGER", changed_at: "INTEGER" },
+    reaction: "TEXT", reaction_emoji: "TEXT", edited_at: "INTEGER", changed_at: "INTEGER",
+    // A reply typed in the inbox, taken to send (as comments.claimed_at).
+    claimed_at: "INTEGER" },
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
@@ -949,8 +954,13 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Replies typed in the inbox wait in the same queue as private replies.
     nextReplyDue(now, blocked = []) {
       const skip = blocked.length ? `AND account_id NOT IN (${blocked.map(() => "?").join(",")})` : "";
-      return messageRow(db.prepare(`SELECT * FROM messages WHERE status = 'queued' AND retry_at <= ? ${skip} ORDER BY at, id LIMIT 1`).get(now, ...blocked) ?? null);
+      return messageRow(db.prepare(`SELECT * FROM messages WHERE status = 'queued' AND claimed_at IS NULL AND retry_at <= ? ${skip} ORDER BY at, id LIMIT 1`).get(now, ...blocked) ?? null);
     },
+    // Taken for sending, in its own transaction, before Meta is called. False when it is not a queued reply any more.
+    claimReply: (id, now) => tx(() => q(`UPDATE messages SET claimed_at = ? WHERE id = ? AND status = 'queued' AND claimed_at IS NULL`).run(now, Number(id)).changes > 0),
+    // Back to the queue as it was, untried (no token, the token refused).
+    unclaimReply: (id) => q(`UPDATE messages SET claimed_at = NULL WHERE id = ?`).run(Number(id)),
+    claimedReplies: () => q(`SELECT id, account_id FROM messages WHERE status = 'queued' AND claimed_at IS NOT NULL`).all(),
     // What came of a queued reply. Only a change from "queued" counts. Meta may send its echo of the message before
     // the answer to the send arrives: that echo row, with the same Meta id, is the same message, and gives way to
     // this one (the reply as the panel user typed it), already counted.
@@ -960,7 +970,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         if (!before || before.status !== "queued") return false;
         const echo = mid ? q(`SELECT id FROM messages WHERE account_id = ? AND mid = ? AND id != ?`).get(before.account_id, String(mid), Number(id)) : null;
         if (echo) q(`DELETE FROM messages WHERE id = ?`).run(echo.id);
-        q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ? WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
+        q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ?, claimed_at = NULL WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
         // A simulated reply is counted apart from the real ones, as simulated private replies are.
         if (status === "sent" && !echo) bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
         if (status === "dry_run") bump(before.at, { account_id: before.account_id }, "dry_run", 1, "inbox");
@@ -976,7 +986,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         if (c) seen(row.at, { account_id: accountId, rule_id: ruleId, rule }, c.user_id, "reached");
         return true;
       }),
-    replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ? WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
+    replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ?, claimed_at = NULL WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
     queuedReplies: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
     // The webhook fields an account is subscribed to, or why it could not be.
@@ -1098,8 +1108,13 @@ export function openStore(path, { box = PLAIN } = {}) {
     // The oldest comment that is due, leaving out the accounts that cannot send right now.
     nextDue(now, blocked = []) {
       const skip = blocked.length ? `AND (account_id IS NULL OR account_id NOT IN (${blocked.map(() => "?").join(",")}))` : "";
-      return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...blocked) ?? null;
+      return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND claimed_at IS NULL AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...blocked) ?? null;
     },
+    // Taken for sending, in its own transaction, before Meta is called. False when it is not queued and free any more.
+    claimComment: (id, now) => tx(() => q(`UPDATE comments SET claimed_at = ? WHERE comment_id = ? AND status = 'queued' AND claimed_at IS NULL`).run(now, id).changes > 0),
+    // Back to the queue as it was, untried (no token, the token refused).
+    unclaimComment: (id) => q(`UPDATE comments SET claimed_at = NULL WHERE comment_id = ?`).run(id),
+    claimedComments: () => q(`SELECT comment_id, account_id, rule FROM comments WHERE status = 'queued' AND claimed_at IS NOT NULL`).all(),
     // Private messages sent since then: private replies and replies typed in the inbox share the hourly budget.
     sentSince: (since, accountId = null) =>
       accountId === null
@@ -1111,12 +1126,12 @@ export function openStore(path, { box = PLAIN } = {}) {
     // never asked about before. Messages, story replies, mentions and tests are never among them.
     overdue: (accountId, before, rules, limit = 50) =>
       rules.length
-        ? db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND trigger IS NULL AND test = 0 AND ask_failed = 0 AND account_id = ? AND created_at <= ? AND rule IN (${rules.map(() => "?").join(",")}) ORDER BY created_at LIMIT ?`).all(String(accountId), before, ...rules, limit)
+        ? db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND claimed_at IS NULL AND trigger IS NULL AND test = 0 AND ask_failed = 0 AND account_id = ? AND created_at <= ? AND rule IN (${rules.map(() => "?").join(",")}) ORDER BY created_at LIMIT ?`).all(String(accountId), before, ...rules, limit)
         : [],
     // The oldest queued message of a person who wrote because they were asked to, leaving out the accounts Meta holds.
     nextAskedDue(now, held = []) {
       const skip = held.length ? `AND account_id NOT IN (${held.map(() => "?").join(",")})` : "";
-      return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND asked_of IS NOT NULL AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...held) ?? null;
+      return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND claimed_at IS NULL AND asked_of IS NOT NULL AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...held) ?? null;
     },
     // Public replies asking for a private message, from one account since then: they have their own budget.
     askedSince: (accountId, since) => q(`SELECT COUNT(*) AS n FROM comments WHERE asked_at >= ? AND account_id = ?`).get(since, String(accountId)).n,
@@ -1154,7 +1169,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     markSent: (id, now, { linked = false, flow = null } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
-        q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id);
+        q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL, claimed_at = NULL WHERE comment_id = ?`).run(now, id);
         if (before?.status !== "queued" || before.test) return;
         if (flow) {
           bumpStep(now, flow.ruleId, flow.step, "reached");
@@ -1166,7 +1181,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     markDone: (id, status, error = null, { flow = null, at = null } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
-        q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id);
+        q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL, claimed_at = NULL WHERE comment_id = ?`).run(status, error, id);
         if (before?.status === "queued" && !before.test && OUTCOMES.includes(status)) {
           bump(before.created_at, before, status);
           if (flow) {
@@ -1175,7 +1190,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           }
         }
       }),
-    retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
+    retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ?, claimed_at = NULL WHERE comment_id = ?`).run(attempts, retryAt, error, id),
     // A comment can be answered for 7 days (`before`); a message, a story reply or a mention only inside the person's
     // 24-hour window (`beforeWindow`).
     expire: (before, beforeWindow = before) =>

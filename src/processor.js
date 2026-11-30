@@ -44,6 +44,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return holds.get(id);
   };
   let running = false;
+  // A clean stop: no new turn starts, and the one running ends after the message it is sending (see stop()).
+  let stopping = false;
+  let turn = null;
   // Messages Meta took whose bookkeeping failed here: never sent again, only written down again on the next turn.
   const unrecordedDm = new Set();
   const unrecordedReply = new Map();
@@ -351,11 +354,6 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
 
   async function sendOne(job, account) {
     const base = { account_id: job.account_id, comment_id: job.comment_id, user_id: job.user_id, media_id: job.media_id, rule: job.rule };
-    if (unrecordedDm.has(job.comment_id)) {
-      store.markSent(job.comment_id, now());
-      unrecordedDm.delete(job.comment_id);
-      return log("dm", { ...base, decision: "sent", reason: "recorded_late" });
-    }
     // A test runs the automation as it is stored, switched on or not.
     const stored = job.test ? store.rule(job.rule_id) : null;
     const rule = job.test ? (stored ? parseRules([stored], { keepDisabled: true })[0] : null) : getRules().find((r) => r.name === job.rule);
@@ -405,6 +403,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     // The run, made before the message so its buttons can name it. A retry finds the one it made before.
     const runId = more ? (store.runByComment(job.comment_id)?.id ?? store.startRun({ ruleId: flow.ruleId, version: flow.version, accountId: job.account_id, userId: job.user_id, commentId: job.comment_id, trigger: job.trigger, step: first.id, status: "sending", at: now(), test: job.test })) : null;
     const buttons = first ? buttonsOf(first, runId, job, rule) : [];
+    // Taken before Meta is called, written down in its own transaction: if the service stops before the answer is
+    // written, the next start finds it taken and never sends it again (see failClaims).
+    if (!store.claimComment(job.comment_id, now())) return log("dm", { ...base, decision: "skip", reason: "claimed" });
     let sent;
     try {
       const body = buttons.length ? { text, buttons } : text;
@@ -467,11 +468,6 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // Only replies typed by a person go through here: automations never use the human agent tag.
   async function sendReply(m, account) {
     const base = { account_id: m.account_id, message: m.id };
-    if (unrecordedReply.has(m.id)) {
-      store.replyDone(m.id, "sent", unrecordedReply.get(m.id));
-      unrecordedReply.delete(m.id);
-      return log("reply", { ...base, decision: "sent", reason: "recorded_late" });
-    }
     const contact = store.contact(m.contact_id);
     if (!contact) {
       store.replyDone(m.id, "failed", { error: "contact deleted" });
@@ -492,6 +488,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       hold.until = now() + AUTH_HOLD_MS;
       return log("reply", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
+    // Taken before Meta is called, as a private reply is.
+    if (!store.claimReply(m.id, now())) return log("reply", { ...base, decision: "skip", reason: "claimed" });
     let sent;
     try {
       sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text, tag ? { tag } : undefined);
@@ -510,6 +508,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       if (kind === "auth") {
         hold.until = now() + AUTH_HOLD_MS;
         accounts.setTokenOk(account.id, false);
+        store.unclaimReply(m.id);
         return log("reply", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
       }
       if (kind === "hold") {
@@ -552,6 +551,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       // Not this comment's fault: it keeps its tries and waits for a working token.
       hold.until = now() + AUTH_HOLD_MS;
       accounts.setTokenOk(account.id, false);
+      store.unclaimComment(job.comment_id);
       return log("dm", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
     }
     if (kind === "hold") {
@@ -824,10 +824,54 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   }
 
   // Sends what is due, oldest first, one at a time, each account inside its own budget. Safe to call often.
+  // Messages Meta took whose bookkeeping failed (the database was busy or gone): written down now, never sent again.
+  function recordLate() {
+    for (const id of unrecordedDm) {
+      try {
+        store.markSent(id, now());
+        unrecordedDm.delete(id);
+        log("dm", { comment_id: id, decision: "sent", reason: "recorded_late" });
+      } catch {}
+    }
+    for (const [id, fields] of unrecordedReply) {
+      try {
+        store.replyDone(id, "sent", fields);
+        unrecordedReply.delete(id);
+        log("reply", { message: id, decision: "sent", reason: "recorded_late" });
+      } catch {}
+    }
+  }
+  // Private replies and inbox replies still taken for sending when no send is going on here: the service stopped (or
+  // the database failed) between calling Meta and writing down its answer. They may have gone out, so they end as
+  // "may have been sent" and are never sent again. Runs at the start of every turn, so also on the first one after a
+  // start.
+  function failClaims() {
+    recordLate();
+    let comments = 0;
+    let replies = 0;
+    for (const row of store.claimedComments()) {
+      if (unrecordedDm.has(row.comment_id)) continue;
+      store.markDone(row.comment_id, "failed", MAY_HAVE_BEEN_SENT, { at: now() });
+      const run = store.runByComment(row.comment_id);
+      if (run && run.status === "sending") store.moveRun(run.id, { status: "failed", due_at: null, error: MAY_HAVE_BEEN_SENT }, { now: now() });
+      comments++;
+    }
+    for (const row of store.claimedReplies()) {
+      if (unrecordedReply.has(row.id)) continue;
+      store.replyDone(row.id, "failed", { error: MAY_HAVE_BEEN_SENT });
+      replies++;
+    }
+    if (comments || replies) log("queue", { level: "warn", decision: "fail", reason: "may_have_been_sent", comments, replies });
+    return comments + replies;
+  }
+
   async function tick() {
-    if (running) return;
+    if (running || stopping) return;
     running = true;
+    let done;
+    turn = new Promise((r) => (done = r));
     try {
+      failClaims();
       // Each run takes one turn per tick at most, so it sends one message per tick at most.
       const seenRuns = new Set();
       // Step messages Meta took whose bookkeeping failed: written down now, never sent again.
@@ -845,6 +889,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
       await askToWrite();
       for (;;) {
+        if (stopping) break;
         const stop = blocked();
         // A person who wrote because a public reply asked them to started the conversation: the hourly budget of private
         // replies does not hold their message back, only Meta's own holds do.
@@ -877,8 +922,21 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       }
     } finally {
       running = false;
+      turn = null;
+      done();
     }
-    notifier?.kick();
+    if (!stopping) notifier?.kick();
+  }
+
+  // A clean stop: no new turn, and the running one ends after the message it is sending. Resolves true once it has, or
+  // false after `ms` (the message then stays taken, and the next start marks it "may have been sent").
+  async function stop(ms = 20_000) {
+    stopping = true;
+    if (!turn) return true;
+    let timer;
+    const out = await Promise.race([turn.then(() => true), new Promise((r) => (timer = setTimeout(() => r(false), ms)))]);
+    clearTimeout(timer);
+    return out;
   }
 
   return {
@@ -893,6 +951,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     decide,
     preview,
     tick,
+    stop,
+    failClaims,
     heldUntil: (accountId = null) => (accountId === null ? Math.max(0, ...[...holds.values()].map((h) => h.until)) : holdOf(accountId).until),
     // Kept for the single-account callers: true while every stored token works.
     state: {
