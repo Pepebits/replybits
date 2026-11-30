@@ -26,6 +26,11 @@ export function loadConfig(env = process.env) {
     // Automated messages one person may get from one account in a day, whatever set them off: stops two automated
     // accounts from answering each other for ever.
     personDailyCap: int(env.PERSON_DAILY_CAP, 5),
+    // Over the hourly budget: after this many minutes in the queue, a comment of an automation that allows it gets a
+    // public reply asking the person to write the keyword by private message.
+    overLimitMinutes: int(env.OVER_LIMIT_MINUTES, 30),
+    // Those public replies per hour and account: kept small, so a busy post does not fill with the same text.
+    publicReplyBudget: int(env.PUBLIC_REPLY_BUDGET, 20),
     sendGapMs: int(env.SEND_GAP_MS, 1000),
     maxAttempts: int(env.MAX_ATTEMPTS, 12),
     // Comment text and usernames are kept this long for the panel's log.
@@ -60,6 +65,8 @@ export function loadConfig(env = process.env) {
     dryRun: str(env.DRY_RUN),
     hourlyBudget: str(env.HOURLY_BUDGET),
     personDailyCap: str(env.PERSON_DAILY_CAP),
+    overLimitMinutes: str(env.OVER_LIMIT_MINUTES),
+    publicReplyBudget: str(env.PUBLIC_REPLY_BUDGET),
     retentionDays: str(env.LOG_RETENTION_DAYS),
     linkDays: str(env.LINK_RETENTION_DAYS),
     conversationDays: str(env.CONVERSATION_RETENTION_DAYS),

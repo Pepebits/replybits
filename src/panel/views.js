@@ -784,11 +784,24 @@ function triggerCard(triggers) {
 </section>`;
 }
 
+// Over the hourly limit: how many people were asked in a public reply to write, and how many then did.
+function askedCard(f) {
+  const s = t.stats.asked;
+  const a = f.asked;
+  return html`<section class="card" aria-labelledby="h-asked">
+<h2 id="h-asked" class="with-icon">${titled("alert", s.title)}</h2>
+<dl class="stats">
+<div class="stat"><dt>${s.asked}</dt><dd><span class="num">${num(a.asked)}</span><span class="hint">${s.askedHint}</span></dd></div>
+<div class="stat"><dt>${s.wrote}</dt><dd><span class="num">${num(a.wrote)}</span><span class="hint">${a.asked ? html`${fill(s.share, { pct: pct(a.wrote / a.asked) })}. ` : ""}${s.wroteHint}</span></dd></div>
+</dl>
+</section>`;
+}
+
 // The days a period covers, said in words.
 const rangeLine = (f) => fill(t.stats.range, { from: longDay(f.range.current.from), to: longDay(f.range.current.to) });
 const plural = (n, one, many) => fill(Number(n) === 1 ? one : many, { n: num(n) });
 
-export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, health, accounts, recent }) {
+export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, overLimit = false, health, accounts, recent }) {
   const s = t.stats;
   const admin = me?.role === "admin";
   // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
@@ -839,6 +852,7 @@ ${chart(f, "chart-home")}
 ${funnel(f, { countsClicks })}
 ${triggerCard(triggers)}
 </div>
+${overLimit || f.asked?.asked ? askedCard(f) : ""}
 <section aria-labelledby="h-top">
 <h2 id="h-top">${s.top.title}</h2>
 <p class="hint">${s.top.note}</p>
@@ -1150,7 +1164,19 @@ ${error ? html`<span id="err-posts" class="field-error">${error}</span>` : ""}
 </fieldset>`;
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null, steps = null, copyId = null }) {
+// Over the hourly limit (comments only): whether to ask in a public reply for a private message, and with which texts.
+// `overLimit`: the installation's threshold and budget, said in the hint.
+function overLimitChoice(rule, errors, { minutes = 30, budget = 20 } = {}) {
+  const o = t.rules.overLimit;
+  return html`<fieldset class="choices over-limit" data-for="comment">
+<legend>${o.legend}</legend>
+<label class="check"><input type="checkbox" id="over_limit" name="over_limit" value="1" aria-describedby="over-limit-hint"${attr("checked", rule.over_limit)}><span>${o.toggle}</span></label>
+<p id="over-limit-hint" class="hint">${fill(o.toggleHint, { minutes, budget })}</p>
+${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: fill(o.textsHint, { default: o.defaultText }), item: o.item, add: o.add, list: rule.over_limit_variants ?? [], required: false, maxlength: 1000, rows: 2, errors: [errors.overWeight, errors.overText] })}
+</fieldset>`;
+}
+
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null, steps = null, copyId = null, overLimit = {} }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -1204,6 +1230,7 @@ ${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.ac
 ${postChoice(rule, posts, errors.posts)}
 ${steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow">${t.flows.stepsOpen}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
 ${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
+${overLimitChoice(rule, errors, overLimit)}
 <div class="field">
 <label for="cooldown_days">${t.rules.cooldown}</label>
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
@@ -2060,6 +2087,17 @@ ${dryOn ? askDialog(dryAsk, csrf) : ""}
 ${csrfField(csrf)}
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
 ${input({ id: "personDailyCap", label: s.behaviour.personDailyCap, type: "number", value: v("personDailyCap"), hint: s.behaviour.personDailyCapHint, error: errors.personDailyCap, extra: ' min="1" max="100" step="1" inputmode="numeric"', required: true })}
+${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
+</form>
+</section>
+
+<section id="over-limit" class="card card-measure" aria-labelledby="h-over-limit">
+<h2 id="h-over-limit" class="with-icon">${titled("alert", s.overLimit.title)}</h2>
+<p>${s.overLimit.intro}</p>
+<form method="post" action="${BASE}/settings/behaviour" class="form">
+${csrfField(csrf)}
+${input({ id: "overLimitMinutes", label: s.overLimit.minutes, type: "number", value: v("overLimitMinutes"), hint: s.overLimit.minutesHint, error: errors.overLimitMinutes, extra: ' min="5" max="1440" step="1" inputmode="numeric"', required: true })}
+${input({ id: "publicReplyBudget", label: s.overLimit.budget, type: "number", value: v("publicReplyBudget"), hint: s.overLimit.budgetHint, error: errors.publicReplyBudget, extra: ' min="1" max="200" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>

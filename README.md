@@ -96,6 +96,8 @@ Two kinds of values. Secrets are never logged.
 | `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
 | `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
 | `PERSON_DAILY_CAP` | `5` | Automated messages one person may get from one account in a day, whatever set them off (1–100). See [Triggers](#triggers) |
+| `OVER_LIMIT_MINUTES` | `30` | Minutes a comment waits in the queue, with the account at its hourly budget, before it is asked to write by private message (5–1440). See [Over the hourly limit](#over-the-hourly-limit) |
+| `PUBLIC_REPLY_BUDGET` | `20` | Those public replies per hour and account (1–200) |
 | `CONVERSATION_RETENTION_DAYS` | `30` | Days the inbox keeps messages (1–3650). See [Inbox](#inbox) |
 | `TAGGED_CONTACT_RETENTION_DAYS` | `0` | Days a contact with tags is kept after its last message, when longer than the conversations (0–730; 0 is the same). See [Contacts](#contacts) |
 | `LINK_RETENTION_DAYS` | `90` | Days a counted link keeps working (7–3650). See [Counting clicks](#counting-clicks) |
@@ -231,6 +233,16 @@ A comment automation answers on **every post**, on **these posts** or on **the n
 
 The simulator never touches Instagram and dry run holds everything. To see an automation's message arrive on a phone, open the automation and press **Pedir un código de prueba**: a random three-digit code shows on the page for 15 minutes. Send it by private message to the account (to the automation's own account, if it has one) from any other Instagram account, and the automation answers that sender, **for real, even with dry run on and with the automation switched off**: this is the only path that sends while dry run is on, and the button says so. The code works as many times as you want until it expires; asking for a new one cancels the old one. A comment automation's message goes as an ordinary direct message. A test is kept out of every figure, does not start the waiting days nor count against the daily cap, shows in the log as a test, and is written to the history with who asked for the code. Wrong codes are counted per sender: after 5 in 15 minutes that sender's codes are ignored until the 15 minutes are up. Editors may test too. It needs the `messages` webhook field, as the inbox does.
 
+### Over the hourly limit
+
+When a post takes off, the queue can grow faster than `HOURLY_BUDGET` lets it drain, and a comment at the back may wait until its 7 days run out. A comment automation can ask for help instead: tick **Pedir por respuesta pública que escriban por privado** in its form. Then, while an account is at its hourly budget, a comment of that automation that has waited more than `OVER_LIMIT_MINUTES` (Ajustes → General, 30 by default) gets a public reply under it asking the person to send the keyword by private message, and leaves the queue as **Se le pidió escribir**. Oldest first, at most `PUBLIC_REPLY_BUDGET` such replies per hour and account (20 by default): everybody sees them, and many identical ones look like spam. Past that budget, comments wait and expire as before.
+
+The public reply is one of the texts written in the form, drawn by weight, or a default one in the panel's language; `{keyword}` becomes the automation's first keyword. A reply Meta refused, or that timed out, is never tried again and the comment stays queued.
+
+If that person then sends one of the automation's keywords by private message within 7 days, the message runs **that** automation for them once, as a direct message, even though it is a comment automation and even when the account is still at its hourly budget: they started the conversation, so only Meta's own holds stop it. The automation must still be switched on and not archived; the daily cap per person counts as for any automated message; a conversation somebody answered by hand in the last 24 hours is left to them; a test code is a test and nothing else. This assumes Instagram gives the commenter and the person who writes the same id, which has to be checked on a real account. A second message with the keyword is an ordinary message. Nothing of this happens in dry run: nothing is sent, so the queue never reaches the budget.
+
+**Resumen** gains a card with how many people were asked to write and how many then did, both counted on the day of the comment, and the log can filter by **Se le pidió escribir**.
+
 ### Automations as a file
 
 Automations live in the panel. A `rules.json` is still read once on the first start, and the panel imports one at any time (**Automatizaciones → Importar**). Automations whose name already exists are left alone.
@@ -264,6 +276,8 @@ Automations live in the panel. A `rules.json` is still read once on the first st
 | `account_id` | The id of one connected account, or `"all"`. An automation for one account wins over one for all |
 | `dm_text` | The private message, up to 1000 characters. One text, or a list of texts and `{ "text", "weight" }` to draw from |
 | `public_reply` | Optional, `comment` only. Same shape as `dm_text` |
+| `over_limit` | Optional, `comment` only. `true`: over the hourly limit, ask in a public reply for a private message. See [Over the hourly limit](#over-the-hourly-limit) |
+| `over_limit_variants` | Optional, with `over_limit`. The public reply, same shape as `dm_text`. Without it a default text is used |
 | `cooldown_days` | Optional. One message per person and automation every N days. `0`: one per comment |
 | `enabled` | Optional. `false` switches it off |
 | `track_clicks` | Optional. `true` counts the clicks on the links of its private message. See [Counting clicks](#counting-clicks) |
@@ -301,7 +315,7 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 - **Private reply:** one per comment, up to 7 days after the comment. ReplyBits lets older ones expire.
 - **Message, story reply or mention:** answered inside the 24 hours after the person's message. ReplyBits lets older ones expire.
 - **After that message** nothing else can be sent until the person answers. ReplyBits sends a single message.
-- **750 private replies per hour** and account. ReplyBits stops at `HOURLY_BUDGET` (700) and the rest wait in the queue.
+- **750 private replies per hour** and account. ReplyBits stops at `HOURLY_BUDGET` (700) and the rest wait in the queue, or get a public reply asking for a private message when their automation allows it. Meta's current pages on private replies and on replies to comments (`POST /<comment id>/replies`) give no hourly figure, so 750 is an assumption to check against the errors Meta returns.
 - **New conversations** are capped as well. Past the cap Instagram refuses messages to people who never wrote to you. Those are retried every hour.
 - **App rate limits:** when Meta says the app or the account is calling too much, that account stops for 5 minutes, then twice as long each time, up to an hour. The other accounts keep going.
 - **Retries:** 2, 4, 8... minutes, capped at an hour, 12 tries at most. A deleted comment is not retried.

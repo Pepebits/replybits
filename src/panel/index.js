@@ -477,6 +477,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       media_ids: comment ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
       dm_variants: variants("dm_text", "dm_weight"),
       public_variants: comment ? variants("public_reply", "public_weight") : [],
+      // Over the hourly limit: ask in a public reply for a private message. Comments only.
+      over_limit: comment && form.get("over_limit") === "1",
+      over_limit_variants: comment ? variants("over_limit_reply", "over_weight") : [],
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
       enabled: form.get("enabled") === "1",
       // Without PUBLIC_URL the box is off and not sent: what was stored stays.
@@ -499,6 +502,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     else if (raw.dm_variants.some((v) => v.text.length > 1000)) errors.dm = t.rules.err.dmLong;
     if (!locked && badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
+    if (badWeight(raw.over_limit_variants)) errors.overWeight = t.rules.err.weight;
+    if (raw.over_limit_variants.some((v) => v.text.length > 1000)) errors.overText = t.rules.err.dmLong;
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
     if (raw.media_mode === "these") {
       if (!raw.media_ids.length) errors.posts = t.rules.err.posts;
@@ -513,7 +518,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const nextKnown = raw.media_mode === "next" ? (waiting ? before.next_known : (media?.knownIds(accounts.list().map((a) => a.id)) ?? [])) : [];
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
+    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, overLimit: raw.over_limit, overLimitVariants: raw.over_limit_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
     if (copyId !== null) rule.graph = store.flow(copyId).graph;
     return { raw: { ...raw, copy_of: copyId }, rule, errors, locked };
   }
@@ -611,7 +616,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // an account whose list did not come in time has null, and the form offers the id field instead.
   const postsFor = async () => (media ? media.forAccounts(accounts.list().map((a) => a.id)) : []);
   const ruleExtras = (rule = null, url = null) => {
-    const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
+    const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays, overLimit: { minutes: config.overLimitMinutes || 30, budget: config.publicReplyBudget || 20 } };
     if (!rule) return extras;
     extras.steps = stepsOf(rule.id);
     // Where a test code goes: the automation's own account, or any connected one.
@@ -660,7 +665,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(
         res,
         200,
-        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }),
+        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), overLimit: all.some((r) => r.over_limit && !r.archived_at), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }),
       );
     }
 
@@ -691,7 +696,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), error: errorOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
     if (path === "/automations/new" && get) {
-      const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_mode: "all", media_ids: [], dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
+      const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_mode: "all", media_ids: [], dm_variants: [], public_variants: [], over_limit: false, over_limit_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true , posts: await postsFor() }));
     }
     if (path === "/automations" && form) {
@@ -1024,13 +1029,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
       const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays", "taggedContactDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
-      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : "behaviour";
+      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
       // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
       // saved or deleted until the answer comes back with `confirm`.
