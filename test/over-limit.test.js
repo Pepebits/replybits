@@ -231,6 +231,8 @@ test("over limit: the form, the settings and the summary", async (t) => {
   const form = (await p.request("/panel/automations/new")).text;
   assert.match(form, /name="over_limit" value="1"/);
   assert.match(form, /data-for="comment"[^>]*>\s*<legend>Si se pasa del límite por hora/);
+  // The hint names the placeholder as it is typed.
+  assert.ok(form.includes("{keyword} se cambia por la primera palabra clave"));
   const out = await p.post("/panel/automations", { name: "demo", trigger: "comment", keywords: "DEMO", dm_text: "Hola", over_limit: "1", over_limit_reply: ["Escribe {keyword}", ""], over_weight: ["3", "1"], enabled: "1", media_mode: "all" });
   assert.equal(out.location, "/panel/automations?m=rules.created");
   const rule = p.app.store.ruleByName("demo");

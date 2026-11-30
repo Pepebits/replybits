@@ -475,6 +475,9 @@ main { flex: 1 0 auto; }
 .msg-latest { scroll-initial-target: nearest; scroll-margin-bottom: 6rem; }
 .msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 0.82rem; }
 .msg-out .msg-meta { justify-content: flex-end; }
+/* A reaction and an edit are said in words, beside the message they belong to. */
+.msg-reaction { margin: 0; font-size: 0.82rem; color: var(--muted); }
+.msg-edited { font-style: italic; }
 .composer textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
 .live a { margin-left: 4px; }
 

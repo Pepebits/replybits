@@ -1,10 +1,11 @@
 import { findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
-import { MetaError, classify } from "./meta.js";
+import { MetaError, classify, tagRefused } from "./meta.js";
 import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
 import { strings } from "./panel/strings/index.js";
+import { replyWindow } from "./inbox.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -373,8 +374,20 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     }
   }
 
-  // A reply typed in the inbox. Simulated in dry run and for a simulated contact; refused once the person's 24-hour
-  // window has closed, whatever the page said when it was typed.
+  // Meta refused a reply tagged human agent: the app does not have that feature. The setting goes off at once, so no
+  // other reply is tried with it, and Ajustes and the composer say why. Written to the history.
+  function humanAgentRefused(error) {
+    if (!config.humanAgent) return;
+    config.humanAgent = false;
+    store.setSetting("cfg:humanAgent", "false");
+    store.setSetting("human_agent_refused", JSON.stringify({ at: now(), error: String(error).slice(0, 300) }));
+    store.addEvent("settings.human_agent_refused", {}, null, now());
+    log("settings", { level: "warn", decision: "changed", name: "HUMAN_AGENT", reason: "meta_refused" });
+  }
+
+  // A reply typed in the inbox. Simulated in dry run and for a simulated contact; refused once the person's window has
+  // closed, whatever the page said when it was typed: 24 hours, or 7 days tagged human agent while that setting is on.
+  // Only replies typed by a person go through here: automations never use the human agent tag.
   async function sendReply(m, account) {
     const base = { account_id: m.account_id, message: m.id };
     if (unrecordedReply.has(m.id)) {
@@ -391,10 +404,12 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       store.replyDone(m.id, "dry_run");
       return log("reply", { ...base, decision: "dry_run" });
     }
-    if (now() - (contact.last_in_at ?? 0) > WINDOW_MS) {
+    const window = replyWindow(contact, now(), Boolean(config.humanAgent));
+    if (window.kind !== "standard" && window.kind !== "human_agent") {
       store.replyDone(m.id, "failed", { error: "window_closed" });
       return log("reply", { ...base, decision: "fail", reason: "window_closed" });
     }
+    const tag = window.kind === "human_agent" ? "HUMAN_AGENT" : null;
     const hold = holdOf(account.id);
     if (!account.token) {
       hold.until = now() + AUTH_HOLD_MS;
@@ -402,10 +417,15 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     }
     let sent;
     try {
-      sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text);
+      sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text, tag ? { tag } : undefined);
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
+      if (tag && kind !== "auth" && tagRefused(e)) {
+        humanAgentRefused(error);
+        store.replyDone(m.id, "failed", { error: "human_agent_refused" });
+        return log("reply", { ...base, level: "warn", decision: "fail", reason: "human_agent_refused", error });
+      }
       if (kind === "auth") {
         hold.until = now() + AUTH_HOLD_MS;
         accounts.setTokenOk(account.id, false);
@@ -431,7 +451,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       unrecordedReply.set(m.id, { mid: sent.messageId, at: now() });
       log("reply", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
     }
-    log("reply", { ...base, decision: "sent", attempts: m.attempts + 1 });
+    log("reply", { ...base, decision: "sent", attempts: m.attempts + 1, ...(tag ? { tag: "human_agent" } : {}) });
   }
 
   function onError(job, base, e, account, { step = null, runId = null } = {}) {

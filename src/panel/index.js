@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } from "./strings/index.js";
-import { replyTooLong } from "../inbox.js";
+import { HUMAN_AGENT_MS, replyTooLong } from "../inbox.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
@@ -54,6 +54,8 @@ export const ACCESS = [
   { method: "GET", path: /^\/inbox$/, role: "editor", sample: "/inbox" },
   { method: "GET", path: /^\/inbox\/state$/, role: "editor", sample: "/inbox/state" },
   { method: "GET", path: /^\/inbox\/\d+$/, role: "editor", sample: "/inbox/1" },
+  // The open conversation's script asks for what came in since: editors read the inbox too.
+  { method: "GET", path: /^\/inbox\/\d+\/messages$/, role: "editor", sample: "/inbox/1/messages" },
   { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen)$/, role: "editor", sample: "/inbox/1/reply" },
   { method: "GET", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
   { method: "POST", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
@@ -340,10 +342,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const links = () => apps.list().map((a) => ({ name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
   const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
   const appRows = () => apps.list().map((a) => ({ id: a.id, name: a.name, appId: a.app_id, loginConfigId: a.login_config_id ?? "", accounts: apps.accountsOf(a.id) }));
+  // When and why Meta refused the replies tagged human agent, while that is why they are off. null otherwise.
+  const humanAgentRefused = () => {
+    if (config.humanAgent) return null;
+    try {
+      const r = JSON.parse(store.getSetting("human_agent_refused") ?? "null");
+      return r && Number.isFinite(r.at) ? { at: r.at, error: String(r.error ?? "") } : null;
+    } catch {
+      return null;
+    }
+  };
   // The tabs of Ajustes, by the key of their page.
   const webhookUrl = () => (config.publicUrl ? `${config.publicUrl}/webhook` : null);
   const SETTINGS = {
-    general: () => [settingsPage, { proxyWarning: auth.proxyWarning(), values: settings.view(), keySource }],
+    general: () => [settingsPage, { proxyWarning: auth.proxyWarning(), values: settings.view(), keySource, refused: humanAgentRefused() }],
     apps: () => [settingsAppsPage, { apps: appRows(), webhookUrl: webhookUrl() }],
     notify: () => [settingsNotifyPage, { values: settings.view(), reporting: reporter.enabled() }],
     log: () => [settingsLogPage, { values: settings.view() }],
@@ -603,13 +615,16 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // figures for the period in the address.
   // One conversation, with the list beside it on a wide screen.
   const INBOX_PER_PAGE = 25;
+  // Messages one live check appends at most; past it the page offers to reload.
+  const LIVE_MAX = 50;
   const showThread = (res, session, contact, extra = {}, status = 200) => {
     const list = store.contactsPage({}, 15, 0);
+    const state = store.inboxState();
     const a = accounts.get(contact.account_id);
     return page(
       res,
       status,
-      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), windowLeft: inbox.windowLeft(contact), latest: store.inboxState().latest, ...extra }),
+      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), window: inbox.window(contact), humanAgent: Boolean(config.humanAgent), refused: humanAgentRefused(), latest: state.latest, changed: state.changed, ...extra }),
     );
   };
   // The latest posts of every connected account, for the form's list. Never makes the page wait more than a moment:
@@ -886,7 +901,16 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const pages = pageCount(total, INBOX_PER_PAGE);
       const n = pageNumber(p.get("page"), pages);
       const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
-      return page(res, 200, inboxPage({ ...view(session), contacts, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, flash: flashOf(url), error: errorOf(url) }));
+      return page(res, 200, inboxPage({ ...view(session), contacts, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
+    }
+    // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
+    // (see messageView), never HTML. Reading it changes nothing and, as /inbox/state, does not keep the session alive.
+    if ((m = path.match(/^\/inbox\/(\d+)\/messages$/)) && get) {
+      const contact = store.contact(m[1]);
+      if (!contact) return sendJson(res, 404, { messages: [], more: false });
+      const after = /^\d{1,15}$/.test(url.searchParams.get("after") ?? "") ? Number(url.searchParams.get("after")) : 0;
+      const rows = store.messagesAfter(contact.id, after, LIVE_MAX + 1);
+      return sendJson(res, 200, { messages: rows.slice(0, LIVE_MAX).map((r) => messageView(r, contact, me)), more: rows.length > LIVE_MAX });
     }
     if ((m = path.match(/^\/inbox\/(\d+)(?:\/(reply|close|reopen|delete))?$/))) {
       const contact = store.contact(m[1]);
@@ -919,7 +943,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       // server sees it now. It goes out through the queue, with the private replies and their hourly budget.
       const text = String(form.get("text") ?? "").replace(/\r\n/g, "\n").trim();
       let problem = null;
-      if (inbox.windowLeft(contact) <= 0) problem = contact.last_in_at ? t.inbox.windowClosed : t.inbox.windowNever;
+      // Inside 24 hours, or up to 7 days as a human agent while that setting is on.
+      const w = inbox.window(contact);
+      if (w.kind === "never") problem = t.inbox.windowNever;
+      else if (w.kind === "closed") problem = w.age >= HUMAN_AGENT_MS ? t.inbox.windowClosed7 : t.inbox.windowClosed;
       else if (!text) problem = t.inbox.err.empty;
       else if (replyTooLong(text)) problem = t.inbox.err.long;
       if (problem) return showThread(res, session, contact, { draft: text, errors: { text: problem }, error: problem }, 422);
@@ -1029,13 +1056,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "humanAgent", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
       const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays", "taggedContactDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
-      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
+      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("humanAgent") ? "human-agent" : keys.includes("language") ? "language" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
       // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
       // saved or deleted until the answer comes back with `confirm`.
@@ -1051,6 +1078,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
           if (leaving > 0) record(req, "log.trimmed", { days: config.retentionDays, n: leaving });
         });
       if (Object.keys(out.errors).length) return showSettings(res, session, tab, { errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
+      // Switched on again by hand: Meta's earlier refusal no longer explains anything.
+      if (out.changed.includes("humanAgent") && config.humanAgent) store.deleteSetting("human_agent_refused");
       return redirect(res, `${BASE}${tabPath}?m=${out.changed.length ? "settings.saved" : "settings.same"}#${block}`);
     }
     if ((m = path.match(/^\/settings\/clear\/(\w+)$/)) && get) {
@@ -1442,7 +1471,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       // Neither the inbox's background check (an open tab must not keep a session alive) nor a page opened from
       // another site (a link somebody else placed) counts as using the session.
       const path = url.pathname.replace(/\/+$/, "");
-      const session = auth.session(req, { touch: path !== `${BASE}/inbox/state` && !crossSite(req) });
+      const session = auth.session(req, { touch: !/^\/panel\/inbox\/(state|\d+\/messages)$/.test(path) && !crossSite(req) });
       return withRequest(contextFor(req, url, session), () => route(req, res, url, session));
     },
   };

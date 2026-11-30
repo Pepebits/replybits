@@ -26,6 +26,10 @@ export function loadConfig(env = process.env) {
     // Automated messages one person may get from one account in a day, whatever set them off: stops two automated
     // accounts from answering each other for ever.
     personDailyCap: int(env.PERSON_DAILY_CAP, 5),
+    // Replies typed in the inbox between 24 hours and 7 days after the person's last message, tagged human agent. On
+    // unless set to false: it needs Meta's approval of the Human Agent feature, and it turns itself off when Meta
+    // refuses it.
+    humanAgent: str(env.HUMAN_AGENT) === "" ? true : bool(env.HUMAN_AGENT),
     // Over the hourly budget: after this many minutes in the queue, a comment of an automation that allows it gets a
     // public reply asking the person to write the keyword by private message.
     overLimitMinutes: int(env.OVER_LIMIT_MINUTES, 30),
@@ -65,6 +69,7 @@ export function loadConfig(env = process.env) {
     dryRun: str(env.DRY_RUN),
     hourlyBudget: str(env.HOURLY_BUDGET),
     personDailyCap: str(env.PERSON_DAILY_CAP),
+    humanAgent: str(env.HUMAN_AGENT),
     overLimitMinutes: str(env.OVER_LIMIT_MINUTES),
     publicReplyBudget: str(env.PUBLIC_REPLY_BUDGET),
     retentionDays: str(env.LOG_RETENTION_DAYS),

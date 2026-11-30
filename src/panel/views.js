@@ -7,7 +7,7 @@ import { pageWindow } from "./paging.js";
 import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, PEOPLE_DAYS, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
-import { FIELDS } from "../inbox.js";
+import { FIELDS, FIELDS_MESSAGES } from "../inbox.js";
 import { TRIGGERS } from "../rules.js";
 import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
@@ -904,7 +904,7 @@ ${
 // Which events an account sends here: comments and messages, comments only, or none yet, with Meta's reason.
 const subscription = (a) => {
   const w = t.accounts.subscribed;
-  const state = a.subscribedFields === FIELDS ? badge("on", w.all) : a.subscribedFields ? badge("dry_run", w.comments) : a.subscribeError ? badge("failed", w.none) : badge("off", w.unknown);
+  const state = a.subscribedFields === FIELDS ? badge("on", w.all) : a.subscribedFields === FIELDS_MESSAGES ? badge("on", w.noExtras) : a.subscribedFields ? badge("dry_run", w.comments) : a.subscribeError ? badge("failed", w.none) : badge("off", w.unknown);
   return html`${state}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
 };
 
@@ -1172,7 +1172,7 @@ function overLimitChoice(rule, errors, { minutes = 30, budget = 20 } = {}) {
 <legend>${o.legend}</legend>
 <label class="check"><input type="checkbox" id="over_limit" name="over_limit" value="1" aria-describedby="over-limit-hint"${attr("checked", rule.over_limit)}><span>${o.toggle}</span></label>
 <p id="over-limit-hint" class="hint">${fill(o.toggleHint, { minutes, budget })}</p>
-${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: fill(o.textsHint, { default: o.defaultText }), item: o.item, add: o.add, list: rule.over_limit_variants ?? [], required: false, maxlength: 1000, rows: 2, errors: [errors.overWeight, errors.overText] })}
+${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: fill(o.textsHint, { default: o.defaultText, keyword: "{keyword}" }), item: o.item, add: o.add, list: rule.over_limit_variants ?? [], required: false, maxlength: 1000, rows: 2, errors: [errors.overWeight, errors.overText] })}
 </fieldset>`;
 }
 
@@ -1399,18 +1399,65 @@ const author = (m, c, me) => {
   if (m.source === "instagram") return x.instagram;
   return m.sent_by && m.sent_by !== me?.username ? fill(x.user, { name: m.sent_by }) : x.you;
 };
-const replyBadge = (m) => {
+// What came of a message the account sent, as a badge's kind and words. null for nothing to say.
+const replyStatus = (m) => {
   const s = t.inbox.status;
-  if (m.status === "failed") return badge("failed", s.failed);
-  if (m.status === "queued") return badge("queued", s.queued);
-  if (m.status === "dry_run") return badge("dry_run", s.dry_run);
-  if (m.seen_at) return badge("sent", s.seen);
-  return m.status === "sent" ? badge("on", s.sent) : "";
+  if (m.status === "failed") return { kind: "failed", label: s.failed };
+  if (m.status === "queued") return { kind: "queued", label: s.queued };
+  if (m.status === "dry_run") return { kind: "dry_run", label: s.dry_run };
+  if (m.seen_at) return { kind: "sent", label: s.seen };
+  return m.status === "sent" ? { kind: "on", label: s.sent } : null;
 };
+// A reaction in words, with its emoji after them: never the emoji alone.
+const reactionText = (m, c) => {
+  if (!m.reaction) return null;
+  const r = t.inbox.reactions;
+  const name = Object.hasOwn(r, m.reaction) ? r[m.reaction] : r.other;
+  return fill(t.inbox.reacted, { who: contactName(c), name, emoji: m.reaction_emoji ?? "" }).trim();
+};
+// One message as the thread shows it: what the server's markup and the page's script (live updates) are both built
+// from. The script gets exactly these fields as JSON and puts each one in as text.
+export function messageView(m, c, me) {
+  const i = t.inbox;
+  const at = new Date(Number(m.at));
+  const status = m.direction === "out" ? replyStatus(m) : null;
+  return {
+    id: m.id,
+    side: m.direction === "in" ? "in" : "out",
+    who: author(m, c, me),
+    body: messageBody(m),
+    note: m.kind !== "text" && m.kind !== "postback",
+    deleted: m.kind === "deleted",
+    edited: m.edited_at && m.kind !== "deleted" ? i.edited : null,
+    reaction: reactionText(m, c),
+    time: { iso: at.toISOString(), text: `${dateFmt().format(at)} UTC` },
+    status,
+    error: m.status === "failed" && m.error ? (Object.hasOwn(i.errors, m.error) ? i.errors[m.error] : m.error) : null,
+  };
+}
+// The markup of one message, from its view. The page's script builds the same, node by node (see panel.js).
+export const messageItem = (v, { latest = false } = {}) => html`<li class="msg msg-${v.side}${v.deleted ? " msg-deleted" : ""}${latest ? " msg-latest" : ""}" id="msg-${v.id}">
+<p class="msg-who">${icon(v.side === "in" ? "account" : "signOut", 18)}<span>${v.who}</span></p>
+<p class="bubble${v.note ? " bubble-note" : ""}">${v.body}</p>
+${v.reaction ? html`<p class="msg-reaction">${v.reaction}</p>` : ""}
+<p class="msg-meta"><time datetime="${v.time.iso}">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}</p>
+</li>`;
 const left = (ms) => {
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (minutes >= 24 * 60) return fill(t.inbox.days, { d: Math.floor(minutes / (24 * 60)), h: Math.floor((minutes % (24 * 60)) / 60) });
   return minutes >= 60 ? fill(t.inbox.hours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.inbox.minutes, { m: minutes });
 };
+// What the composer says about the window: which rule lets the reply go now and for how long, or why it cannot.
+// `refused`: when and why Meta refused the 7-day replies, when it did.
+function windowNote(c, w, { humanAgent, refused }) {
+  const i = t.inbox;
+  if (w.kind === "standard") return fill(i.windowOpen, { left: left(w.left) });
+  if (w.kind === "human_agent") return fill(i.windowHuman, { left: left(w.left) });
+  if (w.kind === "never") return i.windowNever;
+  if (w.age > 7 * 24 * 60 * 60_000) return i.windowClosed7;
+  if (refused) return html`${i.windowClosed} ${raw(fill(esc(i.windowRefused), { when: when(refused.at), error: esc(refused.error) }))}`;
+  return humanAgent ? i.windowClosed : `${i.windowClosed} ${i.windowOff}`;
+}
 
 // The list of conversations. `current`: the one open beside it.
 function conversationList(contacts, last, current = null) {
@@ -1428,10 +1475,12 @@ function conversationList(contacts, last, current = null) {
 
 // What a live page listens to: the newest message the server has. The page's script asks for it now and then, and
 // when it changes offers to reload. Without the script the page is just a page.
-const liveNotice = (latest) =>
-  html`<p class="notice notice-ok live" data-live="${BASE}/inbox/state" data-latest="${latest}" data-text="${t.inbox.live.text}" data-reload="${t.inbox.live.reload}" role="status" hidden></p>`;
+// `changed`: the last reaction, edit or unsend the page knows of; a later one also offers to reload. The words for
+// the menu's unread number go with it, for the script that keeps that number up to date.
+const liveNotice = (latest, changed = 0) =>
+  html`<p class="notice notice-ok live" data-live="${BASE}/inbox/state" data-latest="${latest}" data-changed="${changed}" data-text="${t.inbox.live.text}" data-changed-text="${t.inbox.live.changed}" data-reload="${t.inbox.live.reload}" data-unread-label="${t.inbox.unreadNav}" role="status" hidden></p>`;
 
-export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, flash = null, error = null }) {
+export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
   const i = t.inbox;
   const href = (k, f = filters) => {
     const u = new URLSearchParams();
@@ -1450,7 +1499,7 @@ export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last,
     unread,
     flash,
     error,
-    body: html`${liveNotice(latest)}
+    body: html`${liveNotice(latest, changed)}
 <nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "window", "unanswered", "closed"].map(
       (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
     )}</ul></nav>
@@ -1468,25 +1517,22 @@ ${pager({ label: i.pages, page: n, pages, total, per, href })}`,
   });
 }
 
-export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), windowLeft = 0, draft = "", errors = {}, latest = 0, tags = [], allTags = [], flash = null, error = null }) {
+export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), window: w = { kind: "never", left: 0 }, humanAgent = false, refused = null, draft = "", errors = {}, latest = 0, changed = 0, tags = [], allTags = [], flash = null, error = null }) {
   const i = t.inbox;
   const admin = me?.role === "admin";
   const del = asks.deleteContact(c);
-  const open = windowLeft > 0;
+  const open = w.kind === "standard" || w.kind === "human_agent";
   const toggle = c.closed
     ? html`<form method="post" action="${BASE}/inbox/${c.id}/reopen">${csrfField(csrf)}<button type="submit" class="btn">${i.reopen}</button></form>`
     : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn">${i.close}</button></form>`;
   // The page opens at the newest message, unless it has something to say at the top.
   const newest = !flash && !error ? messages.at(-1)?.id : null;
-  const bubble = (m) => html`<li class="msg msg-${m.direction === "in" ? "in" : "out"}${m.kind === "deleted" ? " msg-deleted" : ""}${m.id === newest ? " msg-latest" : ""}">
-<p class="msg-who">${m.direction === "in" ? icon("account", 18) : icon("signOut", 18)}<span>${author(m, c, me)}</span></p>
-<p class="bubble${m.kind !== "text" && m.kind !== "postback" ? " bubble-note" : ""}">${messageBody(m)}</p>
-<p class="msg-meta">${when(m.at)}${m.direction === "out" ? html` ${replyBadge(m)}` : ""}${m.status === "failed" && m.error ? html` <span class="err">${Object.hasOwn(i.errors, m.error) ? i.errors[m.error] : m.error}</span>` : ""}</p>
-</li>`;
+  const bubble = (m) => messageItem(messageView(m, c, me), { latest: m.id === newest });
+  const lastId = messages.reduce((n, m) => Math.max(n, m.id), 0);
   const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="card form composer" aria-labelledby="h-reply">
 <h2 id="h-reply" class="with-icon">${titled("edit", i.reply)}</h2>
 ${csrfField(csrf)}
-<p id="window-note" class="${open ? "hint" : "notice notice-warn"}">${open ? fill(i.windowOpen, { left: left(windowLeft) }) : c.last_in_at ? i.windowClosed : i.windowNever}</p>
+<p id="window-note" class="${open ? "hint" : "notice notice-warn"}">${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
 ${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
 <div class="field">
 <label for="reply-text">${i.text}</label>
@@ -1506,7 +1552,7 @@ ${foot(html`<button type="submit" class="btn btn-primary"${attr("disabled", !ope
     unread,
     flash,
     error,
-    body: html`${liveNotice(latest)}
+    body: html`${liveNotice(latest, changed)}
 <div class="inbox-split">
 <nav class="convos-side" aria-label="${i.listLabel}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
 <div class="inbox-thread">
@@ -1525,7 +1571,10 @@ ${admin ? askDialog(del, csrf) : ""}
 </section>
 <section aria-labelledby="h-thread">
 <h2 id="h-thread" class="sr-only">${i.messages}</h2>
-${messages.length ? html`<ol class="thread">${messages.map(bubble)}</ol>` : html`<p class="empty">${i.noMessages}</p>`}
+<p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
+<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${messages.map(bubble)}</ol>
+<template id="msg-icons">${icon("account", 18)}${icon("signOut", 18)}</template>
+<p id="thread-announce" class="sr-only" aria-live="polite"></p>
 </section>
 ${composer}
 </div>
@@ -2058,7 +2107,7 @@ function secretInput({ id, label, state, hint = "", error = null, ask = null }) 
 const typedOr = (values, typed) => (key) => typed[key] ?? values[key].value ?? "";
 
 // Ajustes · General: dry run, how fast it sends, the panel's language, and where the encryption key lives.
-export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, values, keySource, errors = {}, typed = {}, flash = null, error = null }) {
+export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, values, keySource, refused = null, errors = {}, typed = {}, flash = null, error = null }) {
   const v = typedOr(values, typed);
   const s = t.settings;
   const dryOn = Boolean(values.dryRun.value);
@@ -2100,6 +2149,14 @@ ${input({ id: "overLimitMinutes", label: s.overLimit.minutes, type: "number", va
 ${input({ id: "publicReplyBudget", label: s.overLimit.budget, type: "number", value: v("publicReplyBudget"), hint: s.overLimit.budgetHint, error: errors.publicReplyBudget, extra: ' min="1" max="200" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
+</section>
+
+<section id="human-agent" class="card card-measure" aria-labelledby="h-human-agent">
+<h2 id="h-human-agent" class="with-icon">${titled("inbox", s.humanAgent.title, html` ${values.humanAgent.value ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+${refused && !values.humanAgent.value ? html`<p class="notice notice-error">${raw(fill(esc(s.humanAgent.refused), { when: when(refused.at), error: esc(refused.error) }))}</p>` : ""}
+<p>${values.humanAgent.value ? s.humanAgent.on : s.humanAgent.off}</p>
+<p class="hint">${s.humanAgent.help}</p>
+${foot(html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(csrf)}<input type="hidden" name="humanAgent" value="${values.humanAgent.value ? "0" : "1"}"><button type="submit" class="btn${values.humanAgent.value ? "" : " btn-primary"}">${values.humanAgent.value ? s.humanAgent.turnOff : s.humanAgent.turnOn}</button></form>`)}
 </section>
 
 <section id="language" class="card card-measure">

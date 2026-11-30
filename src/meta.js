@@ -33,6 +33,16 @@ export function classify(err) {
   return "fatal";
 }
 
+// Whether Meta refused a message because of its human agent tag: the app does not have the Human Agent feature
+// approved, or Instagram does not take the tag. Meta does not document the exact error for Instagram, so this is
+// read from what it says: permission errors (10, 200, 230), subcode 2018278 (outside the allowed window), or a
+// message that names the tag. Assumed, to be checked against a real refusal.
+export function tagRefused(err) {
+  if (!(err instanceof MetaError) || err.status >= 500) return false;
+  if ([10, 200, 230].includes(err.code) || err.subcode === 2018278) return true;
+  return /human[ _-]?agent|message tag|\btag\b/i.test(err.message);
+}
+
 // A message as the send API takes it. `m`: a text, or { text, buttons: [{ title, url } | { title, payload }] }. With
 // buttons it is a button template (1 to 3 buttons, text up to 640 characters): a URL button opens a link, a
 // postback button sends its payload back by the messaging_postbacks webhook.
@@ -74,12 +84,13 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
     },
 
     // A message to someone who wrote to the account, inside the 24-hour window. `recipientId`: their
-    // Instagram-scoped id, as the messaging webhook gives it.
-    async sendMessage(token, accountId, recipientId, text) {
+    // Instagram-scoped id, as the messaging webhook gives it. `tag: "HUMAN_AGENT"`: a reply written by a person,
+    // between 24 hours and 7 days after their last message (messaging_type MESSAGE_TAG, as the Send API takes it).
+    async sendMessage(token, accountId, recipientId, text, { tag = null } = {}) {
       const body = await call(`${base(token)}${me(token, accountId)}/messages`, {
         method: "POST",
         headers: auth(token, true),
-        body: JSON.stringify({ recipient: { id: String(recipientId) }, message: messageBody(text) }),
+        body: JSON.stringify({ recipient: { id: String(recipientId) }, ...(tag ? { messaging_type: "MESSAGE_TAG", tag } : {}), message: messageBody(text) }),
       });
       return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
     },
