@@ -42,6 +42,7 @@ const PATHS = {
   unlink: "M10 14l-3 3a3 3 0 0 1-4-4l3-3M14 10l3-3a3 3 0 0 1 4 4l-3 3M8 3v3M3 8h3M16 21v-3M21 16h-3",
   edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   signOut: "M10 4H4v16h6M15 8l4 4-4 4M19 12H9",
+  send: "M21 3L10 14M21 3l-7 18-4-7-7-4z",
 };
 
 export const ICONS = Object.keys(PATHS);

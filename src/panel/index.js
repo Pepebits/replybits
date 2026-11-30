@@ -34,6 +34,8 @@ export const ACCESS = [
   { method: "POST", path: /^\/automations\/\d+$/, role: "editor", sample: "/automations/1" },
   { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "editor", sample: "/automations/1/delete" },
   { method: "POST", path: /^\/automations\/\d+\/(toggle|delete)$/, role: "editor", sample: "/automations/1/toggle" },
+  // A code to test an automation on the real account: editors too, it sends one message to an account they control.
+  { method: "POST", path: /^\/automations\/\d+\/test$/, role: "editor", sample: "/automations/1/test" },
   { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
   // The inbox: read and reply, editors too. Deleting a contact is for administrators.
   { method: "GET", path: /^\/inbox$/, role: "editor", sample: "/inbox" },
@@ -180,7 +182,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
   const users = createUsers({ store, now });
   // The installation's language: Ajustes → General, for anyone who did not pick one.
@@ -261,6 +263,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "rules.created": () => t.rules.created,
     "rules.deleted": () => t.rules.deleted,
     "rules.toggled": () => t.rules.toggled,
+    "rules.test_code": () => t.rules.test.issued,
     "accounts.removed": () => t.accounts.removed,
     "settings.saved": () => t.settings.saved,
     "settings.same": () => t.settings.same,
@@ -447,6 +450,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const ruleExtras = (rule = null, url = null) => {
     const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
     if (!rule) return extras;
+    // Where a test code goes: the automation's own account, or any connected one.
+    extras.test = { code: testCodes?.active(rule.id) ?? null, accounts: rule.account_id ? accountRows().filter((a) => a.id === rule.account_id) : accountRows() };
     const period = parsePeriod(url?.searchParams.get("period"));
     const f = figures(store, { period, now: now(), ruleId: rule.id });
     return { ...extras, figures: f, links: store.linkTotals({ ...f.range.current, ruleId: rule.id }) };
@@ -547,13 +552,23 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if ((m = path.match(/^\/automations\/(\d+)$/))) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
-      if (get) return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(current, url), rule: current, accounts: accountRows(), isNew: false }));
+      if (get) return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(current, url), rule: current, accounts: accountRows(), isNew: false, flash: flashOf(url) }));
       const { raw, rule, errors } = readRule(form, current.id);
       if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(current), rule: { ...raw, id: current.id }, accounts: accountRows(), errors, isNew: false }));
       store.updateRule(current.id, rule, now());
       record(req, "rules.changed", { name: rule.name });
       log("panel", { decision: "rule_updated", rule: rule.name, id: current.id });
       return redirect(res, `${BASE}/automations?m=rules.saved`);
+    }
+    // A new test code for this automation, replacing the one it had. Shown on its page until it expires.
+    if ((m = path.match(/^\/automations\/(\d+)\/test$/)) && form) {
+      const current = store.rule(m[1]);
+      if (!current || !testCodes) return notFound(res);
+      const out = testCodes.issue(current.id, { userId: me.id, username: me.username });
+      if (!out) return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true, link: { href: `${BASE}/automations/${current.id}`, label: t.rules.cancel } }), { "Retry-After": "5" });
+      record(req, "rules.test_code", { name: current.name });
+      log("panel", { decision: "test_code", rule: current.name, id: current.id });
+      return redirect(res, `${BASE}/automations/${current.id}?m=rules.test_code#test`);
     }
     if ((m = path.match(/^\/automations\/(\d+)\/delete$/)) && get) {
       const current = store.rule(m[1]);

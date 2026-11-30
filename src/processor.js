@@ -1,4 +1,4 @@
-import { findRule, pickVariant } from "./rules.js";
+import { findRule, parseRules, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
 import { classify } from "./meta.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
@@ -72,6 +72,19 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return true;
   }
 
+  // A test code that matched (see testcodes.js): the automation runs for the code's sender, as a message inside their
+  // window, marked as a test. It skips the waiting period and the daily cap, and is kept out of every figure. The
+  // history says who asked for the code.
+  function runTest(e, { match, rule }) {
+    const trigger = rule.trigger === "comment" ? "dm" : rule.trigger;
+    const c = { trigger, test: true, ruleId: rule.id, accountId: e.accountId, commentId: `t:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: "" };
+    if (!store.insert(c, rule.name, "queued", now())) return false;
+    store.addEvent("rules.tested", { name: rule.name }, { ip: null, id: match.user_id ?? null, username: match.username ?? null }, now());
+    log("test_run", { account_id: e.accountId, rule: rule.name, decision: "queue" });
+    setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
+    return true;
+  }
+
   // Webhook payload in, one decision per comment. Nothing is sent here: matched comments are queued in SQLite.
   // `appId` is the Meta app whose secret signed the delivery, when the caller knows it.
   function ingest(payload, { appId = null } = {}) {
@@ -137,7 +150,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       unrecordedDm.delete(job.comment_id);
       return log("dm", { ...base, decision: "sent", reason: "recorded_late" });
     }
-    const rule = getRules().find((r) => r.name === job.rule);
+    // A test runs the automation as it is stored, switched on or not.
+    const stored = job.test ? store.rule(job.rule_id) : null;
+    const rule = job.test ? (stored ? parseRules([stored], { keepDisabled: true })[0] : null) : getRules().find((r) => r.name === job.rule);
     if (!rule) {
       store.markDone(job.comment_id, "failed", "rule removed");
       return log("dm", { ...base, decision: "fail", reason: "rule_removed" });
@@ -153,10 +168,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     // A rule can hold several messages: one is drawn for each comment, by weight. Only a comment gets a public reply.
     const dm = pickVariant(rule.dmVariants, random);
     const reply = message ? null : pickVariant(rule.publicVariants, random);
-    if (config.dryRun || contact?.simulated) {
+    // Dry run holds everything but a test: a test is the one way to send while it is on.
+    if ((config.dryRun && !job.test) || contact?.simulated) {
       store.markDone(job.comment_id, "dry_run");
       log("dm", { ...base, decision: "dry_run", would_send: dm && preview(rule, dm), would_reply: reply });
-      return notify(job, account, true);
+      return job.test ? undefined : notify(job, account, true);
     }
     const hold = holdOf(account.id);
     if (!account.token) {
@@ -183,7 +199,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     inbox?.recordAutomationDm(job, sent, text);
     try {
       if (!account.token_ok) accounts.setTokenOk(account.id, true);
-      notify(job, account, false);
+      if (!job.test) notify(job, account, false);
     } catch (e) {
       log("dm", { ...base, level: "error", decision: "sent", reason: "notify_failed", error: String(e.message ?? e) });
     }
@@ -338,6 +354,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   return {
     ingest,
     fromMessage,
+    runTest,
     decide,
     preview,
     tick,
