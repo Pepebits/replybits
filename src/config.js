@@ -27,6 +27,8 @@ export function loadConfig(env = process.env) {
     maxAttempts: int(env.MAX_ATTEMPTS, 12),
     // Comment text and usernames are kept this long for the panel's log.
     retentionDays: int(env.LOG_RETENTION_DAYS, 30),
+    // How long a counted link keeps working after it is sent.
+    linkDays: int(env.LINK_RETENTION_DAYS, 90),
     // The first user's password, and the way back in: a new value resets the password of PANEL_USERNAME.
     panelPassword: str(env.PANEL_PASSWORD),
     panelUsername: str(env.PANEL_USERNAME).toLowerCase() || "admin",
@@ -51,6 +53,7 @@ export function loadConfig(env = process.env) {
     dryRun: str(env.DRY_RUN),
     hourlyBudget: str(env.HOURLY_BUDGET),
     retentionDays: str(env.LOG_RETENTION_DAYS),
+    linkDays: str(env.LINK_RETENTION_DAYS),
     notifyWebhookUrl: c.notifyWebhookUrl,
     notifyWebhookSecret: c.notifyWebhookSecret,
     telegramBotToken: c.telegramBotToken,

@@ -1,6 +1,7 @@
 import { findRule, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
 import { classify } from "./meta.js";
+import { linkUrl, newCode, rewriteLinks } from "./links.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -75,6 +76,21 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
       replied_at: new Date(now()).toISOString(),
     });
 
+  // The message with its links sent through this installation, when the automation counts clicks: one code per
+  // person and destination, the same again on a retry. A message the codes would make too long goes as it was.
+  const MAX_TEXT = 1000;
+  const counted = (rule) => rule.trackClicks && Boolean(config.publicUrl);
+  function withCountedLinks(job, rule, text) {
+    if (!counted(rule)) return text;
+    const own = new URL(config.publicUrl).host;
+    const out = rewriteLinks(text, (url) => linkUrl(config.publicUrl, store.linkCode(job, url, newCode(), now(), config.linkDays * DAY)), own);
+    if (out.length <= MAX_TEXT) return out;
+    log("dm", { level: "warn", comment_id: job.comment_id, rule: job.rule, decision: "note", reason: "counted_links_too_long" });
+    return text;
+  }
+  // What the simulator and a dry run show: the same message with a placeholder for each person's code.
+  const preview = (rule, text) => (counted(rule) ? rewriteLinks(text, () => linkUrl(config.publicUrl, "…"), new URL(config.publicUrl).host) : text);
+
   async function sendOne(job, account) {
     const base = { account_id: job.account_id, comment_id: job.comment_id, user_id: job.user_id, media_id: job.media_id, rule: job.rule };
     const rule = getRules().find((r) => r.name === job.rule);
@@ -87,7 +103,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
     const reply = pickVariant(rule.publicVariants, random);
     if (config.dryRun) {
       store.markDone(job.comment_id, "dry_run");
-      log("dm", { ...base, decision: "dry_run", would_send: dm, would_reply: reply });
+      log("dm", { ...base, decision: "dry_run", would_send: dm && preview(rule, dm), would_reply: reply });
       return notify(job, account, true);
     }
     const hold = holdOf(account.id);
@@ -96,7 +112,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
       return log("dm", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
     try {
-      const sent = await meta.privateReply(account.token, account.id, job.comment_id, dm);
+      const sent = await meta.privateReply(account.token, account.id, job.comment_id, withCountedLinks(job, rule, dm));
       store.markSent(job.comment_id, now());
       hold.strikes = 0;
       if (!account.token_ok) accounts.setTokenOk(account.id, true);
@@ -184,6 +200,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
   return {
     ingest,
     decide,
+    preview,
     tick,
     heldUntil: (accountId = null) => (accountId === null ? Math.max(0, ...[...holds.values()].map((h) => h.until)) : holdOf(accountId).until),
     // Kept for the single-account callers: true while every stored token works.

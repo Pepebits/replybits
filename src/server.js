@@ -1,5 +1,6 @@
 import { createServer as httpServer } from "node:http";
-import { t, fill } from "./panel/strings/index.js";
+import { t, fill, strings } from "./panel/strings/index.js";
+import { CODE, destination, isRobot } from "./links.js";
 
 export { makeState, validState } from "./connect.js";
 
@@ -64,6 +65,39 @@ export function createServer({ config, processor, store, accounts, apps, connect
     panel.message(res, out.ok ? 200 : out.status, { title: t.callback.title, message, isError: !out.ok, link: panel.enabled() ? { href: "/panel/accounts", label: t.callback.panel } : null });
   }
 
+  // A counted link: /l/<code>. Public, outside the panel and its sessions. The destination is the one stored for the
+  // code, never anything in the request. Each address may open LINK_LIMIT links a minute; more is refused for the
+  // rest of that minute, so a flood cannot inflate the figures or load the database.
+  const LINK_LIMIT = 30;
+  const opened = new Map();
+  let minute = 0;
+  const tooMany = (req) => {
+    const m = Math.floor(now() / 60_000);
+    if (m !== minute || opened.size > 10_000) {
+      opened.clear();
+      minute = m;
+    }
+    const who = (config.trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop().trim() : "") || req.socket?.remoteAddress || "unknown";
+    const n = (opened.get(who) ?? 0) + 1;
+    opened.set(who, n);
+    return n > LINK_LIMIT;
+  };
+  const LINK_HEADERS = { "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex" };
+  function openLink(req, res, code) {
+    const words = strings(config.language).links;
+    const plain = (status, text, extra = {}) => {
+      res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", ...LINK_HEADERS, ...extra });
+      res.end(req.method === "HEAD" ? undefined : text);
+    };
+    if (tooMany(req)) return plain(429, words.busy, { "Retry-After": "60" });
+    // Only a GET by a person counts: a HEAD or a link preview is sent on without a click.
+    const count = req.method === "GET" && !isRobot(req.headers["user-agent"]);
+    const url = CODE.test(code) ? destination(store.openLink(code, now(), { count }) ?? "") : null;
+    if (!url) return plain(404, words.gone);
+    res.writeHead(302, { Location: url, ...LINK_HEADERS });
+    res.end();
+  }
+
   function health() {
     const list = accounts.list().map((a) => {
       const held = processor.heldUntil(a.id);
@@ -98,6 +132,7 @@ export function createServer({ config, processor, store, accounts, apps, connect
       }
       if (url.pathname === "/webhook" && req.method === "POST") return await webhook(req, res);
       if (url.pathname === "/auth/callback" && req.method === "GET") return await authCallback(req, url, res);
+      if (url.pathname.startsWith("/l/") && (req.method === "GET" || req.method === "HEAD")) return openLink(req, res, url.pathname.slice(3));
       if (panel.enabled() && (url.pathname === "/panel" || url.pathname.startsWith("/panel/"))) return await panel.handle(req, res, url);
       if (panel.enabled() && url.pathname === "/" && req.method === "GET") {
         res.writeHead(302, { Location: "/panel" });

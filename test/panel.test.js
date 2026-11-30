@@ -236,6 +236,7 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       public_reply: ["Te lo envio", "Mira tus mensajes"],
       public_variants: [{ text: "Te lo envio", weight: 1 }, { text: "Mira tus mensajes", weight: 1 }],
       cooldown_days: 30,
+      track_clicks: false,
       enabled: true,
       updated_at: 0,
     },
@@ -377,8 +378,9 @@ test("log and summary: comments, decisions, filters and the four numbers", async
 
   const home = (await p.request("/panel")).text;
   const numbers = [...home.matchAll(/<span class="num">(\d+)<\/span>/g)].map((m) => Number(m[1]));
-  assert.deepEqual(numbers, [4, 0, 0, 1]); // comments, sent, failures, queue
-  assert.ok(home.includes("2 simuladas en modo prueba"));
+  assert.deepEqual(numbers, [4, 4, 0, 0]); // comments, people, sent, failures (the rate has none yet: "—")
+  assert.ok(home.includes("y 2 simulados en modo prueba"));
+  assert.match(home, /<dt>En cola<\/dt><dd>1<\/dd>/); // the queue is in the service's state, apart
   assert.ok(home.includes("Modo prueba"));
 
   const rowsOf = (html) => [...html.matchAll(/<td [^>]*class="text">(.*?)<\/td>/g)].map((m) => m[1]);
@@ -576,8 +578,8 @@ test("settings: fewer log days asks first and keeps what was typed; more days or
   // Fewer days with nothing to delete does not ask either.
   assert.equal((await save({ retentionDays: "15" })).status, 303);
   assert.equal(p.app.config.retentionDays, 15);
-  // The figures say which days they cover.
-  assert.ok((await p.request("/panel")).text.includes("Cifras de los últimos 15 días"));
+  // The figures do not depend on the log: the deleted entries still count in the summary.
+  assert.match((await p.request("/panel?period=all")).text, /<dt>Comentarios<\/dt><dd><span class="num">5<\/span>/);
   assert.ok((await p.request("/panel/log")).text.includes("2 comentarios en los últimos 15 días"));
 });
 

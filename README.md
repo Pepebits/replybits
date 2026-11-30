@@ -9,7 +9,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Keyword automations.** An automation has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
 - **Several messages per automation.** Give an automation more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. An automation applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
-- **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, four numbers over those days (comments, replies sent, failures, queue), a simulator that runs a comment you type through the automations without sending anything, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
+- **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, figures over 7, 30 or 90 days or all time (see [Figures](#figures)), a simulator that runs a comment you type through the automations without sending anything, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
@@ -91,6 +91,7 @@ Two kinds of values. Secrets are never logged.
 | `META_APP_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `META_LOGIN_CONFIG_ID` | | The first Meta app. More apps are added in the panel |
 | `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
 | `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
+| `LINK_RETENTION_DAYS` | `90` | Days a counted link keeps working (7–3650). See [Counting clicks](#counting-clicks) |
 | `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that an automation's `cooldown_days` still counts, a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
 | `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
 | `NOTIFY_WEBHOOK_SECRET` | | Signs the notification. Needed with the URL |
@@ -138,6 +139,16 @@ The server checks the role on every request; an editor gets "No permitido" for a
 
 Off by default. With a DSN under **Ajustes → Avisos → Aviso de errores** (or `ERROR_REPORTING_DSN`), ReplyBits sends what it logs as an error, and what crashes it, to that GlitchTip or Sentry project: the event name, the error text and a few labels. Tokens, e-mail addresses and IP addresses are taken out first, and comment text, usernames and commenter ids are never sent. The same error goes out once every ten minutes, 30 events an hour at most. A button sends a test event.
 
+### Figures
+
+**Resumen** shows the last 7, 30 or 90 days, or all time: comments received, different people who commented, private messages sent (with the ones simulated in dry run apart), the delivery rate (sent out of those sent, failed or too late), failures, and clicks when an automation counts them. Each figure says how it compares with the same number of days just before, or that there is nothing to compare with. A chart shows comments and messages per day (per week past 120 days), with the same numbers as a table, then the automations with most messages out, and the service's state (queue, last webhook, pending notifications, accounts) apart. Each automation's page has the same figures for that automation alone, and its clicks per link.
+
+The figures are counted when each comment arrives and when each message goes out, in the same write, and are kept per day for good: shortening the log does not change them. On the first start after an upgrade they are filled once from what the log still holds. Days are UTC. Different people are counted from a keyed hash of each commenter's id, never the id, kept 180 days, so "all time" counts the people of those last 180 days.
+
+### Counting clicks
+
+An automation with **Contar los clics en los enlaces** on sends each link of its private message as `PUBLIC_URL/l/<code>`, with a random code of its own for each person and link. Opening it counts the click and redirects to the real link, which is stored on the server: the address never decides where it goes. The person sees your installation's address instead of the final link. It needs `PUBLIC_URL`, and the reverse proxy must pass `/l/` to the service as it does `/webhook`. Link previews and robots are sent on without counting, and one address opens at most 30 links a minute. A link works for `LINK_RETENTION_DAYS` days (Ajustes → Registro), then answers "this link does not exist or has expired" and is deleted; its clicks stay in the figures. The simulator and dry run show the message with the rewritten links.
+
 ### Automations as a file
 
 Automations live in the panel. A `rules.json` is still read once on the first start, and the panel imports one at any time (**Automatizaciones → Importar**). Automations whose name already exists are left alone.
@@ -168,6 +179,7 @@ Automations live in the panel. A `rules.json` is still read once on the first st
 | `public_reply` | Optional. Same shape as `dm_text` |
 | `cooldown_days` | Optional. One message per person and automation every N days. `0`: one per comment |
 | `enabled` | Optional. `false` switches it off |
+| `track_clicks` | Optional. `true` counts the clicks on the links of its private message. See [Counting clicks](#counting-clicks) |
 
 ## The notification
 

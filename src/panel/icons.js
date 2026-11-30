@@ -29,6 +29,13 @@ const PATHS = {
   bell: "M6 17v-7a6 6 0 0 1 12 0v7l2 2H4zM10 21h4",
   alert: "M8 2h8l6 6v8l-6 6H8l-6-6V8zM12 7v6M12 16v1",
   lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2",
+  // figures: a comparison with the period before, the chart, the service's state, a counted link
+  trendUp: "M4 17l6-6 4 4 7-7M15 8h6v6",
+  trendDown: "M4 7l6 6 4-4 7 7M15 16h6v-6",
+  trendSame: "M4 12h16M16 8l4 4-4 4",
+  chart: "M3 3v18h18M7 17v-5M12 17V7M17 17v-8",
+  pulse: "M3 12h4l3-7 4 14 3-7h4",
+  link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
   // row actions
   trash: "M4 7h16M10 3h4M6 7l1 14h10l1-14M10 11v6M14 11v6",
   unlink: "M10 14l-3 3a3 3 0 0 1-4-4l3-3M14 10l3-3a3 3 0 0 1 4 4l-3 3M8 3v3M3 8h3M16 21v-3M21 16h-3",
