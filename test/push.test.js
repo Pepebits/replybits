@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { ACCOUNT, stubFetch } from "./helpers.js";
 import { panel } from "./panel-helper.js";
 import { encrypt, newVapidKey, validKeys, vapidJwt, vapidPublicKey } from "../src/webpush.js";
-import { notification, validEndpoint } from "../src/push.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { PUSH_HOSTS, checkEndpoint, notification, pinnedLookup, publicAddress, validEndpoint } from "../src/push.js";
 
 const PERSON = "6000000000000001";
 const event = ({ from = PERSON, to = ACCOUNT, at, ...body }) => ({ sender: { id: from }, recipient: { id: to }, timestamp: at, ...body });
@@ -72,9 +74,10 @@ test("push: the VAPID token is an ES256 JWT that node:crypto verifies with the p
   assert.equal(verify("sha256", Buffer.from(`${h}.${c}x`), { key, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")), false);
 });
 
-test("push: only http(s) addresses and real P-256 keys are taken", () => {
-  for (const ok of [ENDPOINT, "http://localhost:9000/push"]) assert.equal(validEndpoint(ok), true, ok);
-  for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "ftp://x.test/a", "https://user:pw@x.test/a", "", "https://x.test/a b", `https://x.test/${"a".repeat(2100)}`]) assert.equal(validEndpoint(bad), false, bad);
+test("push: only https addresses with a name and real P-256 keys are taken", () => {
+  for (const ok of [ENDPOINT, "https://push.example.test:443/a"]) assert.equal(validEndpoint(ok), true, ok);
+  for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "ftp://x.test/a", "https://user:pw@x.test/a", "", "https://x.test/a b", `https://x.test/${"a".repeat(2100)}`, "http://localhost:9000/push", "http://push.example.test/a", "https://localhost/a", "https://a.localhost/a", "https://127.0.0.1/a", "https://[::1]/a", "https://10.0.0.1/a", "https://0x7f000001/a", "https://push.example.test:8443/a", "https://intranet/a"])
+    assert.equal(validEndpoint(bad), false, bad);
   const k = browserKeys();
   assert.equal(validKeys(k.p256dh, k.auth), true);
   assert.equal(validKeys(k.p256dh, Buffer.alloc(8).toString("base64url")), false);
@@ -134,7 +137,7 @@ test("push: the address and keys are sealed in the database file", async () => {
     const app = makeApp({ dbPath: join(dir, "db.sqlite") });
     const k = browserKeys();
     const user = app.store.insertUser({ username: "ana", password: "x", role: "editor" }, Date.now());
-    assert.ok(app.push.subscribe(user, { endpoint: ENDPOINT, p256dh: k.p256dh, auth: k.auth, label: "Chrome · macOS" }).ok);
+    assert.ok((await app.push.subscribe(user, { endpoint: ENDPOINT, p256dh: k.p256dh, auth: k.auth, label: "Chrome · macOS" })).ok);
     app.store.close();
     const raw = new DatabaseSync(join(dir, "db.sqlite")).prepare("SELECT * FROM push_subscriptions").get();
     assert.equal(JSON.stringify(raw).includes("push.example.test"), false);
@@ -306,4 +309,113 @@ test("push: the VAPID key is made once and kept sealed", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------- the server never reaches its own network (an editor's subscription is enough to ask it to) ----------
+const mapResolve = (answers) => async (host) => {
+  const a = typeof answers === "function" ? answers(host) : answers[host];
+  if (!a) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
+  return a.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+};
+
+test("push: addresses inside the network are never public, however they are written", () => {
+  for (const a of ["127.0.0.1", "10.1.2.3", "172.17.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::", "::1", "fd00::1", "fe80::1%eth0", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "::127.0.0.1", "", "not-an-ip"])
+    assert.equal(publicAddress(a), false, a);
+  for (const a of ["8.8.8.8", "142.250.184.10", "2606:4700::1111", "2a00:1450:4003:80e::200a", "::ffff:8.8.8.8", "64:ff9b::808:808"]) assert.equal(publicAddress(a), true, a);
+});
+
+test("push: only the browsers' push services by default; every address a name has must be public", async () => {
+  const resolve = mapResolve({ "fcm.googleapis.com": ["142.250.184.10"], "updates.push.services.mozilla.com": ["34.117.65.55", "2600:1901:0:6b30::"], "evil.example.org": ["93.184.216.34"], "web.push.apple.com": ["17.0.0.1", "127.0.0.1"], "wns2-par02p.notify.windows.com": ["10.0.0.1"] });
+  assert.deepEqual(PUSH_HOSTS, ["fcm.googleapis.com", "push.services.mozilla.com", "notify.windows.com", "push.apple.com"]);
+  assert.deepEqual(await checkEndpoint("https://fcm.googleapis.com/fcm/send/abc", { resolve }), { address: "142.250.184.10", family: 4 });
+  assert.ok(await checkEndpoint("https://updates.push.services.mozilla.com/wpush/v2/x", { resolve }));
+  // Not a push service; one private address among public ones; a private answer; no answer.
+  assert.equal(await checkEndpoint("https://evil.example.org/x", { resolve }), null);
+  assert.equal(await checkEndpoint("https://web.push.apple.com/x", { resolve }), null);
+  assert.equal(await checkEndpoint("https://wns2-par02p.notify.windows.com/w/?token=x", { resolve }), null);
+  assert.equal(await checkEndpoint("https://gone.fcm.googleapis.com/x", { resolve }), null);
+  // A look-alike domain is not under the push service's.
+  assert.equal(validEndpoint("https://evilfcm.googleapis.com.evil.example/x", { hosts: PUSH_HOSTS }), false);
+  assert.equal(validEndpoint("https://xfcm.googleapis.com/x", { hosts: PUSH_HOSTS }), false);
+  // "*": any public name, still never an inside address.
+  assert.ok(await checkEndpoint("https://evil.example.org/x", { hosts: ["*"], resolve }));
+  assert.equal(await checkEndpoint("https://web.push.apple.com/x", { hosts: ["*"], resolve }), null);
+});
+
+test("push: the connection goes to the address that was checked", () => {
+  const to = { address: "203.0.113.9", family: 4 };
+  const one = [];
+  pinnedLookup(to)("push.example.test", { family: 0 }, (...a) => one.push(a));
+  pinnedLookup(to)("push.example.test", { all: true }, (...a) => one.push(a));
+  pinnedLookup(to)("push.example.test", (...a) => one.push(a));
+  assert.deepEqual(one, [[null, "203.0.113.9", 4], [null, [{ address: "203.0.113.9", family: 4 }]], [null, "203.0.113.9", 4]]);
+});
+
+test("push: an editor cannot point the server at the inside of its network, and every refusal looks the same", async (t) => {
+  // A service inside the network, listening for what the server would send it.
+  const hits = [];
+  const inside = createServer((req, res) => {
+    hits.push(req.url);
+    res.writeHead(404);
+    res.end();
+  });
+  inside.listen(0, "127.0.0.1");
+  await once(inside, "listening");
+  t.after(() => inside.close());
+  const port = inside.address().port;
+  const stub = stubFetch();
+  // The test's fetch would reach the inside service for real, if the server ever asked.
+  const fetch = (url, init) => (/^https?:\/\/(127\.0\.0\.1|localhost)/.test(String(url)) ? globalThis.fetch(String(url).replace(/^https:/, "http:"), init) : stub(url, init));
+  const resolve = mapResolve((host) => ({ "inside.push.example.test": ["10.0.0.5"], "meta.push.example.test": ["169.254.169.254"], "both.push.example.test": ["203.0.113.7", "127.0.0.1"], "v6.push.example.test": ["::1"], "mapped.push.example.test": ["::ffff:127.0.0.1"], "push.example.test": ["203.0.113.7"] })[host]);
+  const p = await panel(t, { fetch, resolve });
+  p.addUser("eva", "editor");
+  const eva = p.as("eva");
+  await eva.login("eva-password-123", {}, { twoStep: false });
+  const k = browserKeys();
+  const tries = [`http://127.0.0.1:${port}/internal/admin?x=1`, `https://127.0.0.1:${port}/x`, `https://localhost:${port}/x`, "https://[::1]/x", "https://169.254.169.254/latest/meta-data", "http://push.example.test/send/a", "https://inside.push.example.test/a", "https://meta.push.example.test/a", "https://both.push.example.test/a", "https://v6.push.example.test/a", "https://mapped.push.example.test/a", "https://nowhere.push.example.test/a", "https://evil.example.org/a", `https://push.example.test:${port}/a`];
+  const answers = new Set();
+  for (const endpoint of tries) {
+    const out = await eva.post("/panel/account/push", { endpoint, p256dh: k.p256dh, auth: k.auth });
+    assert.equal(out.status, 422, endpoint);
+    answers.add(out.text);
+  }
+  assert.equal(answers.size, 1, "one answer for every refused address");
+  assert.deepEqual(JSON.parse([...answers][0]), { ok: false, error: "El navegador ha dado una dirección de avisos que no es válida." });
+  const evaId = p.app.store.userByName("eva").id;
+  assert.equal(p.app.store.pushSubscriptionsOf(evaId).length, 0);
+  // Nothing to test either, and the inside service never heard from the server.
+  await eva.post("/panel/account/push/test");
+  await p.app.push.settled();
+  assert.deepEqual(hits, []);
+  // Its own browser, on a push service: still taken.
+  assert.equal((await eva.post("/panel/account/push", { endpoint: ENDPOINT, p256dh: k.p256dh, auth: k.auth })).status, 200);
+});
+
+test("push: a name that turns private after it was taken is not contacted, and its row stays", async (t) => {
+  let answer = ["203.0.113.7"];
+  const base = stubFetch();
+  const sent = [];
+  const fetch = async (url, init, to) => {
+    if (String(url).startsWith("https://push.example.test/")) {
+      sent.push({ url: String(url), to });
+      return new Response(null, { status: 404 });
+    }
+    return base(url, init);
+  };
+  const p = await panel(t, { fetch, resolve: async () => answer.map((address) => ({ address, family: 4 })) });
+  await p.login();
+  await subscribe(p, browserKeys());
+  const id = p.app.store.userByName("admin").id;
+  // The name now points inside: no request, no change in the list (a 404 would have removed it).
+  answer = ["127.0.0.1"];
+  await p.post("/panel/account/push/test");
+  await p.app.push.settled();
+  assert.equal(sent.length, 0);
+  assert.equal(p.app.store.pushSubscriptionsOf(id).length, 1);
+  assert.ok(p.app.logs().some((l) => l.event === "push" && l.reason === "endpoint_refused"));
+  // Back to a public address: the request goes to the address that was checked.
+  answer = ["203.0.113.8"];
+  await p.post("/panel/account/push/test");
+  await p.app.push.settled();
+  assert.deepEqual(sent.map((x) => x.to), [{ address: "203.0.113.8", family: 4 }]);
 });

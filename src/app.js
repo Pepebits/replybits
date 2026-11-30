@@ -41,7 +41,8 @@ function importRulesFile(store, config, log, now) {
 }
 
 // Wires the pieces together. Tests pass their own fetch, clock, store path and rules.
-export function createApp({ config, fetch = globalThis.fetch, now = Date.now, random, sleep, write, dbPath, getRules } = {}) {
+// `pushPost` and `resolve`: how browser notifications reach a push service and how its name is resolved (see push.js).
+export function createApp({ config, fetch = globalThis.fetch, now = Date.now, random, sleep, write, dbPath, getRules, pushPost, resolve } = {}) {
   const log = createLogger(write, now);
   for (const s of [config.appSecret, config.verifyToken, config.accessToken, config.panelPassword, config.secretKey]) log.addSecret(s);
   const inMemory = dbPath === ":memory:";
@@ -87,7 +88,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   // The panel's live updates: what changed in the inbox, told to every open tab.
   const live = createLive({ store, log });
   // Browser notifications for the panel's users, set off by the same checks.
-  const push = createPush({ store, config, log, fetch, now, watching: live.watching });
+  const push = createPush({ store, config, log, now, watching: live.watching, ...(pushPost ? { post: pushPost } : {}), ...(resolve ? { resolve } : {}) });
   live.setIncoming(push.notify);
   const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });

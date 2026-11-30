@@ -50,6 +50,9 @@ export function loadConfig(env = process.env) {
     panelUsername: str(env.PANEL_USERNAME).toLowerCase() || "admin",
     // true when a reverse proxy sets X-Forwarded-For, so the login limit counts per visitor.
     trustProxy: bool(env.TRUST_PROXY),
+    // The push services browser notifications may go to: domains, comma-separated (a name matches itself and any name
+    // under it). Empty: the browsers' own (see PUSH_HOSTS in push.js). "*": any public name.
+    pushHosts: str(env.PUSH_HOSTS).split(",").map((h) => h.trim().toLowerCase().replace(/^\*?\./, "")).filter(Boolean),
     notifyWebhookUrl: str(env.NOTIFY_WEBHOOK_URL),
     notifyWebhookSecret: str(env.NOTIFY_WEBHOOK_SECRET),
     telegramBotToken: str(env.NOTIFY_TELEGRAM_BOT_TOKEN),
