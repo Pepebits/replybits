@@ -31,7 +31,16 @@ export function createMediaList({ accounts, meta, log, now = Date.now, wait = WA
     const c = cache.get(id);
     return c && now() - c.at < CACHE_MS ? c.list : null;
   };
-  const timeout = (ms) => new Promise((resolve) => setTimeout(() => resolve(undefined), ms).unref?.());
+  // The answer, or undefined once `ms` have passed. The timer keeps the process alive while the form waits, and is
+  // cleared as soon as the answer comes.
+  const within = async (promise, ms) => {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms, undefined); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   // [{ account, list }] for these account ids: `list` is null when Instagram did not answer in time (or at all), or
   // when the account has no working token.
@@ -42,7 +51,7 @@ export function createMediaList({ accounts, meta, log, now = Date.now, wait = WA
         const a = accounts.get(id);
         if (!a) return;
         let list = fresh(id);
-        if (!list && a.token && !(now() - (failed.get(id) ?? -Infinity) < FAILED_MS)) list = (await Promise.race([fetchFor(a), timeout(wait)])) ?? null;
+        if (!list && a.token && !(now() - (failed.get(id) ?? -Infinity) < FAILED_MS)) list = (await within(fetchFor(a), wait)) ?? null;
         out.push({ account: { id: a.id, username: a.username ?? null }, list });
       }),
     );
