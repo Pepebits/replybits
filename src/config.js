@@ -42,6 +42,8 @@ export function loadConfig(env = process.env) {
     // Optional: a Sentry or GlitchTip project that receives this service's errors.
     errorDsn: str(env.ERROR_REPORTING_DSN),
     environment: str(env.REPLYBITS_ENVIRONMENT) || "production",
+    // The panel's language for anyone who has not picked one: es or en. Then changed under Settings.
+    language: str(env.PANEL_LANGUAGE).toLowerCase() || "es",
   };
   // The text each variable had, to tell a value that was set from a default and a new value from the one seen
   // at the last start.
@@ -54,6 +56,7 @@ export function loadConfig(env = process.env) {
     telegramBotToken: c.telegramBotToken,
     telegramChatId: c.telegramChatId,
     errorDsn: c.errorDsn,
+    language: str(env.PANEL_LANGUAGE),
   };
   if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");

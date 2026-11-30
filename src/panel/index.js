@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { strings, fill } from "./strings.js";
+import { LANGS, t, fill, withRequest, validLang, DEFAULT_LANG } from "./strings/index.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, securityPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { MAX_WEIGHT, importRules, normalize } from "../rules.js";
@@ -15,7 +15,7 @@ const PER_PAGE = 50;
 const RULES_PER_PAGE = 50;
 const EVENTS_PER_PAGE = 25;
 const DAY = 24 * HOUR;
-const t = strings();
+const YEAR_S = 365 * 24 * 60 * 60;
 
 // Who may open what, checked before any page runs, for GET and POST alike. A request that matches no line here is
 // for administrators only, so a page added later without a line is closed to editors until somebody opens it on
@@ -24,30 +24,35 @@ export const ACCESS = [
   { method: "POST", path: /^\/logout$/, role: "editor", sample: "/logout" },
   { method: "GET", path: /^\/(login|login\/code|setup|password)$/, role: "editor", sample: "/login" },
   { method: "GET", path: /^\/$/, role: "editor", sample: "/" },
-  { method: "GET", path: /^\/rules$/, role: "editor", sample: "/rules" },
-  { method: "POST", path: /^\/rules$/, role: "editor", sample: "/rules" },
-  { method: "GET", path: /^\/rules\/new$/, role: "editor", sample: "/rules/new" },
-  { method: "POST", path: /^\/rules\/import$/, role: "editor", sample: "/rules/import" },
-  { method: "GET", path: /^\/rules\/\d+$/, role: "editor", sample: "/rules/1" },
-  { method: "POST", path: /^\/rules\/\d+$/, role: "editor", sample: "/rules/1" },
-  { method: "GET", path: /^\/rules\/\d+\/delete$/, role: "editor", sample: "/rules/1/delete" },
-  { method: "POST", path: /^\/rules\/\d+\/(toggle|delete)$/, role: "editor", sample: "/rules/1/toggle" },
+  { method: "GET", path: /^\/automations$/, role: "editor", sample: "/automations" },
+  { method: "POST", path: /^\/automations$/, role: "editor", sample: "/automations" },
+  { method: "GET", path: /^\/automations\/new$/, role: "editor", sample: "/automations/new" },
+  { method: "POST", path: /^\/automations\/import$/, role: "editor", sample: "/automations/import" },
+  { method: "GET", path: /^\/automations\/\d+$/, role: "editor", sample: "/automations/1" },
+  { method: "POST", path: /^\/automations\/\d+$/, role: "editor", sample: "/automations/1" },
+  { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "editor", sample: "/automations/1/delete" },
+  { method: "POST", path: /^\/automations\/\d+\/(toggle|delete)$/, role: "editor", sample: "/automations/1/toggle" },
   { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
   { method: "GET", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
   { method: "POST", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
-  // Seguridad acts on the signed-in user only: every handler below takes session.userId.
-  { method: "GET", path: /^\/security$/, role: "editor", sample: "/security" },
-  { method: "POST", path: /^\/security\/(password|authenticator)$/, role: "editor", sample: "/security/password" },
-  { method: "GET", path: /^\/security\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/security/recovery" },
-  { method: "POST", path: /^\/security\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/security/recovery" },
-  { method: "GET", path: /^\/security\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/security/sessions/0123456789abcdef/delete" },
-  { method: "POST", path: /^\/security\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/security/sessions/0123456789abcdef/delete" },
+  // Mi cuenta acts on the signed-in user only: every handler below takes session.userId.
+  { method: "GET", path: /^\/account$/, role: "editor", sample: "/account" },
+  { method: "POST", path: /^\/account\/(password|authenticator|preferences|sidebar)$/, role: "editor", sample: "/account/preferences" },
+  { method: "GET", path: /^\/account\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/account/recovery" },
+  { method: "POST", path: /^\/account\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/account/recovery" },
+  { method: "GET", path: /^\/account\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/account/sessions/0123456789abcdef/delete" },
+  { method: "POST", path: /^\/account\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/account/sessions/0123456789abcdef/delete" },
+  // Addresses of earlier versions: a GET there only redirects to where the page is now (see MOVED).
+  { method: "GET", path: /^\/(rules|security)(\/.*)?$/, role: "editor", sample: "/rules" },
+  { method: "GET", path: /^\/users(\/.*)?$/, role: "admin", sample: "/users" },
   // Administrators only. Listed so the tests try each one; leaving a line out would close it all the same.
   { method: "GET", path: /^\/accounts$/, role: "admin", sample: "/accounts" },
   { method: "POST", path: /^\/accounts\/connect$/, role: "admin", sample: "/accounts/connect" },
   { method: "GET", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
   { method: "POST", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
+  // Ajustes and its tabs.
   { method: "GET", path: /^\/settings$/, role: "admin", sample: "/settings" },
+  { method: "GET", path: /^\/settings\/(apps|notifications|log|history)$/, role: "admin", sample: "/settings/notifications" },
   { method: "POST", path: /^\/settings\/(behaviour|notify|errors)$/, role: "admin", sample: "/settings/behaviour" },
   { method: "GET", path: /^\/settings\/clear\/\w+$/, role: "admin", sample: "/settings/clear/errorDsn" },
   { method: "GET", path: /^\/settings\/dry-run-off$/, role: "admin", sample: "/settings/dry-run-off" },
@@ -58,15 +63,61 @@ export const ACCESS = [
   { method: "POST", path: /^\/settings\/apps\/\d+$/, role: "admin", sample: "/settings/apps/1" },
   { method: "GET", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
   { method: "POST", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
-  { method: "GET", path: /^\/users$/, role: "admin", sample: "/users" },
-  { method: "POST", path: /^\/users$/, role: "admin", sample: "/users" },
-  { method: "GET", path: /^\/users\/\d+$/, role: "admin", sample: "/users/1" },
-  { method: "GET", path: /^\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/users/1/role" },
-  { method: "POST", path: /^\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/users/1/enable" },
+  { method: "GET", path: /^\/settings\/users$/, role: "admin", sample: "/settings/users" },
+  { method: "POST", path: /^\/settings\/users$/, role: "admin", sample: "/settings/users" },
+  { method: "GET", path: /^\/settings\/users\/\d+$/, role: "admin", sample: "/settings/users/1" },
+  { method: "GET", path: /^\/settings\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/settings/users/1/role" },
+  { method: "POST", path: /^\/settings\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/settings/users/1/enable" },
 ];
 const RANK = { editor: 1, admin: 2 };
 // The role a request needs: its line in ACCESS, or administrator.
 export const needs = (method, path) => ACCESS.find((a) => a.method === method && a.path.test(path))?.role ?? "admin";
+
+// Where a page of an earlier version lives now, for a GET to its old address; null when the path did not move.
+// The query string goes along, so filters and page numbers survive. A fragment never reaches the server: the page's
+// script takes the old #anchors of Ajustes to their tabs.
+export function movedTo(path, search = new URLSearchParams()) {
+  const qs = (p) => (String(p) ? `?${p}` : "");
+  let m;
+  if ((m = path.match(/^\/rules(\/.*)?$/))) return `${BASE}/automations${m[1] ?? ""}${qs(search)}`;
+  if ((m = path.match(/^\/users(\/.*)?$/))) return `${BASE}/settings/users${m[1] ?? ""}${qs(search)}`;
+  if ((m = path.match(/^\/security(\/.*)?$/))) {
+    // Its history was a list with its own pages (?h=): now a tab of Ajustes.
+    if (!m[1] && search.has("h")) return `${BASE}/settings/history${qs(new URLSearchParams({ page: search.get("h") }))}`;
+    return `${BASE}/account${m[1] ?? ""}${qs(search)}`;
+  }
+  return null;
+}
+
+// Each viewer's look, kept in cookies so the sign-in page has it too: the theme, the language and whether the menu
+// is folded. Not secret, but never trusted: a value that is not one of these is ignored.
+export const PREFS = {
+  theme: { cookie: "replybits-theme", values: THEMES },
+  lang: { cookie: "replybits-lang", values: Object.keys(LANGS) },
+  nav: { cookie: "replybits-nav", values: ["folded"] },
+};
+export function readPrefs(header) {
+  const jar = new Map();
+  for (const part of String(header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) jar.set(part.slice(0, i).trim(), part.slice(i + 1).trim());
+  }
+  return Object.fromEntries(Object.entries(PREFS).map(([key, p]) => [key, p.values.includes(jar.get(p.cookie)) ? jar.get(p.cookie) : null]));
+}
+// The panel path a form came from, to go back to after it; null for anything else (another site, another part of
+// the server, a path that climbs out of /panel).
+export function safeBack(value) {
+  const s = String(value ?? "");
+  if (!s.startsWith(BASE) || /[\\\u0000-\u001f\u007f]/.test(s)) return null;
+  let u;
+  try {
+    u = new URL(s, "http://panel.invalid");
+  } catch {
+    return null;
+  }
+  if (u.origin !== "http://panel.invalid" || !(u.pathname === BASE || u.pathname.startsWith(`${BASE}/`))) return null;
+  return u.pathname + u.search;
+}
 
 const ASSETS = {
   "panel.css": "text/css; charset=utf-8",
@@ -111,10 +162,42 @@ function readForm(req) {
 const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
-// simulator, the settings and the security page. Same process, same port as the webhook, under /panel.
+// simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
 export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
   const users = createUsers({ store, now });
+  // The installation's language: Ajustes → General, for anyone who did not pick one.
+  const defaultLang = () => validLang(config.language) ?? DEFAULT_LANG;
+  // A preference cookie: a year, or gone when the value is the default.
+  const prefCookie = (req, key, value) => `${PREFS[key].cookie}=${value ?? ""}; Path=/; Max-Age=${value ? YEAR_S : 0}; HttpOnly; SameSite=Lax${auth.isHttps(req) ? "; Secure" : ""}`;
+  // The copies of a user's theme and language. A default is sent only to delete a copy the browser still has.
+  const userPrefCookies = (req, u) => {
+    const had = readPrefs(req.headers.cookie);
+    const want = { theme: THEMES.includes(u.theme) && u.theme !== "auto" ? u.theme : null, lang: validLang(u.lang) };
+    return Object.entries(want)
+      .filter(([key, value]) => value || had[key])
+      .map(([key, value]) => prefCookie(req, key, value));
+  };
+  // This page's address without the one-off message it was opened with (?m=, ?e=).
+  const hereOf = (url) => {
+    const q = new URLSearchParams(url.searchParams);
+    q.delete("m");
+    q.delete("e");
+    return url.pathname + (q.size ? `?${q}` : "");
+  };
+  // What every page of this request is made with. Signed in, the user's own choices count and the cookies are only
+  // their copy; before that, the cookies. The language falls back to the installation's, the theme to the device.
+  const contextFor = (req, url, session) => {
+    const cookies = readPrefs(req.headers.cookie);
+    const u = session?.user ?? null;
+    return {
+      lang: (u ? validLang(u.lang) : cookies.lang) ?? defaultLang(),
+      theme: (u ? (THEMES.includes(u.theme) ? u.theme : null) : cookies.theme) ?? "auto",
+      nav: cookies.nav,
+      // Where the menu's fold button comes back to. A page answering a form goes back to its section instead.
+      here: req.method === "GET" && url ? hereOf(url) : null,
+    };
+  };
   // Who did it: the address, and the signed-in user when there is one (set in handle()).
   const who = (req) => ({ ip: auth.visitor(req), id: req.actor?.id ?? null, username: req.actor?.username ?? null });
   // The history of changes: what, by whom and from where, never the values.
@@ -149,41 +232,57 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun, me: { id: session.user.id, username: session.user.username, role: session.user.role } });
   // What the log shows: the days it keeps, and the queue.
   const since = () => now() - config.retentionDays * DAY;
+  // The message a redirect asks for (?m= and ?e=), in the language of the page that shows it.
   const FLASH = {
-    "rules.saved": t.rules.saved,
-    "rules.created": t.rules.created,
-    "rules.deleted": t.rules.deleted,
-    "rules.toggled": t.rules.toggled,
-    "accounts.removed": t.accounts.removed,
-    "settings.saved": t.settings.saved,
-    "settings.same": t.settings.same,
-    "apps.saved": t.apps.saved,
-    "apps.removed": t.apps.removed,
-    "errors.sent": t.settings.errors.testOk,
-    "security.password": t.security.passwordChanged,
-    "security.session": t.security.sessionClosed,
-    "security.others": t.security.othersClosed,
-    "security.off": t.security.twoOffDone,
-    "users.added": t.users.added,
-    "users.saved": t.users.saved,
-    "users.deleted": t.users.deleted,
+    "rules.saved": () => t.rules.saved,
+    "rules.created": () => t.rules.created,
+    "rules.deleted": () => t.rules.deleted,
+    "rules.toggled": () => t.rules.toggled,
+    "accounts.removed": () => t.accounts.removed,
+    "settings.saved": () => t.settings.saved,
+    "settings.same": () => t.settings.same,
+    "apps.saved": () => t.apps.saved,
+    "apps.removed": () => t.apps.removed,
+    "errors.sent": () => t.settings.errors.testOk,
+    "security.password": () => t.security.passwordChanged,
+    "security.session": () => t.security.sessionClosed,
+    "security.others": () => t.security.othersClosed,
+    "security.off": () => t.security.twoOffDone,
+    "account.saved": () => t.security.prefsSaved,
+    "users.added": () => t.users.added,
+    "users.saved": () => t.users.saved,
+    "users.deleted": () => t.users.deleted,
   };
-  const ERR = { "apps.in_use": t.apps.inUse, "errors.failed": t.settings.errors.testFailed };
+  const ERR = { "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed };
+  const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
+  const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
   const links = () => apps.list().map((a) => ({ name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
   const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
   const appRows = () => apps.list().map((a) => ({ id: a.id, name: a.name, appId: a.app_id, loginConfigId: a.login_config_id ?? "", accounts: apps.accountsOf(a.id) }));
-  const showSettings = (res, session, extra = {}, status = 200) =>
-    page(res, status, settingsPage({ ...view(session), proxyWarning: auth.proxyWarning(), values: settings.view(), apps: appRows(), keySource, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, reporting: reporter.enabled(), ...extra }));
-  // The signed-in user's own security; the install-wide history only for an administrator.
-  const showSecurity = (res, session, { historyPage = 1, ...extra } = {}, status = 200) => {
-    const admin = session.user.role === "admin";
-    const eventTotal = admin ? store.eventCount() : 0;
-    const eventPages = pageCount(eventTotal, EVENTS_PER_PAGE);
-    const eventPage = pageNumber(historyPage, eventPages);
-    const events = admin ? store.events(EVENTS_PER_PAGE, (eventPage - 1) * EVENTS_PER_PAGE) : [];
+  // The tabs of Ajustes, by the key of their page.
+  const webhookUrl = () => (config.publicUrl ? `${config.publicUrl}/webhook` : null);
+  const SETTINGS = {
+    general: () => [settingsPage, { proxyWarning: auth.proxyWarning(), values: settings.view(), keySource }],
+    apps: () => [settingsAppsPage, { apps: appRows(), webhookUrl: webhookUrl() }],
+    notify: () => [settingsNotifyPage, { values: settings.view(), reporting: reporter.enabled() }],
+    log: () => [settingsLogPage, { values: settings.view() }],
+  };
+  const showSettings = (res, session, tab, extra = {}, status = 200) => {
+    const [render, data] = SETTINGS[tab]();
+    return page(res, status, render({ ...view(session), ...data, ...extra }));
+  };
+  const showHistory = (res, session, asked) => {
+    const total = store.eventCount();
+    const pages = pageCount(total, EVENTS_PER_PAGE);
+    const n = pageNumber(asked, pages);
+    return page(res, 200, historyPage({ ...view(session), events: store.events(EVENTS_PER_PAGE, (n - 1) * EVENTS_PER_PAGE), page: n, pages, total, per: EVENTS_PER_PAGE }));
+  };
+  // Mi cuenta: the signed-in user's own preferences and security.
+  const showAccount = (res, session, extra = {}, status = 200) => {
     const id = session.userId;
-    return page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), events, eventPage, eventPages, eventTotal, eventsPer: EVENTS_PER_PAGE, ...extra }));
+    const prefs = { lang: validLang(session.user.lang), theme: THEMES.includes(session.user.theme) ? session.user.theme : "auto" };
+    return page(res, status, accountPage({ ...view(session), twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), prefs, defaultLang: defaultLang(), ...extra }));
   };
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
@@ -297,13 +396,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/logout" && form) return logout(req, res, session);
     if (path === "/login" || path === "/login/code" || path === "/setup" || path === "/password") return redirect(res, BASE);
+    if (get && (m = movedTo(path, url.searchParams))) return redirect(res, m);
 
     if (path === "/" && get) {
       const rows = accountRows();
       return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), days: config.retentionDays, counts: store.counts(null, since()), accounts: rows, recent: store.search({ since: since() }, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
     }
 
-    if (path === "/accounts" && get) return showAccounts(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
+    if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url) });
     if (path === "/accounts/connect" && form) {
       const pasted = String(form.get("callback") ?? "");
       const parsed = connector.fromPastedUrl(pasted);
@@ -327,20 +427,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/accounts?m=accounts.removed`);
     }
 
-    if (path === "/rules" && get) return showRules(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, page: url.searchParams.get("page") });
-    if (path === "/rules/new" && get) {
+    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page") });
+    if (path === "/automations/new" && get) {
       const blank = { name: "", account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), rule: blank, accounts: accountRows(), isNew: true }));
     }
-    if (path === "/rules" && form) {
+    if (path === "/automations" && form) {
       const { raw, rule, errors } = readRule(form);
       if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), rule: raw, accounts: accountRows(), errors, isNew: true }));
       const id = store.insertRule(rule, now());
       record(req, "rules.created", { name: rule.name });
       log("panel", { decision: "rule_created", rule: rule.name, id });
-      return redirect(res, `${BASE}/rules?m=rules.created`);
+      return redirect(res, `${BASE}/automations?m=rules.created`);
     }
-    if (path === "/rules/import" && form) {
+    if (path === "/automations/import" && form) {
       const text = String(form.get("json") ?? "");
       try {
         const out = importRules(store, JSON.parse(text), now());
@@ -351,7 +451,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return showRules(res, session, { error: fill(t.rules.importBad, { error: String(e.message ?? e) }), importText: text }, 422);
       }
     }
-    if ((m = path.match(/^\/rules\/(\d+)$/))) {
+    if ((m = path.match(/^\/automations\/(\d+)$/))) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
       if (get) return page(res, 200, ruleFormPage({ ...view(session), rule: current, accounts: accountRows(), isNew: false }));
@@ -360,20 +460,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       store.updateRule(current.id, rule, now());
       record(req, "rules.changed", { name: rule.name });
       log("panel", { decision: "rule_updated", rule: rule.name, id: current.id });
-      return redirect(res, `${BASE}/rules?m=rules.saved`);
+      return redirect(res, `${BASE}/automations?m=rules.saved`);
     }
-    if ((m = path.match(/^\/rules\/(\d+)\/delete$/)) && get) {
+    if ((m = path.match(/^\/automations\/(\d+)\/delete$/)) && get) {
       const current = store.rule(m[1]);
       return current ? ask(res, session, asks.deleteRule(current)) : notFound(res);
     }
-    if ((m = path.match(/^\/rules\/(\d+)\/(toggle|delete)$/)) && form) {
+    if ((m = path.match(/^\/automations\/(\d+)\/(toggle|delete)$/)) && form) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
       if (m[2] === "delete") store.deleteRule(current.id);
       else store.setRuleEnabled(current.id, !current.enabled, now());
       record(req, m[2] === "delete" ? "rules.removed" : current.enabled ? "rules.paused" : "rules.resumed", { name: current.name });
       log("panel", { decision: m[2] === "delete" ? "rule_deleted" : "rule_toggled", rule: current.name, id: current.id });
-      return redirect(res, `${BASE}/rules?m=rules.${m[2] === "delete" ? "deleted" : "toggled"}`);
+      return redirect(res, `${BASE}/automations?m=rules.${m[2] === "delete" ? "deleted" : "toggled"}`);
     }
 
     if (path === "/log" && get) {
@@ -394,15 +494,24 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result }));
     }
 
-    // ---------- settings ----------
-    if (path === "/settings" && get) return showSettings(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, error: ERR[url.searchParams.get("e")] ?? null });
+    // ---------- settings: a page per tab ----------
+    const TAB_PATHS = { "/settings": "general", "/settings/apps": "apps", "/settings/notifications": "notify", "/settings/log": "log" };
+    if (Object.hasOwn(TAB_PATHS, path) && get) return showSettings(res, session, TAB_PATHS[path], { flash: flashOf(url), error: errorOf(url) });
+    if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
-      const keys = { behaviour: ["dryRun", "hourlyBudget", "retentionDays"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
+      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
+      // The tab the form is on, and the block within it.
+      const logOnly = keys.length === 1 && keys[0] === "retentionDays";
+      const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
+      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : "behaviour";
+      const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
       // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
       // saved or deleted until the answer comes back with `confirm`.
       const from = config.retentionDays;
-      const to = m[1] === "behaviour" ? Number(values.retentionDays) : from;
+      const to = keys.includes("retentionDays") ? Number(values.retentionDays) : from;
       const leaving = Number.isInteger(to) && to >= 1 && to < from ? store.leavingLog(now(), from, to) : 0;
       if (leaving > 0 && form.get("confirm") !== "1") return ask(res, session, asks.retentionDown(values, to, leaving));
       const out = settings.save(values, { clear: keys.filter((k) => form.get(`clear_${k}`) === "1"), ip: who(req) });
@@ -412,21 +521,21 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
           prune();
           if (leaving > 0) record(req, "log.trimmed", { days: config.retentionDays, n: leaving });
         });
-      if (Object.keys(out.errors).length) return showSettings(res, session, { errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
-      return redirect(res, `${BASE}/settings?m=${out.changed.length ? "settings.saved" : "settings.same"}#${m[1]}`);
+      if (Object.keys(out.errors).length) return showSettings(res, session, tab, { errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
+      return redirect(res, `${BASE}${tabPath}?m=${out.changed.length ? "settings.saved" : "settings.same"}#${block}`);
     }
     if ((m = path.match(/^\/settings\/clear\/(\w+)$/)) && get) {
       const question = asks.clearSecret(settings.view(), m[1]);
-      return question ? ask(res, session, question) : redirect(res, `${BASE}/settings`);
+      return question ? ask(res, session, question) : redirect(res, `${BASE}/settings/notifications`);
     }
-    if (path === "/settings/dry-run-off" && get) return config.dryRun ? ask(res, session, asks.dryRunOff(settings.view())) : redirect(res, `${BASE}/settings#behaviour`);
-    if (path === "/settings/errors/test" && form) return redirect(res, `${BASE}/settings?${(await reporter.test()) ? "m=errors.sent" : "e=errors.failed"}#errors`);
+    if (path === "/settings/dry-run-off" && get) return config.dryRun ? ask(res, session, asks.dryRunOff(settings.view())) : redirect(res, `${BASE}/settings#dry-run`);
+    if (path === "/settings/errors/test" && form) return redirect(res, `${BASE}/settings/notifications?${(await reporter.test()) ? "m=errors.sent" : "e=errors.failed"}#errors`);
     if (path === "/settings/apps/new" && get) return page(res, 200, appFormPage({ ...view(session), app: { name: "", appId: "", loginConfigId: "" }, isNew: true, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, callbackUrl: connector.redirectUri }));
     const appInput = () => ({ name: form.get("name"), appId: form.get("app_id"), appSecret: form.get("app_secret"), loginConfigId: form.get("login_config_id"), verifyToken: form.get("verify_token") });
     if (path === "/settings/apps" && form) {
       const out = apps.add(appInput(), who(req));
       if (Object.keys(out.errors).length) return page(res, 422, appFormPage({ ...view(session), app: { name: form.get("name") ?? "", appId: form.get("app_id") ?? "", loginConfigId: form.get("login_config_id") ?? "" }, errors: appErrors(out.errors), isNew: true, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, callbackUrl: connector.redirectUri }));
-      return redirect(res, `${BASE}/settings?m=apps.saved#apps`);
+      return redirect(res, `${BASE}/settings/apps?m=apps.saved`);
     }
     if ((m = path.match(/^\/settings\/apps\/(\d+)$/))) {
       const current = appRows().find((a) => a.id === Number(m[1]));
@@ -435,7 +544,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (get) return page(res, 200, appFormPage({ ...shared, app: current }));
       const out = apps.update(current.id, appInput(), who(req));
       if (Object.keys(out.errors).length) return page(res, 422, appFormPage({ ...shared, app: { ...current, name: form.get("name") ?? "", appId: form.get("app_id") ?? "", loginConfigId: form.get("login_config_id") ?? "" }, errors: appErrors(out.errors) }));
-      return redirect(res, `${BASE}/settings?m=apps.saved#apps`);
+      return redirect(res, `${BASE}/settings/apps?m=apps.saved`);
     }
     if ((m = path.match(/^\/settings\/apps\/(\d+)\/delete$/)) && get) {
       const current = appRows().find((a) => a.id === Number(m[1]));
@@ -443,16 +552,29 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if ((m = path.match(/^\/settings\/apps\/(\d+)\/delete$/)) && form) {
       const out = apps.remove(m[1], who(req));
-      return redirect(res, `${BASE}/settings?${out.ok ? "m=apps.removed" : out.reason === "in_use" ? "e=apps.in_use" : ""}#apps`);
+      return redirect(res, `${BASE}/settings/apps${out.ok ? "?m=apps.removed" : out.reason === "in_use" ? "?e=apps.in_use" : ""}`);
     }
 
-    // ---------- security ----------
-    if (path === "/security" && get) return showSecurity(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, historyPage: url.searchParams.get("h") });
-    if (path === "/security/password" && form) {
+    // ---------- my account ----------
+    if (path === "/account" && get) return showAccount(res, session, { flash: flashOf(url) });
+    // Language and theme: kept for the user, and copied to cookies for the sign-in page.
+    if (path === "/account/preferences" && form) {
+      const theme = String(form.get("theme") ?? "auto");
+      const lang = String(form.get("lang") ?? "");
+      if (!THEMES.includes(theme) || (lang && !validLang(lang))) return showAccount(res, session, { error: t.settings.err.invalid }, 422);
+      store.updateUser(me.id, { theme: theme === "auto" ? null : theme, lang: lang || null }, now());
+      return redirect(res, `${BASE}/account?m=account.saved`, { "Set-Cookie": userPrefCookies(req, { theme, lang }) });
+    }
+    // The menu folded to its icons or open: only a cookie, then back to the page the button was on.
+    if (path === "/account/sidebar" && form) {
+      const folded = form.get("nav") === "folded";
+      return redirect(res, safeBack(form.get("back")) ?? BASE, { "Set-Cookie": prefCookie(req, "nav", folded ? "folded" : null) });
+    }
+    if (path === "/account/password" && form) {
       const next = String(form.get("new") ?? "");
       const errors = {};
       const mine = { name: me.username };
-      if (auth.blockedFor(req, "password", mine)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "password", mine) }) }, 429);
+      if (auth.blockedFor(req, "password", mine)) return showAccount(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "password", mine) }) }, 429);
       const currentOk = await auth.checkPassword(req, me, String(form.get("current") ?? ""));
       if (!stillAllowed(session, req.method, path)) return forbidden(res);
       if (!currentOk) {
@@ -460,18 +582,18 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         errors.current = t.security.err.current;
       } else if (next.length < PASSWORD_MIN || next.length > 256) errors.new = fill(t.security.err.short, { min: PASSWORD_MIN });
       else if (next !== String(form.get("confirm") ?? "")) errors.confirm = t.security.err.confirm;
-      if (Object.keys(errors).length) return showSecurity(res, session, { errors }, 422);
+      if (Object.keys(errors).length) return showAccount(res, session, { errors }, 422);
       await auth.setPassword(me.id, next);
       if (!stillAllowed(session, req.method, path)) return forbidden(res);
       auth.endOthers(session);
       record(req, "auth.password_changed");
       log("panel", { decision: "password_changed" });
-      return redirect(res, `${BASE}/security?m=security.password`);
+      return redirect(res, `${BASE}/account?m=security.password`);
     }
     const second = { userId: me.id };
-    if (path === "/security/recovery" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.newRecovery()) : redirect(res, `${BASE}/security`);
-    if (path === "/security/recovery" && form) {
-      if (auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
+    if (path === "/account/recovery" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.newRecovery()) : redirect(res, `${BASE}/account`);
+    if (path === "/account/recovery" && form) {
+      if (auth.blockedFor(req, "second", second)) return showAccount(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
       if (!auth.totp.check(me.id, form.get("code"))) {
         auth.fail(req, "second", second);
         return ask(res, session, asks.newRecovery({ recoveryCode: t.login2.wrong }), 422, { error: t.login2.wrong });
@@ -479,9 +601,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       record(req, "auth.recovery_new");
       return page(res, 200, recoveryCodesPage({ ...view(session), codes: auth.totp.newRecoveryCodes(me.id) }));
     }
-    if (path === "/security/authenticator" && form) {
+    if (path === "/account/authenticator" && form) {
       const mine = { name: me.username };
-      if (auth.blockedFor(req, "password", mine) || auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: Math.max(auth.blockedFor(req, "password", mine), auth.blockedFor(req, "second", second)) }) }, 429);
+      if (auth.blockedFor(req, "password", mine) || auth.blockedFor(req, "second", second)) return showAccount(res, session, { error: fill(t.login.limited, { minutes: Math.max(auth.blockedFor(req, "password", mine), auth.blockedFor(req, "second", second)) }) }, 429);
       // Turning it on takes the password. Moving to another app takes the password and a code of the current one.
       const on = auth.totp.enabled(me.id);
       const passwordOk = await auth.checkPassword(req, me, String(form.get("password") ?? ""));
@@ -490,14 +612,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const ok = passwordOk && (!on || auth.totp.check(me.id, form.get("code")));
       if (!ok) {
         if (passwordOk) auth.fail(req, "second", second);
-        return showSecurity(res, session, { errors: { replace: on ? t.security.err.replace : t.security.err.current } }, 422);
+        return showAccount(res, session, { errors: { replace: on ? t.security.err.replace : t.security.err.current } }, 422);
       }
       auth.totp.forgetPending(me.id); // a secret somebody else may have looked at is never offered again
       return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll", me.id) });
     }
-    if (path === "/security/two-step/off" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.twoStepOff()) : redirect(res, `${BASE}/security`);
-    if (path === "/security/two-step/off" && form) {
-      if (auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
+    if (path === "/account/two-step/off" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.twoStepOff()) : redirect(res, `${BASE}/account`);
+    if (path === "/account/two-step/off" && form) {
+      if (auth.blockedFor(req, "second", second)) return showAccount(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
       const passwordOk = auth.totp.enabled(me.id) && (await auth.checkPassword(req, me, String(form.get("password") ?? "")));
       if (!stillAllowed(session, req.method, path)) return forbidden(res);
       const ok = passwordOk && auth.totp.check(me.id, form.get("code"));
@@ -508,27 +630,27 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       auth.totp.disable(me.id);
       record(req, "auth.totp_disabled");
       log("panel", { level: "warn", decision: "totp_disabled" });
-      return redirect(res, `${BASE}/security?m=security.off`);
+      return redirect(res, `${BASE}/account?m=security.off`);
     }
-    if (path === "/security/sessions/others" && get) return ask(res, session, asks.closeOthers());
-    if (path === "/security/sessions/others" && form) {
+    if (path === "/account/sessions/others" && get) return ask(res, session, asks.closeOthers());
+    if (path === "/account/sessions/others" && form) {
       if (auth.endOthers(session)) record(req, "auth.sessions_closed");
-      return redirect(res, `${BASE}/security?m=security.others`);
+      return redirect(res, `${BASE}/account?m=security.others`);
     }
-    if ((m = path.match(/^\/security\/sessions\/([0-9a-f]{16})\/delete$/)) && get) {
+    if ((m = path.match(/^\/account\/sessions\/([0-9a-f]{16})\/delete$/)) && get) {
       const mine = m[1] === session.idHash.slice(0, 16);
       return mine || auth.sessions(me.id).some((x) => x.key === m[1]) ? ask(res, session, asks.closeSession(m[1], mine)) : notFound(res);
     }
-    if ((m = path.match(/^\/security\/sessions\/([0-9a-f]{16})\/delete$/)) && form) {
+    if ((m = path.match(/^\/account\/sessions\/([0-9a-f]{16})\/delete$/)) && form) {
       if (m[1] === session.idHash.slice(0, 16)) return logout(req, res, session);
       // Only one of this user's own sessions: a key of somebody else's matches nothing here.
       if (auth.endByKey(me.id, m[1])) record(req, "auth.session_closed");
-      return redirect(res, `${BASE}/security?m=security.session`);
+      return redirect(res, `${BASE}/account?m=security.session`);
     }
 
     // ---------- users (administrators only, see ACCESS) ----------
-    if (path === "/users" && get) return showUsers(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, page: url.searchParams.get("page") });
-    if (path === "/users" && form) {
+    if (path === "/settings/users" && get) return showUsers(res, session, { flash: flashOf(url), page: url.searchParams.get("page") });
+    if (path === "/settings/users" && form) {
       const typed = { username: cleanUsername(form.get("username")), role: String(form.get("role") ?? "") };
       const password = String(form.get("password") ?? "");
       const errors = {};
@@ -546,21 +668,21 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!stillAllowed(session, req.method, path)) return forbidden(res);
       const out = users.add({ username: typed.username, role: typed.role, hash });
       if (!out.ok) return showUsers(res, session, { typed, errors: { username: t.users.err[out.reason] ?? t.users.err.username }, error: t.settings.notSaved }, 422);
-      record(req, "users.created", { name: typed.username, role: t.users.roles[typed.role] });
+      record(req, "users.created", { name: typed.username, role: typed.role });
       log("panel", { decision: "user_created", role: typed.role });
-      return redirect(res, `${BASE}/users?m=users.added`);
+      return redirect(res, `${BASE}/settings/users?m=users.added`);
     }
-    if ((m = path.match(/^\/users\/(\d+)(?:\/([a-z-]+))?$/))) {
+    if ((m = path.match(/^\/settings\/users\/(\d+)(?:\/([a-z-]+))?$/))) {
       const target = store.user(m[1]);
       if (!target) return notFound(res);
       const action = m[2] ?? null;
       const meTotp = auth.totp.enabled(me.id);
       const self = target.id === me.id;
-      if (!action) return get ? showUser(res, session, target, { flash: FLASH[url.searchParams.get("m")] ?? null, error: ERR[url.searchParams.get("e")] ?? null }) : notFound(res);
+      if (!action) return get ? showUser(res, session, target, { flash: flashOf(url), error: errorOf(url) }) : notFound(res);
       // Every action on a user asks first, with the acting administrator's own password; an unknown one is not a page.
       const question = USER_ACTIONS[action];
       if (!question) return notFound(res);
-      // Another administrator's password and second step are reset here; one's own, in Seguridad.
+      // Another administrator's password and second step are reset here; one's own, in Mi cuenta.
       if (self && (action === "password" || action === "two-step")) return showUser(res, session, target, { error: t.users.err.self }, 409);
       if (get) return ask(res, session, question(target, meTotp));
       const again = (errors, status = 422) => ask(res, session, question(target, meTotp, errors), status, { error: errors.me ?? Object.values(errors)[0] });
@@ -573,12 +695,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const proof = await reauth(req, session, form, path);
       if (proof?.denied) return forbidden(res);
       if (proof) return again({ me: proof.error }, proof.status);
-      const done = (to = `${BASE}/users/${target.id}?m=users.saved`) => (self ? logout(req, res, session) : redirect(res, to));
+      const done = (to = `${BASE}/settings/users/${target.id}?m=users.saved`) => (self ? logout(req, res, session) : redirect(res, to));
       const refused = (out) => showUser(res, session, store.user(target.id) ?? target, { error: t.users.err[out.reason] ?? t.users.err.last_admin }, 409);
       if (action === "enable") {
         users.setDisabled(target.id, false);
         record(req, "users.enabled", { name: target.username });
-        return redirect(res, `${BASE}/users/${target.id}?m=users.saved`);
+        return redirect(res, `${BASE}/settings/users/${target.id}?m=users.saved`);
       }
       if (action === "disable") {
         const out = users.setDisabled(target.id, true);
@@ -590,7 +712,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         const role = String(form.get("role") ?? "");
         const out = users.setRole(target.id, role);
         if (!out.ok) return refused(out);
-        record(req, "users.role", { name: target.username, role: t.users.roles[role] });
+        record(req, "users.role", { name: target.username, role });
         return done();
       }
       if (action === "password") {
@@ -609,7 +731,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const out = users.remove(target.id);
       if (!out.ok) return refused(out);
       record(req, "users.deleted", { name: target.username });
-      return done(`${BASE}/users?m=users.deleted`);
+      return done(`${BASE}/settings/users?m=users.deleted`);
     }
 
     return notFound(res);
@@ -617,15 +739,18 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
   function logout(req, res, session) {
     log("panel", { decision: "logout" });
-    return redirect(res, `${BASE}/login`, { "Set-Cookie": auth.end(req, session), "Clear-Site-Data": '"cookies", "storage", "cache"' });
+    // The session cookie is ended by name. Clear-Site-Data leaves the other cookies alone: they only hold the theme
+    // and the language, and the sign-in page that comes next should keep them.
+    return redirect(res, `${BASE}/login`, { "Set-Cookie": auth.end(req, session), "Clear-Site-Data": '"storage", "cache"' });
   }
 
   // Where a session that is not the panel yet must be: the code, the authenticator setup, or a new password.
   const HOME = { pending: "/login/code", enroll: "/setup", change: "/password" };
   // After both steps: the panel, or first a password of one's own when somebody else chose the current one.
+  // The session cookie, and the copies of the user's theme and language for the next sign-in page.
   const afterSignIn = (req, user) => {
     store.updateUser(user.id, { last_login: now() }, now());
-    return auth.begin(req, user.must_change ? "change" : "full", user.id);
+    return [auth.begin(req, user.must_change ? "change" : "full", user.id), ...userPrefCookies(req, user)];
   };
 
   // Between the password and the panel: the code of the authenticator app, setting that app up, or replacing a
@@ -642,7 +767,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     } else if (req.method !== "GET") return notFound(res);
     if (path === "/logout" && form) return logout(req, res, session);
     // Leaving the setup: only a full session starts one, so it goes back to being one.
-    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/security`, { "Set-Cookie": auth.begin(req, "full", user.id) });
+    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/account`, { "Set-Cookie": auth.begin(req, "full", user.id) });
     if (path !== home && !(path === "/login/recovery" && session.stage === "pending" && form)) return redirect(res, `${BASE}${home}`);
 
     if (session.stage === "change") {
@@ -683,7 +808,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       record(req, recovery ? "auth.recovery_used" : "auth.login", recovery ? { left: auth.totp.recoveryLeft(user.id) } : {});
       log("panel", { decision: "login", second_step: recovery ? "recovery_code" : "totp" });
       const cookie = afterSignIn(req, user);
-      return redirect(res, user.must_change ? `${BASE}/password` : recovery ? `${BASE}/security` : BASE, { "Set-Cookie": cookie });
+      return redirect(res, user.must_change ? `${BASE}/password` : recovery ? `${BASE}/account` : BASE, { "Set-Cookie": cookie });
     }
 
     const pending = auth.totp.pending(user.id);
@@ -736,13 +861,38 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     return redirect(res, user.must_change ? `${BASE}/password` : BASE, { "Set-Cookie": afterSignIn(req, user) });
   }
 
+  // A request, with its session (or none), inside its request context.
+  async function route(req, res, url, session) {
+    if (!session) {
+      if (url.pathname === `${BASE}/login`) {
+        try {
+          return await login(req, res);
+        } catch (e) {
+          if (!(e instanceof Busy)) throw e;
+          return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true }), { "Retry-After": "5" });
+        }
+      }
+      return redirect(res, `${BASE}/login`);
+    }
+    // Whoever this session belongs to, for the history.
+    req.actor = { id: session.user.id, username: session.user.username };
+    try {
+      return await (session.stage === "full" ? signedIn(req, res, url, session) : halfway(req, res, url, session));
+    } catch (e) {
+      if (!(e instanceof Busy)) throw e;
+      return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true }), { "Retry-After": "5" });
+    }
+  }
+
   return {
     enabled: () => auth.enabled(),
     auth,
     users,
     cleanUp: () => auth.cleanUp(),
-    // A small page in the panel's look, for the login callback.
+    // A small page in the panel's look. Called inside inContext(), so it has the viewer's language and theme.
     message: (res, status, opts) => page(res, status, messagePage(opts)),
+    // Runs `work` with the request's language, theme and menu, as the panel's own pages are.
+    inContext: (req, work) => withRequest(contextFor(req, null, auth.session(req)), work),
     async handle(req, res, url) {
       if (url.pathname.startsWith(`${BASE}/assets/`)) {
         const name = url.pathname.slice(`${BASE}/assets/`.length);
@@ -752,25 +902,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       }
       auth.visitor(req); // notes a proxy header that TRUST_PROXY does not trust, for the warning on Ajustes
       const session = auth.session(req);
-      if (!session) {
-        if (url.pathname === `${BASE}/login`) {
-          try {
-            return await login(req, res);
-          } catch (e) {
-            if (!(e instanceof Busy)) throw e;
-            return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true }), { "Retry-After": "5" });
-          }
-        }
-        return redirect(res, `${BASE}/login`);
-      }
-      // Whoever this session belongs to, for the history.
-      req.actor = { id: session.user.id, username: session.user.username };
-      try {
-        return await (session.stage === "full" ? signedIn(req, res, url, session) : halfway(req, res, url, session));
-      } catch (e) {
-        if (!(e instanceof Busy)) throw e;
-        return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true }), { "Retry-After": "5" });
-      }
+      return withRequest(contextFor(req, url, session), () => route(req, res, url, session));
     },
   };
 }

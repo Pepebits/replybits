@@ -128,11 +128,11 @@ test("security page: changing the password needs the current one and closes the 
   await p.login();
   assert.equal(p.app.store.sessions().length, 2);
   const next = "a-much-better-password";
-  assert.equal((await p.post("/panel/security/password", { current: "nope-nope-nope", new: next, confirm: next })).status, 422);
-  assert.equal((await p.post("/panel/security/password", { current: PASSWORD, new: "short", confirm: "short" })).status, 422);
-  assert.equal((await p.post("/panel/security/password", { current: PASSWORD, new: next, confirm: next + "x" })).status, 422);
-  const ok = await p.post("/panel/security/password", { current: PASSWORD, new: next, confirm: next });
-  assert.equal(ok.location, "/panel/security?m=security.password");
+  assert.equal((await p.post("/panel/account/password", { current: "nope-nope-nope", new: next, confirm: next })).status, 422);
+  assert.equal((await p.post("/panel/account/password", { current: PASSWORD, new: "short", confirm: "short" })).status, 422);
+  assert.equal((await p.post("/panel/account/password", { current: PASSWORD, new: next, confirm: next + "x" })).status, 422);
+  const ok = await p.post("/panel/account/password", { current: PASSWORD, new: next, confirm: next });
+  assert.equal(ok.location, "/panel/account?m=security.password");
   assert.equal((await p.request("/panel", { headers: { Cookie: other } })).status, 303);
   assert.equal((await p.request("/panel")).status, 200);
   p.dropCookie();
@@ -148,19 +148,19 @@ test("security page: sessions are listed and closed one by one, and new recovery
   const first = p.cookie();
   p.dropCookie();
   await p.login();
-  const page = (await p.request("/panel/security")).text;
+  const page = (await p.request("/panel/account")).text;
   assert.ok(page.includes("esta sesión"));
-  const keys = [...new Set([...page.matchAll(/\/panel\/security\/sessions\/([0-9a-f]{16})\/delete/g)].map((m) => m[1]))];
+  const keys = [...new Set([...page.matchAll(/\/panel\/account\/sessions\/([0-9a-f]{16})\/delete/g)].map((m) => m[1]))];
   assert.equal(keys.length, 2);
   assert.equal(page.includes(p.cookie().split("=")[1]), false); // the page never carries a session id
   const mine = p.app.panel.auth.sessions(adminId(p)).find((s) => s.lastSeen === Math.max(...p.app.panel.auth.sessions(adminId(p)).map((x) => x.lastSeen))).key;
-  await p.post(`/panel/security/sessions/${keys.find((k) => k !== mine)}/delete`);
+  await p.post(`/panel/account/sessions/${keys.find((k) => k !== mine)}/delete`);
   assert.equal((await p.request("/panel", { headers: { Cookie: first } })).status, 303);
   assert.equal((await p.request("/panel")).status, 200);
 
   const before = p.state.recovery[0];
-  assert.equal((await p.post("/panel/security/recovery", { code: "000000" })).status, 422);
-  const fresh = await p.post("/panel/security/recovery", { code: p.code() });
+  assert.equal((await p.post("/panel/account/recovery", { code: "000000" })).status, 422);
+  const fresh = await p.post("/panel/account/recovery", { code: p.code() });
   assert.equal(fresh.status, 200);
   const codes = [...fresh.text.matchAll(/<li>([0-9a-f]{5}-[0-9a-f]{5})<\/li>/g)].map((m) => m[1]);
   assert.equal(codes.length, 10);
@@ -173,11 +173,11 @@ test("security page: another authenticator app needs the password and a code, an
   const p = await panel(t);
   await p.login();
   const old = p.state.secret;
-  assert.equal((await p.post("/panel/security/authenticator", { password: PASSWORD, code: "000000" })).status, 422);
-  assert.equal((await p.post("/panel/security/authenticator", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
-  const go = await p.post("/panel/security/authenticator", { password: PASSWORD, code: p.code() });
+  assert.equal((await p.post("/panel/account/authenticator", { password: PASSWORD, code: "000000" })).status, 422);
+  assert.equal((await p.post("/panel/account/authenticator", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
+  const go = await p.post("/panel/account/authenticator", { password: PASSWORD, code: p.code() });
   assert.equal(go.location, "/panel/setup");
-  assert.equal((await p.request("/panel/rules")).location, "/panel/setup"); // not the panel until the new app proves itself
+  assert.equal((await p.request("/panel/automations")).location, "/panel/setup"); // not the panel until the new app proves itself
   const page = (await p.request("/panel/setup")).text;
   const next = page.match(/class="secret mono">([A-Z2-7 ]+)</)[1].replaceAll(" ", "");
   assert.notEqual(next, old);
@@ -231,7 +231,7 @@ test("PANEL_PASSWORD sets the first password, and only a new value replaces the 
   const p = await panel(t, { dbPath: path });
   await p.login();
   const mine = "changed-in-the-panel-1";
-  await p.post("/panel/security/password", { current: PASSWORD, new: mine, confirm: mine });
+  await p.post("/panel/account/password", { current: PASSWORD, new: mine, confirm: mine });
   p.app.server.close();
   p.app.store.close();
 
@@ -288,8 +288,8 @@ test("settings page: saves, never sends a secret back, and writes the history wi
   const secret = "hook-secret-0123456789abcdef";
   const bot = "123456789:AAEabcdefghijklmnopqrstuvwxyz012345";
   const saved = await p.post("/panel/settings/notify", { notifyWebhookUrl: "https://hooks.example.test/in", notifyWebhookSecret: secret, telegramBotToken: bot, telegramChatId: "-100123456" });
-  assert.equal(saved.location, "/panel/settings?m=settings.saved#notify");
-  const page = (await p.request("/panel/settings")).text;
+  assert.equal(saved.location, "/panel/settings/notifications?m=settings.saved#notify");
+  const page = (await p.request("/panel/settings/notifications")).text;
   assert.ok(page.includes('value="https://hooks.example.test/in"'));
   assert.ok(page.includes("termina en …cdef"));
   for (const hidden of [secret, bot, SECRET, "verify-me-please", p.state.secret]) assert.equal(page.includes(hidden), false);
@@ -376,7 +376,7 @@ test("apps page: add, edit keeping the secrets, refuse a bad one, remove", async
   assert.equal(bad.status, 422);
   assert.ok(bad.text.includes("Debe ser un número") && bad.text.includes("Mínimo 16 caracteres"));
   assert.equal(bad.text.includes("short"), false);
-  assert.equal((await p.post("/panel/settings/apps", SECOND)).location, "/panel/settings?m=apps.saved#apps");
+  assert.equal((await p.post("/panel/settings/apps", SECOND)).location, "/panel/settings/apps?m=apps.saved");
   assert.equal((await p.post("/panel/settings/apps", { ...SECOND, app_id: "999999" })).status, 422); // same name
   const id = p.app.apps.list()[1].id;
   const form = (await p.request(`/panel/settings/apps/${id}`)).text;
@@ -386,7 +386,7 @@ test("apps page: add, edit keeping the secrets, refuse a bad one, remove", async
   assert.deepEqual([p.app.apps.get(id).name, p.app.apps.get(id).app_secret, p.app.apps.get(id).verify_token], ["tienda 2", SECOND.app_secret, SECOND.verify_token]);
   const accounts = (await p.request("/panel/accounts")).text;
   assert.ok(accounts.includes("A la app «tienda 2» le falta: Login configuration ID."));
-  assert.equal((await p.post(`/panel/settings/apps/${id}/delete`)).location, "/panel/settings?m=apps.removed#apps");
+  assert.equal((await p.post(`/panel/settings/apps/${id}/delete`)).location, "/panel/settings/apps?m=apps.removed");
   assert.equal(p.app.apps.list().length, 1);
   assert.deepEqual(p.app.store.events().filter((e) => e.kind.startsWith("apps.")).map((e) => e.kind).reverse(), ["apps.added", "apps.changed", "apps.removed"]);
   p.app.store.close();
@@ -401,7 +401,7 @@ test("without any Meta app every webhook is refused and the panel says what to d
   assert.equal(res.status, 401);
   assert.equal((await fetch(`${p.base}/webhook?hub.mode=subscribe&hub.challenge=1&hub.verify_token=`)).status, 403);
   await p.login();
-  assert.ok((await p.request("/panel/settings")).text.includes("Todavía no hay ninguna app de Meta."));
+  assert.ok((await p.request("/panel/settings/apps")).text.includes("Todavía no hay ninguna app de Meta."));
   assert.ok((await p.request("/panel/accounts")).text.includes("Antes de conectar una cuenta hay que añadir una app de Meta."));
 });
 
@@ -500,13 +500,13 @@ test("error reporting page: the DSN is saved sealed, the test button says how it
   const fetch = errorFetch();
   const p = await panel(t, { fetch });
   await p.login();
-  assert.ok((await p.request("/panel/settings")).text.includes("Desactivado"));
+  assert.ok((await p.request("/panel/settings/notifications")).text.includes("Desactivado"));
   assert.equal((await p.post("/panel/settings/errors", { errorDsn: "not a dsn" })).status, 422);
-  assert.equal((await p.post("/panel/settings/errors", { errorDsn: DSN })).location, "/panel/settings?m=settings.saved#errors");
-  const page = (await p.request("/panel/settings")).text;
+  assert.equal((await p.post("/panel/settings/errors", { errorDsn: DSN })).location, "/panel/settings/notifications?m=settings.saved#errors");
+  const page = (await p.request("/panel/settings/notifications")).text;
   assert.ok(page.includes("Activo") && page.includes("Enviar un evento de prueba"));
   assert.equal(page.includes("abc123publickey"), false);
-  assert.equal((await p.post("/panel/settings/errors/test")).location, "/panel/settings?m=errors.sent#errors");
+  assert.equal((await p.post("/panel/settings/errors/test")).location, "/panel/settings/notifications?m=errors.sent#errors");
   assert.equal(fetch.events().at(-1).tags.event, "test");
   await p.post("/panel/settings/errors", { errorDsn: "", clear_errorDsn: "1" });
   assert.equal(p.app.reporter.enabled(), false);
@@ -567,7 +567,7 @@ test("wrong codes lock the second step for everybody with the password, longer e
 test("a setup page somebody looked at and left is worthless: starting again gives a new secret", async (t) => {
   const p = await panel(t);
   const start = async () => {
-    await p.post("/panel/security/authenticator", { password: PASSWORD });
+    await p.post("/panel/account/authenticator", { password: PASSWORD });
     return (await p.request("/panel/setup")).text;
   };
   const secretOf = (page) => page.match(/class="secret mono">([A-Z2-7 ]+)</)[1];
@@ -581,18 +581,18 @@ test("a setup page somebody looked at and left is worthless: starting again give
 test("turning the second step off takes the password and a code, and is written down", async (t) => {
   const p = await panel(t);
   await p.login();
-  assert.equal((await p.post("/panel/security/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
-  assert.equal((await p.post("/panel/security/two-step/off", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
+  assert.equal((await p.post("/panel/account/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
+  assert.equal((await p.post("/panel/account/two-step/off", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
   assert.equal(p.app.panel.auth.totp.enabled(adminId(p)), true);
-  const off = await p.post("/panel/security/two-step/off", { password: PASSWORD, code: p.code() });
-  assert.equal(off.location, "/panel/security?m=security.off");
+  const off = await p.post("/panel/account/two-step/off", { password: PASSWORD, code: p.code() });
+  assert.equal(off.location, "/panel/account?m=security.off");
   assert.equal((await p.request("/panel")).status, 200); // the session that asked stays
   assert.equal(p.app.panel.auth.totp.useRecoveryCode(adminId(p), p.state.recovery[0]), false);
   assert.ok(p.app.store.events().some((e) => e.kind === "auth.totp_disabled"));
   p.dropCookie();
   assert.equal((await p.password()).location, "/panel"); // password alone again
   // Off, the form to turn it off does nothing even with the password.
-  assert.equal((await p.post("/panel/security/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
+  assert.equal((await p.post("/panel/account/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
 });
 
 test("recovery codes are kept as keyed hashes, useless without the master key", async (t) => {

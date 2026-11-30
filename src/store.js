@@ -118,7 +118,8 @@ const ADDED = {
   accounts: { app_id: "INTEGER" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
   sessions: { user_id: "INTEGER" },
-  users: { must_change_until: "INTEGER" },
+  // theme: light | dark | auto, NULL meaning auto. lang: a panel language, NULL meaning the installation's.
+  users: { must_change_until: "INTEGER", theme: "TEXT", lang: "TEXT" },
   recovery_codes: { user_id: "INTEGER" },
   events: { user_id: "INTEGER", username: "TEXT" },
 };
@@ -484,7 +485,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       ),
     // Only these columns can be changed, one call at a time.
     updateUser(id, fields, now) {
-      const allowed = ["password", "role", "disabled", "must_change", "must_change_until", "totp_secret", "totp_pending", "totp_last_step", "last_login"];
+      const allowed = ["password", "role", "disabled", "must_change", "must_change_until", "totp_secret", "totp_pending", "totp_last_step", "last_login", "theme", "lang"];
       const keys = Object.keys(fields).filter((k) => allowed.includes(k));
       if (!keys.length) return false;
       return db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => fields[k]), now, Number(id)).changes > 0;

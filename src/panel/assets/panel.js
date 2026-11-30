@@ -2,6 +2,19 @@
 (() => {
   "use strict";
 
+  // Old links to a block of Ajustes or of Seguridad (#apps, #notify, #history...) go to the tab that holds it now.
+  // The server never sees a #fragment, so this is the one move it cannot make; without this script the link lands
+  // on the first tab, with every tab in sight.
+  const MOVED = {
+    "/panel/settings": { apps: "/panel/settings/apps", notify: "/panel/settings/notifications#notify", errors: "/panel/settings/notifications#errors", retention: "/panel/settings/log" },
+    "/panel/account": { history: "/panel/settings/history" },
+  };
+  const to = MOVED[location.pathname]?.[location.hash.slice(1)];
+  if (to) location.replace(to);
+
+  // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
+  document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
   // Dates arrive in UTC: show them in the reader's own time zone.
   const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
   for (const el of document.querySelectorAll("time[datetime]")) {
@@ -42,13 +55,15 @@
     }
   }
 
-  // Escape hides the tooltip of an icon button without moving the pointer or the focus. It comes back on the next one.
+  // Escape hides the tooltip of an icon button, or of the folded menu, without moving the pointer or the focus. It
+  // comes back on the next one.
+  const TIPPED = ".btn-icon, .folded .side a, .folded .side button";
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    for (const b of document.querySelectorAll(".btn-icon:hover, .btn-icon:focus-visible")) b.dataset.tipOff = "";
+    for (const b of document.querySelectorAll(TIPPED)) if (b.matches(":hover, :focus-visible")) b.dataset.tipOff = "";
   });
   const tipBack = (e) => {
-    if (e.target instanceof Element && e.target.matches(".btn-icon")) delete e.target.dataset.tipOff;
+    if (e.target instanceof Element && e.target.matches(TIPPED)) delete e.target.dataset.tipOff;
   };
   document.addEventListener("focusout", tipBack);
   document.addEventListener("pointerleave", tipBack, true);

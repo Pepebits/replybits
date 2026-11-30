@@ -91,7 +91,7 @@ When an Instagram account cannot go through your first app, for example because 
 
 ## 8. Try it
 
-1. Create a rule under **Reglas**, or try your keyword in **Simulador**.
+1. Create an automation under **Automatizaciones**, or try your keyword in **Simulador**.
 2. From **another** Instagram account, comment the keyword on one of your posts. Your own comments are never answered.
 3. **Registro** shows the comment within seconds, with the decision. With `DRY_RUN=true` it says *Simulado*.
 4. Set `DRY_RUN=false`, recreate the container, and comment again from the other account.

@@ -12,11 +12,11 @@ const RULE = { name: "demo", account_id: "", keywords: "DEMO\ninfo ya", media_id
 
 test("panel: every page asks for the session, and assets are the only thing served without it", async (t) => {
   const p = await panel(t);
-  for (const path of ["/panel", "/panel/accounts", "/panel/rules", "/panel/log", "/panel/simulator", "/panel/rules/1"]) {
+  for (const path of ["/panel", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/automations/1"]) {
     const res = await p.request(path);
     assert.deepEqual([res.status, res.location], [303, "/panel/login"], path);
   }
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: RULE })).status, 303);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: RULE })).status, 303);
   assert.equal(p.app.store.rules().length, 0);
   assert.equal((await p.request("/panel/assets/panel.css")).status, 200);
   // Nothing outside the list of assets can be read through that path.
@@ -46,16 +46,16 @@ test("panel: the second step is off until the owner turns it on, and the panel s
   const home = await p.request("/panel");
   assert.match(home.text, /<h1>Resumen<\/h1>/);
   assert.ok(home.text.includes("Es muy recomendable activarla."));
-  const security = (await p.request("/panel/security")).text;
+  const security = (await p.request("/panel/account")).text;
   assert.ok(security.includes("Desactivada") && security.includes("Activar la verificación en dos pasos"));
   assert.equal(security.includes("Códigos de recuperación sin usar"), false);
   // Turning it on asks for the password. Leaving the setup halfway changes nothing.
-  assert.equal((await p.post("/panel/security/authenticator", { password: "nope-nope-nope" })).status, 422);
-  assert.equal((await p.post("/panel/security/authenticator", { password: PASSWORD })).location, "/panel/setup");
-  assert.equal((await p.request("/panel/rules")).location, "/panel/setup");
+  assert.equal((await p.post("/panel/account/authenticator", { password: "nope-nope-nope" })).status, 422);
+  assert.equal((await p.post("/panel/account/authenticator", { password: PASSWORD })).location, "/panel/setup");
+  assert.equal((await p.request("/panel/automations")).location, "/panel/setup");
   const setup = (await p.request("/panel/setup")).text;
   const back = await p.request("/panel/setup/cancel", { method: "POST", form: { csrf: p.field(setup, "csrf") } });
-  assert.equal(back.location, "/panel/security");
+  assert.equal(back.location, "/panel/account");
   assert.equal((await p.request("/panel")).status, 200);
   assert.equal(p.app.panel.auth.totp.enabled(adminId(p)), false);
 
@@ -113,8 +113,8 @@ test("panel: a recovery code opens the panel once", async (t) => {
   };
   assert.equal((await use("00000-00000")).status, 401);
   const ok = await use(one.toUpperCase().replace("-", " "));
-  assert.deepEqual([ok.status, ok.location], [303, "/panel/security"]);
-  assert.ok((await p.request("/panel/security")).text.includes("Códigos de recuperación sin usar: 9 de 10."));
+  assert.deepEqual([ok.status, ok.location], [303, "/panel/account"]);
+  assert.ok((await p.request("/panel/account")).text.includes("Códigos de recuperación sin usar: 9 de 10."));
   assert.equal((await use(one)).status, 401);
   assert.ok(p.app.store.events().some((e) => e.kind === "auth.recovery_used" && e.args.left === 9));
 });
@@ -154,7 +154,10 @@ test("panel: logging out ends the session, even for a copy of the cookie", async
   const stolen = p.cookie();
   const out = await p.post("/panel/logout");
   assert.deepEqual([out.status, out.location], [303, "/panel/login"]);
-  assert.match(out.headers.get("clear-site-data"), /"cookies"/);
+  // The browser's storage and cache go; the cookies holding the theme and the language stay for the sign-in page.
+  assert.match(out.headers.get("clear-site-data"), /"storage", "cache"/);
+  assert.doesNotMatch(out.headers.get("clear-site-data"), /"cookies"/);
+  assert.match(out.headers.getSetCookie()[0], /^replybits=; .*Max-Age=0/);
   assert.equal((await p.request("/panel", { headers: { Cookie: stolen } })).status, 303);
 });
 
@@ -184,24 +187,24 @@ test("panel: a write without the session's CSRF token changes nothing", async (t
   const p = await panel(t);
   await p.login();
   const token = await p.csrf();
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: RULE })).status, 403);
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: token.slice(0, -2) + "xx" } })).status, 403);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: RULE })).status, 403);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: { ...RULE, csrf: token.slice(0, -2) + "xx" } })).status, 403);
   // The right token from another site is refused too.
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: token }, headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: token }, headers: { Origin: "https://evil.example" } })).status, 403);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: { ...RULE, csrf: token }, headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: { ...RULE, csrf: token }, headers: { Origin: "https://evil.example" } })).status, 403);
   assert.equal(p.app.store.rules().length, 0);
   // A token from another session does not work in this one.
   const other = await panel(t);
   await other.login();
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: await other.csrf() } })).status, 403);
-  assert.equal((await p.request("/panel/rules", { method: "POST", form: { ...RULE, csrf: token } })).status, 303);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: { ...RULE, csrf: await other.csrf() } })).status, 403);
+  assert.equal((await p.request("/panel/automations", { method: "POST", form: { ...RULE, csrf: token } })).status, 303);
   assert.equal(p.app.store.rules().length, 1);
 });
 
 test("panel: pages forbid framing, inline script and caching, and never show a token", async (t) => {
   const p = await panel(t);
   await p.login();
-  for (const path of ["/panel", "/panel/accounts", "/panel/rules", "/panel/log", "/panel/simulator"]) {
+  for (const path of ["/panel", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator"]) {
     const res = await p.request(path);
     assert.equal(res.status, 200, path);
     assert.match(res.headers.get("content-security-policy"), /default-src 'none'.*script-src 'self'.*frame-ancestors 'none'/);
@@ -218,7 +221,7 @@ test("panel: pages forbid framing, inline script and caching, and never show a t
 test("rules: create, edit, switch off and delete from the panel", async (t) => {
   const p = await panel(t);
   await p.login();
-  assert.deepEqual([(await p.post("/panel/rules", RULE)).location], ["/panel/rules?m=rules.created"]);
+  assert.deepEqual([(await p.post("/panel/automations", RULE)).location], ["/panel/automations?m=rules.created"]);
   const [rule] = p.app.store.rules();
   assert.deepEqual(
     { ...rule, id: 0, updated_at: 0 },
@@ -237,8 +240,8 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       updated_at: 0,
     },
   );
-  const list = await p.request("/panel/rules?m=rules.created");
-  assert.match(list.text, /role="status">Regla creada\./);
+  const list = await p.request("/panel/automations?m=rules.created");
+  assert.match(list.text, /role="status">Automatización creada\./);
   assert.match(list.text, /<span class="chip">info ya<\/span>/);
 
   // The queue uses the new rule at once.
@@ -246,32 +249,32 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
   await p.app.processor.tick();
   assert.equal(p.app.fetch.messages()[0].body.message.text, RULE.dm_text);
 
-  const form = await p.request(`/panel/rules/${rule.id}`);
+  const form = await p.request(`/panel/automations/${rule.id}`);
   assert.match(form.text, /name="name" required maxlength="80" autocomplete="off" value="demo"/);
-  assert.equal((await p.post(`/panel/rules/${rule.id}`, { ...RULE, name: "demo 2", account_id: ACCOUNT, media_id: "M1", dm_text: "Nuevo texto", enabled: "" })).location, "/panel/rules?m=rules.saved");
+  assert.equal((await p.post(`/panel/automations/${rule.id}`, { ...RULE, name: "demo 2", account_id: ACCOUNT, media_id: "M1", dm_text: "Nuevo texto", enabled: "" })).location, "/panel/automations?m=rules.saved");
   const edited = p.app.store.rule(rule.id);
   assert.deepEqual([edited.name, edited.account_id, edited.media_id, edited.dm_text, edited.enabled], ["demo 2", ACCOUNT, "M1", "Nuevo texto", false]);
   assert.equal(p.app.getRules().length, 0); // switched off: out of the matching
 
-  assert.equal((await p.post(`/panel/rules/${rule.id}/toggle`)).status, 303);
+  assert.equal((await p.post(`/panel/automations/${rule.id}/toggle`)).status, 303);
   assert.equal(p.app.store.rule(rule.id).enabled, true);
-  assert.equal((await p.post(`/panel/rules/${rule.id}/delete`)).location, "/panel/rules?m=rules.deleted");
+  assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).location, "/panel/automations?m=rules.deleted");
   assert.equal(p.app.store.rules().length, 0);
-  assert.equal((await p.request(`/panel/rules/${rule.id}`)).status, 404);
-  assert.equal((await p.post(`/panel/rules/${rule.id}/delete`)).status, 404);
+  assert.equal((await p.request(`/panel/automations/${rule.id}`)).status, 404);
+  assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).status, 404);
 });
 
 test("rules: several messages with weights are saved, shown with their chance, and validated", async (t) => {
   const p = await panel(t);
   await p.login();
   const many = { ...RULE, dm_text: ["Hola, aqui tienes", "", "Buenas! Tu enlace"], dm_weight: ["3", "1", "1"], public_reply: ["Enviado", "Mira tu buzon"], public_weight: ["1", "4"] };
-  assert.equal((await p.post("/panel/rules", many)).status, 303);
+  assert.equal((await p.post("/panel/automations", many)).status, 303);
   const [rule] = p.app.store.rules();
   // The empty message in the middle is dropped together with its weight.
   assert.deepEqual(rule.dm_variants, [{ text: "Hola, aqui tienes", weight: 3 }, { text: "Buenas! Tu enlace", weight: 1 }]);
   assert.deepEqual(rule.public_variants, [{ text: "Enviado", weight: 1 }, { text: "Mira tu buzon", weight: 4 }]);
-  assert.ok((await p.request("/panel/rules")).text.includes("+1 más"));
-  const form = (await p.request(`/panel/rules/${rule.id}`)).text;
+  assert.ok((await p.request("/panel/automations")).text.includes("+1 más"));
+  const form = (await p.request(`/panel/automations/${rule.id}`)).text;
   assert.ok(form.includes("sale el 75 %") && form.includes("sale el 25 %") && form.includes("sale el 80 %"));
   assert.equal(form.match(/name="dm_text"/g).length, 3); // the two saved and an empty one to add another
   const sim = (await p.post("/panel/simulator", { text: "demo", account: ACCOUNT })).text;
@@ -279,32 +282,32 @@ test("rules: several messages with weights are saved, shown with their chance, a
   assert.match(sim, /<p class="bubble">Hola, aqui tienes<\/p><span class="hint">sale el 75 %<\/span>/);
 
   for (const weight of ["0", "101", "1.5", "abc"]) {
-    const bad = await p.post("/panel/rules", { ...many, name: "otra", dm_weight: [weight, "1", "1"] });
+    const bad = await p.post("/panel/automations", { ...many, name: "otra", dm_weight: [weight, "1", "1"] });
     assert.equal(bad.status, 422, weight);
     assert.ok(bad.text.includes("El peso tiene que ser un número entero del 1 al 100."), weight);
   }
-  assert.equal((await p.post("/panel/rules", { ...many, name: "otra", public_weight: ["1", "-2"] })).status, 422);
+  assert.equal((await p.post("/panel/automations", { ...many, name: "otra", public_weight: ["1", "-2"] })).status, 422);
   assert.equal(p.app.store.rules().length, 1);
 });
 
 test("rules: a bad form comes back with each error and what was typed", async (t) => {
   const p = await panel(t);
   await p.login();
-  await p.post("/panel/rules", RULE);
-  const res = await p.post("/panel/rules", { ...RULE, keywords: "!!\n??", dm_text: "x".repeat(1001), cooldown_days: "-1", account_id: "123" });
+  await p.post("/panel/automations", RULE);
+  const res = await p.post("/panel/automations", { ...RULE, keywords: "!!\n??", dm_text: "x".repeat(1001), cooldown_days: "-1", account_id: "123" });
   assert.equal(res.status, 422);
-  for (const message of ["Ya hay una regla con ese nombre.", "Pon al menos una palabra clave", "El mensaje pasa de 1000 caracteres.", "tienen que ser 0 o más", "Esa cuenta no está conectada."]) assert.ok(res.text.includes(message), message);
+  for (const message of ["Ya hay una automatización con ese nombre.", "Pon al menos una palabra clave", "El mensaje pasa de 1000 caracteres.", "tienen que ser 0 o más", "Esa cuenta no está conectada."]) assert.ok(res.text.includes(message), message);
   assert.match(res.text, /id="name"[^>]*aria-describedby="name-hint err-name" aria-invalid="true"/);
-  assert.equal((await p.post("/panel/rules", { ...RULE, name: "", dm_text: "" })).status, 422);
+  assert.equal((await p.post("/panel/automations", { ...RULE, name: "", dm_text: "" })).status, 422);
   assert.equal(p.app.store.rules().length, 1);
 });
 
 test("rules: whatever is typed is shown as text, never as markup", async (t) => {
   const p = await panel(t);
   await p.login();
-  await p.post("/panel/rules", { ...RULE, name: '<img src=x onerror=alert(1)>', keywords: '"><script>alert(1)</script>', dm_text: "</textarea><script>alert(2)</script>" });
+  await p.post("/panel/automations", { ...RULE, name: '<img src=x onerror=alert(1)>', keywords: '"><script>alert(1)</script>', dm_text: "</textarea><script>alert(2)</script>" });
   const id = p.app.store.rules()[0].id;
-  for (const path of ["/panel/rules", `/panel/rules/${id}`]) {
+  for (const path of ["/panel/automations", `/panel/automations/${id}`]) {
     const { text } = await p.request(path);
     assert.equal(text.includes("<script>alert"), false, path);
     assert.equal(text.includes("<img src=x"), false, path);
@@ -315,16 +318,16 @@ test("rules: whatever is typed is shown as text, never as markup", async (t) => 
 test("rules: import of an existing rules.json adds the new ones and leaves the rest", async (t) => {
   const p = await panel(t);
   await p.login();
-  await p.post("/panel/rules", RULE);
+  await p.post("/panel/automations", RULE);
   const file = { rules: [{ name: "demo", keywords: ["otra"], dm_text: "no debe pisar" }, { name: "guia", keywords: ["guía"], media_id: "M1", dm_text: "La guia", public_reply: "Enviada", cooldown_days: 7 }, { name: "apagada", keywords: ["x"], dm_text: "y", enabled: false }] };
-  const res = await p.post("/panel/rules/import", { json: JSON.stringify(file) });
+  const res = await p.post("/panel/automations/import", { json: JSON.stringify(file) });
   assert.equal(res.status, 200);
-  assert.ok(res.text.includes("Reglas importadas: 2. Ya existían y no se han tocado: demo."));
+  assert.ok(res.text.includes("Automatizaciones importadas: 2. Ya existían y no se han tocado: demo."));
   assert.deepEqual(p.app.store.rules().map((r) => [r.name, r.media_id, r.enabled, r.dm_text]), [["demo", null, true, RULE.dm_text], ["guia", "M1", true, "La guia"], ["apagada", null, false, "y"]]);
-  const bad = await p.post("/panel/rules/import", { json: '{"rules":[{"name":"z"}]}' });
+  const bad = await p.post("/panel/automations/import", { json: '{"rules":[{"name":"z"}]}' });
   assert.equal(bad.status, 422);
   assert.ok(bad.text.includes("No se pudo importar"));
-  assert.equal((await p.post("/panel/rules/import", { json: "not json" })).status, 422);
+  assert.equal((await p.post("/panel/automations/import", { json: "not json" })).status, 422);
   assert.equal(p.app.store.rules().length, 3);
 });
 
@@ -334,22 +337,22 @@ test("simulator: runs a typed comment through the rules and neither stores nor s
   const p = await panel(t);
   await p.login();
   p.app.accounts.save({ id: OTHER, username: "second", token: "EAAsecondTOKENabcdefghijklmnop0123456789" });
-  await p.post("/panel/rules", RULE);
-  await p.post("/panel/rules", { ...RULE, name: "solo-second", keywords: "precio", account_id: OTHER, media_id: "M1", cooldown_days: "0", public_reply: [] });
+  await p.post("/panel/automations", RULE);
+  await p.post("/panel/automations", { ...RULE, name: "solo-second", keywords: "precio", account_id: OTHER, media_id: "M1", cooldown_days: "0", public_reply: [] });
 
   const hit = await p.post("/panel/simulator", { text: "Quiero la démo!!", account: ACCOUNT });
-  assert.ok(hit.text.includes("Salta la regla «demo»."));
+  assert.ok(hit.text.includes("Salta la automatización «demo»."));
   assert.ok(hit.text.includes(`<p class="bubble">${RULE.dm_text}</p>`));
   assert.ok(hit.text.includes("Se enviaría este mensaje privado"));
   assert.ok(hit.text.includes("Y una de estas respuestas públicas"));
   assert.match(hit.text, /<p class="bubble">Mira tus mensajes<\/p><span class="hint">sale el 50 %<\/span>/);
-  assert.ok((await p.post("/panel/simulator", { text: "demos", account: ACCOUNT })).text.includes("Ninguna regla coincide"));
+  assert.ok((await p.post("/panel/simulator", { text: "demos", account: ACCOUNT })).text.includes("Ninguna automatización coincide"));
   // Rules of one account and one post only match there.
-  assert.ok((await p.post("/panel/simulator", { text: "precio", account: OTHER, media: "M1" })).text.includes("Salta la regla «solo-second»."));
-  assert.ok((await p.post("/panel/simulator", { text: "precio", account: OTHER, media: "M2" })).text.includes("Ninguna regla coincide"));
-  assert.ok((await p.post("/panel/simulator", { text: "precio", account: ACCOUNT, media: "M1" })).text.includes("Ninguna regla coincide"));
-  assert.ok((await p.post("/panel/simulator", { text: "precio", account: "", media: "M1" })).text.includes("Ninguna regla coincide"));
-  assert.ok((await p.post("/panel/simulator", { text: "demo", account: "" })).text.includes("Salta la regla «demo»."));
+  assert.ok((await p.post("/panel/simulator", { text: "precio", account: OTHER, media: "M1" })).text.includes("Salta la automatización «solo-second»."));
+  assert.ok((await p.post("/panel/simulator", { text: "precio", account: OTHER, media: "M2" })).text.includes("Ninguna automatización coincide"));
+  assert.ok((await p.post("/panel/simulator", { text: "precio", account: ACCOUNT, media: "M1" })).text.includes("Ninguna automatización coincide"));
+  assert.ok((await p.post("/panel/simulator", { text: "precio", account: "", media: "M1" })).text.includes("Ninguna automatización coincide"));
+  assert.ok((await p.post("/panel/simulator", { text: "demo", account: "" })).text.includes("Salta la automatización «demo»."));
 
   // Cooldown: someone who already got the message.
   p.app.processor.ingest(commentPayload({ id: "real1", userId: "777" }));
@@ -365,7 +368,7 @@ test("log and summary: comments, decisions, filters and the four numbers", async
   const p = await panel(t, { env: { dryRun: true } });
   await p.login();
   p.app.accounts.save({ id: OTHER, username: "second" });
-  await p.post("/panel/rules", { ...RULE, cooldown_days: "0" });
+  await p.post("/panel/automations", { ...RULE, cooldown_days: "0" });
   p.app.processor.ingest(commentPayload({ id: "c1", text: "quiero la DEMO", username: "ana" }));
   p.app.processor.ingest(commentPayload({ id: "c2", text: "que bonito <b>todo</b>", username: "luis", userId: "u2" }));
   p.app.processor.ingest(commentPayload({ id: "c3", text: "demo", username: "eva", userId: "u3", account: OTHER }));
@@ -494,19 +497,19 @@ test("the login callback page works without a session and says what happened", a
 test("panel: every destructive action asks first, in a dialog and on a page of its own without script", async (t) => {
   const p = await panel(t, { env: { dryRun: true } });
   await p.login();
-  await p.post("/panel/rules", RULE);
+  await p.post("/panel/automations", RULE);
   const rule = p.app.store.rules()[0];
-  const list = (await p.request("/panel/rules")).text;
+  const list = (await p.request("/panel/automations")).text;
   // The trigger is a link to the page that asks, plus the button the script shows instead; the dialog does it.
-  assert.ok(list.includes(`<a class="btn btn-danger btn-icon" href="/panel/rules/${rule.id}/delete" data-ask>`));
+  assert.ok(list.includes(`<a class="btn btn-danger btn-icon" href="/panel/automations/${rule.id}/delete" data-ask>`));
   assert.match(list, new RegExp(`<button type="button" class="btn btn-danger btn-icon" commandfor="del-${rule.id}" command="show-modal" data-ask hidden>`));
   assert.match(list, new RegExp(`<dialog id="del-${rule.id}" class="ask" closedby="any" aria-labelledby="del-${rule.id}-title" aria-describedby="del-${rule.id}-body">`));
   // Cancel closes without sending; the confirm button, the form's only submit, is what Enter presses.
-  assert.match(list, new RegExp(`<div class="card-foot"><button type="button" class="btn" commandfor="del-${rule.id}" command="close" autofocus>Cancelar</button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la regla</button></div>`));
+  assert.match(list, new RegExp(`<div class="card-foot"><button type="button" class="btn" commandfor="del-${rule.id}" command="close" autofocus>Cancelar</button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la automatización</button></div>`));
   assert.match(list, /role="switch" aria-checked="true"/);
 
   // Each one as a page: the same question, nothing done until it is sent.
-  const pages = [`/panel/rules/${rule.id}/delete`, "/panel/security/sessions/others", "/panel/security/two-step/off", "/panel/security/recovery", "/panel/settings/dry-run-off"];
+  const pages = [`/panel/automations/${rule.id}/delete`, "/panel/account/sessions/others", "/panel/account/two-step/off", "/panel/account/recovery", "/panel/settings/dry-run-off"];
   for (const path of pages) {
     const res = await p.request(path);
     assert.equal(res.status, 200, path);
@@ -514,12 +517,12 @@ test("panel: every destructive action asks first, in a dialog and on a page of i
   }
   assert.equal(p.app.store.rules().length, 1);
   assert.equal(p.app.config.dryRun, true);
-  assert.match((await p.request("/panel/security/two-step/off")).text, /name="password"[\s\S]*name="code"/);
-  assert.equal((await p.request("/panel/rules/999/delete")).status, 404);
-  assert.equal((await p.request("/panel/settings/clear/notifyWebhookSecret")).location, "/panel/settings"); // nothing stored
+  assert.match((await p.request("/panel/account/two-step/off")).text, /name="password"[\s\S]*name="code"/);
+  assert.equal((await p.request("/panel/automations/999/delete")).status, 404);
+  assert.equal((await p.request("/panel/settings/clear/notifyWebhookSecret")).location, "/panel/settings/notifications"); // nothing stored
 
   // A wrong code comes back to the same question, with the error.
-  const wrong = await p.post("/panel/security/recovery", { code: "000000" });
+  const wrong = await p.post("/panel/account/recovery", { code: "000000" });
   assert.equal(wrong.status, 422);
   assert.match(wrong.text, /<h1>¿Generar códigos de recuperación nuevos\?<\/h1>/);
   assert.match(wrong.text, /id="recovery-code"[^>]*aria-describedby="err-recovery-code" aria-invalid="true"/);
@@ -529,13 +532,14 @@ test("panel: every destructive action asks first, in a dialog and on a page of i
   assert.match(off, /name="dryRun" value=""/);
   await p.post("/panel/settings/behaviour", { dryRun: "", hourlyBudget: "700", retentionDays: "30" });
   assert.equal(p.app.config.dryRun, false);
-  assert.equal((await p.request("/panel/settings/dry-run-off")).location, "/panel/settings#behaviour");
+  assert.equal((await p.request("/panel/settings/dry-run-off")).location, "/panel/settings#dry-run");
   assert.ok(!(await p.request("/panel/settings")).text.includes('commandfor="dry-run-off"'));
 
   // Clearing a stored secret asks, and keeps the plain fields of its form as they are.
   assert.equal((await p.post("/panel/settings/notify", { notifyWebhookUrl: "https://hooks.example.test/in", notifyWebhookSecret: "a-long-webhook-secret-123", telegramBotToken: "", telegramChatId: "" })).status, 303);
   const ask = (await p.request("/panel/settings/clear/notifyWebhookSecret")).text;
-  const sent = Object.fromEntries([...ask.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].filter((m) => m[1] !== "csrf").map((m) => [m[1], m[2]]));
+  // The question's own form only (the menu has forms of its own).
+  const sent = Object.fromEntries([...ask.slice(ask.indexOf("ask-form")).matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].filter((m) => m[1] !== "csrf").map((m) => [m[1], m[2]]));
   assert.deepEqual(sent, { telegramChatId: "", notifyWebhookUrl: "", clear_notifyWebhookSecret: "1" }); // the URL goes with it
   assert.equal((await p.post("/panel/settings/notify", sent)).status, 303);
   assert.equal(p.app.settings.view().notifyWebhookSecret.configured, false);
@@ -547,21 +551,22 @@ test("settings: fewer log days asks first and keeps what was typed; more days or
   const DAY = 24 * 60 * 60 * 1000;
   const now = p.app.clock.t;
   for (let i = 0; i < 5; i++) p.app.store.insert({ commentId: `c${i}`, userId: `u${i}`, mediaId: null, text: "hola" }, null, "ignored", now - (i * 5 + 1) * DAY); // 1, 6, 11, 16, 21 days ago
-  const save = (form) => p.post("/panel/settings/behaviour", { dryRun: "", hourlyBudget: "300", ...form });
+  // The Registro tab's form: the retention alone.
+  const save = (form) => p.post("/panel/settings/behaviour", form);
 
   // 30 -> 10: three entries would go. The answer is the question, with the typed values; nothing changes yet.
   const ask = await save({ retentionDays: "10" });
   assert.equal(ask.status, 200);
   assert.match(ask.text, /<h1>¿Guardar solo 10 días de registro\?<\/h1>/);
   assert.match(ask.text, /Se borran ahora 3 entradas del registro/);
-  for (const [k, v] of [["hourlyBudget", "300"], ["retentionDays", "10"], ["confirm", "1"]]) assert.ok(ask.text.includes(`name="${k}" value="${v}"`), k);
+  for (const [k, v] of [["retentionDays", "10"], ["confirm", "1"]]) assert.ok(ask.text.includes(`name="${k}" value="${v}"`), k);
   assert.deepEqual([p.app.config.retentionDays, p.app.config.hourlyBudget, p.app.store.search({}).total], [30, 700, 5]);
 
   // Confirmed: saved, the entries are gone at once, and the history says so.
   const done = await save({ retentionDays: "10", confirm: "1" });
-  assert.equal(done.location, "/panel/settings?m=settings.saved#behaviour");
+  assert.equal(done.location, "/panel/settings/log?m=settings.saved#retention");
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual([p.app.config.retentionDays, p.app.config.hourlyBudget, p.app.store.search({}).total], [10, 300, 2]);
+  assert.deepEqual([p.app.config.retentionDays, p.app.config.hourlyBudget, p.app.store.search({}).total], [10, 700, 2]);
   assert.ok(p.app.store.events().some((e) => e.kind === "log.trimmed" && e.args.n === 3 && e.args.days === 10));
 
   // More days, or the same, saves straight away.
@@ -597,11 +602,12 @@ test("panel: long lists go a page at a time, with their filters, and any page nu
   assert.ok(filtered.includes("51–65 de 65 · Página 2 de 2"));
   assert.match(filtered, /href="\/panel\/log\?q=impar" rel="prev">Anterior<\/a>/);
 
-  // The history: its own parameter, and back on its card.
+  // The history: a tab of Ajustes with its own pages. The old address with ?h= lands on the same page.
   for (let i = 0; i < 60; i++) p.app.store.addEvent("auth.locked", {}, "127.0.0.1", now);
-  const history = (await p.request("/panel/security?h=2")).text;
+  assert.equal((await p.request("/panel/security?h=2")).location, "/panel/settings/history?page=2");
+  const history = (await p.request("/panel/settings/history?page=2")).text;
   assert.match(history, /<nav class="pager" aria-label="Páginas del historial">/);
   assert.ok(history.includes("26–50 de"));
-  assert.match(history, /href="\/panel\/security#history" rel="prev">Anterior<\/a>/);
-  assert.match(history, /href="\/panel\/security\?h=3#history" aria-label="Página 3">3<\/a>/);
+  assert.match(history, /href="\/panel\/settings\/history" rel="prev">Anterior<\/a>/);
+  assert.match(history, /href="\/panel\/settings\/history\?page=3" aria-label="Página 3">3<\/a>/);
 });

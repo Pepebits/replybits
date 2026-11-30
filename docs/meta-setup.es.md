@@ -91,7 +91,7 @@ Cuando una cuenta de Instagram no puede ir por tu primera app, por ejemplo porqu
 
 ## 8. Pruébalo
 
-1. Crea una regla en **Reglas**, o prueba tu palabra clave en **Simulador**.
+1. Crea una automatización en **Automatizaciones**, o prueba tu palabra clave en **Simulador**.
 2. Desde **otra** cuenta de Instagram, comenta la palabra clave en una de tus publicaciones. A tus propios comentarios nunca se responde.
 3. **Registro** muestra el comentario en segundos, con la decisión. Con `DRY_RUN=true` pone *Simulado*.
 4. Pon `DRY_RUN=false`, recrea el contenedor y comenta otra vez desde la otra cuenta.

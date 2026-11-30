@@ -1,11 +1,10 @@
 import { createServer as httpServer } from "node:http";
-import { strings, fill } from "./panel/strings.js";
+import { t, fill } from "./panel/strings/index.js";
 
 export { makeState, validState } from "./connect.js";
 
 const MAX_BODY = 1024 * 1024;
 const HOUR = 60 * 60_000;
-const t = strings();
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -52,9 +51,13 @@ export function createServer({ config, processor, store, accounts, apps, connect
   }
 
   // Meta's login comes back here with ?code=... The same code can also be pasted into the panel.
-  async function authCallback(url, res) {
+  // The page is in the viewer's language, as the panel's are.
+  async function authCallback(req, url, res) {
     const p = url.searchParams;
     const out = await connector.complete({ state: p.get("state"), code: p.get("code"), error: p.get("error") ? p.get("error_description") || p.get("error") : null });
+    return panel.inContext(req, () => callbackPage(res, out));
+  }
+  function callbackPage(res, out) {
     const message = out.ok
       ? fill(t.callback.ok, { names: out.accounts.map((a) => (a.username ? `@${a.username}` : a.id)).join(", ") })
       : fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail });
@@ -94,7 +97,7 @@ export function createServer({ config, processor, store, accounts, apps, connect
         return ok ? send(res, 200, url.searchParams.get("hub.challenge") ?? "") : send(res, 403, "forbidden");
       }
       if (url.pathname === "/webhook" && req.method === "POST") return await webhook(req, res);
-      if (url.pathname === "/auth/callback" && req.method === "GET") return await authCallback(url, res);
+      if (url.pathname === "/auth/callback" && req.method === "GET") return await authCallback(req, url, res);
       if (panel.enabled() && (url.pathname === "/panel" || url.pathname.startsWith("/panel/"))) return await panel.handle(req, res, url);
       if (panel.enabled() && url.pathname === "/" && req.method === "GET") {
         res.writeHead(302, { Location: "/panel" });

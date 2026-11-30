@@ -135,12 +135,12 @@ test("users: a first password chosen by an administrator is replaced before the 
   p.addUser("ana", "editor", ANA, { mustChange: true });
   const ana = p.as("ana");
   assert.equal((await ana.password(ANA, {}, "ana")).location, "/panel/password");
-  assert.equal((await ana.request("/panel/rules")).location, "/panel/password");
+  assert.equal((await ana.request("/panel/automations")).location, "/panel/password");
   const page = (await ana.request("/panel/password")).text;
   const send = (value) => ana.request("/panel/password", { method: "POST", form: { csrf: ana.field(page, "csrf"), new: value } });
   assert.equal((await send(ANA)).status, 422); // the same one again
   assert.equal((await send("anas-very-own-password")).location, "/panel");
-  assert.equal((await ana.request("/panel/rules")).status, 200);
+  assert.equal((await ana.request("/panel/automations")).status, 200);
   assert.equal(p.app.store.userByName("ana").must_change, 0);
 });
 
@@ -181,49 +181,50 @@ test("users: an editor is refused every administrator page, GET and POST, and an
   assert.equal((await p.request("/panel/not-listed")).status, 404);
   // The menu shows only what an editor can open; the summary has no accounts.
   const home = (await ed.request("/panel")).text;
-  for (const hidden of ["/panel/accounts", "/panel/settings", "/panel/users"]) assert.equal(home.includes(`href="${hidden}"`), false, hidden);
-  assert.ok(home.includes('href="/panel/rules"'));
+  for (const hidden of ["/panel/accounts", "/panel/settings", "/panel/settings/users"]) assert.equal(home.includes(`href="${hidden}"`), false, hidden);
+  assert.ok(home.includes('href="/panel/automations"'));
   assert.equal(home.includes('id="h-accounts"'), false);
-  // Seguridad: no history for an editor.
-  assert.equal((await ed.request("/panel/security")).text.includes('id="history"'), false);
-  assert.ok((await p.request("/panel/security")).text.includes('id="history"'));
+  // Mi cuenta has no history; it is a tab of Ajustes, closed to an editor.
+  assert.equal((await ed.request("/panel/account")).text.includes('id="history"'), false);
+  assert.equal((await ed.request("/panel/settings/history")).status, 403);
+  assert.ok((await p.request("/panel/settings/history")).text.includes('id="history"'));
 });
 
 test("users: an editor cannot close, read or use another user's sessions, codes or second step", async (t) => {
   const p = await panel(t);
   await p.login();
-  const adminPage = (await p.request("/panel/security")).text;
-  const adminKey = adminPage.match(/\/panel\/security\/sessions\/([0-9a-f]{16})\/delete/)[1];
+  const adminPage = (await p.request("/panel/account")).text;
+  const adminKey = adminPage.match(/\/panel\/account\/sessions\/([0-9a-f]{16})\/delete/)[1];
   p.addUser("editora", "editor", "ed-password-123");
   const ed = p.as("editora");
   await ed.login("ed-password-123", {}, { twoStep: false });
-  const edPage = (await ed.request("/panel/security")).text;
+  const edPage = (await ed.request("/panel/account")).text;
   assert.equal(edPage.includes(adminKey), false);
-  assert.equal((await ed.request(`/panel/security/sessions/${adminKey}/delete`)).status, 404);
-  await ed.post(`/panel/security/sessions/${adminKey}/delete`);
+  assert.equal((await ed.request(`/panel/account/sessions/${adminKey}/delete`)).status, 404);
+  await ed.post(`/panel/account/sessions/${adminKey}/delete`);
   assert.equal((await p.request("/panel")).status, 200); // the admin's session is still there
   // The second step routes act on the editor alone: the admin's code does nothing for them.
-  assert.equal((await ed.post("/panel/security/recovery", { code: p.code() })).status, 422); // checked against the editor's own (none)
+  assert.equal((await ed.post("/panel/account/recovery", { code: p.code() })).status, 422); // checked against the editor's own (none)
   assert.equal(p.app.panel.auth.totp.recoveryLeft(adminId(p)), 10);
-  await ed.post("/panel/security/sessions/others");
+  await ed.post("/panel/account/sessions/others");
   assert.equal((await p.request("/panel")).status, 200);
 });
 
 // ---------- Usuarios ----------
 
 const userAction = async (p, id, action, form) => {
-  const page = (await p.request(`/panel/users/${id}`)).text;
-  return p.request(`/panel/users/${id}/${action}`, { method: "POST", form: { csrf: p.field(page, "csrf"), ...form } });
+  const page = (await p.request(`/panel/settings/users/${id}`)).text;
+  return p.request(`/panel/settings/users/${id}/${action}`, { method: "POST", form: { csrf: p.field(page, "csrf"), ...form } });
 };
 
 test("users: an administrator adds, changes, disables and deletes users; each change ends that user's sessions", async (t) => {
   const p = await panel(t);
   await p.login();
   const csrf = await p.csrf();
-  const add = (form) => p.request("/panel/users", { method: "POST", form: { csrf, ...form } });
+  const add = (form) => p.request("/panel/settings/users", { method: "POST", form: { csrf, ...form } });
   assert.equal((await add({ username: "No Vale", role: "editor", password: ANA, confirm: ANA })).status, 422);
   assert.equal((await add({ username: "ana", role: "editor", password: "short", confirm: "short" })).status, 422);
-  assert.equal((await add({ username: "Ana", role: "editor", password: ANA, confirm: ANA, me_password: PASSWORD, me_code: p.code() })).location, "/panel/users?m=users.added");
+  assert.equal((await add({ username: "Ana", role: "editor", password: ANA, confirm: ANA, me_password: PASSWORD, me_code: p.code() })).location, "/panel/settings/users?m=users.added");
   assert.equal((await add({ username: "ana", role: "editor", password: ANA, confirm: ANA, me_password: PASSWORD, me_code: p.code() })).status, 422); // taken
   const id = p.app.store.userByName("ana").id;
   assert.equal(p.app.store.userByName("ana").must_change, 1);
@@ -240,12 +241,12 @@ test("users: an administrator adds, changes, disables and deletes users; each ch
   assert.ok(p.app.store.attempt(`ip:127.0.0.1`).failures >= 1);
   assert.equal((await ana.request("/panel")).status, 200);
   // Role change: done, and ana's session is gone at her next request.
-  assert.equal((await userAction(p, id, "role", { role: "admin", ...me })).location, `/panel/users/${id}?m=users.saved`);
+  assert.equal((await userAction(p, id, "role", { role: "admin", ...me })).location, `/panel/settings/users/${id}?m=users.saved`);
   assert.equal(p.app.store.user(id).role, "admin");
   assert.equal((await ana.request("/panel")).status, 303);
   // Disable: asks first without the password, ends sessions, and the sign-in says no.
   await ana.login("anas-own-password-1", {}, { twoStep: false });
-  assert.equal((await userAction(p, id, "disable", { me_password: PASSWORD, me_code: p.code() })).location, `/panel/users/${id}?m=users.saved`);
+  assert.equal((await userAction(p, id, "disable", { me_password: PASSWORD, me_code: p.code() })).location, `/panel/settings/users/${id}?m=users.saved`);
   assert.equal((await ana.request("/panel")).status, 303);
   assert.equal((await ana.password("anas-own-password-1", {}, "ana")).status, 401);
   assert.equal((await userAction(p, id, "enable", { me_password: PASSWORD, me_code: p.code() })).status, 303);
@@ -253,7 +254,7 @@ test("users: an administrator adds, changes, disables and deletes users; each ch
   assert.equal((await userAction(p, id, "password", { new: "temporary-password-1", confirm: "temporary-password-1", me_password: PASSWORD, me_code: p.code() })).status, 303);
   assert.equal((await ana.password("temporary-password-1", {}, "ana")).location, "/panel/password");
   // Delete: the user, their sessions and codes go; the history keeps the name.
-  assert.equal((await userAction(p, id, "delete", { me_password: PASSWORD, me_code: p.code() })).location, "/panel/users?m=users.deleted");
+  assert.equal((await userAction(p, id, "delete", { me_password: PASSWORD, me_code: p.code() })).location, "/panel/settings/users?m=users.deleted");
   assert.equal(p.app.store.user(id), null);
   assert.equal(p.app.store.sessions(id).length, 0);
   const events = p.app.store.events(100);
@@ -265,10 +266,10 @@ test("users: an administrator adds, changes, disables and deletes users; each ch
   const all = JSON.stringify(events);
   for (const secret of [ANA, "anas-own-password-1", "temporary-password-1", PASSWORD]) assert.equal(all.includes(secret), false);
   // The history names who did it.
-  assert.match((await p.request("/panel/security")).text, /<td role="cell" data-label="Quién">admin<\/td>/);
+  assert.match((await p.request("/panel/settings/history")).text, /<td role="cell" data-label="Quién">admin<\/td>/);
 });
 
-test("users: there is always an active administrator, and one's own password goes through Seguridad", async (t) => {
+test("users: there is always an active administrator, and one's own password goes through Mi cuenta", async (t) => {
   const p = await panel(t);
   await p.login();
   const me = adminId(p);
