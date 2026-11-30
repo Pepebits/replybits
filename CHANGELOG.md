@@ -4,6 +4,50 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-11-30
+
+### Added
+- **The inbox updates itself.** Every page of the panel listens to a Server-Sent Events stream
+  while its tab is in sight: the open conversation adds new messages and redraws changed ones, the
+  list of conversations reorders itself with its unread badges and last messages, and the menu's
+  unread number follows on every page. The stream carries ids and counts only; the page asks for
+  the content with its session.
+- **Browser notifications.** Each user can turn on a system notification per browser in Mi cuenta
+  (the inbox offers it too), with a test and a list of browsers to remove. By default it only says
+  there is a new message; the name and first line are an opt-in. Standard Web Push, encrypted end
+  to end, with the server's key made on the first start.
+- The panel has a web app manifest, so a phone can add it to its home screen.
+
+### Changed
+- **A shorter steps form.** With the page's script each step folds to its name and a summary line,
+  and a message shows only the buttons it has plus "Añadir un botón". Without the script the form
+  is as before, and both store the same draft.
+- On a touch screen one finger scrolls the page over the canvas; "Mover el lienzo" or the zoom
+  buttons move it, and a card moves after holding it for a moment.
+- The menu's unread number leaves out the conversation open and in sight, and that conversation's
+  new messages count as read.
+- New README screenshots.
+
+### Fixed
+- The canvas's "Conectar a…" and "Añadir un paso" menus stay next to their button when the page
+  scrolls, and flip at the edge of the window.
+- The canvas toolbar wraps on a narrow screen.
+
+### Security
+- The live stream needs a session, never keeps it alive, ends with it and is capped per user.
+- Notifications go only to http(s) push services, without following redirects, with a time limit,
+  after the message is stored and never while a webhook waits. Push addresses and keys are sealed.
+- The Content-Security-Policy adds `worker-src 'self'` and `manifest-src 'self'`, and the service
+  worker is registered through a Trusted Types policy that allows only `/panel/sw.js`.
+
+### Upgrade
+- Nothing to change for Caddy: it passes the event stream through as it comes. Another proxy must
+  not buffer `/panel/events` (the response sends `X-Accel-Buffering: no` for nginx) and must allow
+  long-lived responses.
+- The proxy must pass `/panel/sw.js` and `/panel/manifest.webmanifest` (they are under `/panel`).
+- Browser notifications need the panel on HTTPS and the server able to reach the browsers' push
+  services over the internet. On iPhone and iPad the panel must be added to the home screen first.
+
 ## [1.1.2] - 2026-11-30
 
 ### Added
@@ -102,6 +146,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.2.0]: https://github.com/Pepebits/replybits/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Pepebits/replybits/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/Pepebits/replybits/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Pepebits/replybits/compare/v1.0.0...v1.1.0
