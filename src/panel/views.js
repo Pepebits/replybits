@@ -132,6 +132,7 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <meta name="robots" content="noindex, nofollow">
 <title>${subtitle ? `${subtitle} · ` : ""}${title} · ${t.brand}</title>
 <link rel="icon" href="${BASE}/assets/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="${BASE}/manifest.webmanifest">
 <link rel="preload" href="${BASE}/assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${BASE}/assets/panel.css?v=${V}">
 <script src="${BASE}/assets/panel.js?v=${V}" defer></script>
@@ -398,6 +399,7 @@ export const asks = {
   deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations?view=archived`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
+  removeBrowser: (x) => ({ id: `push-${x.id}`, nav: "account", action: `${BASE}/account/push/${x.id}/delete`, back: `${BASE}/account#notifications`, title: t.push.removeAsk, body: t.push.removeBody, confirm: t.push.removeConfirm }),
   closeSession: (key, mine) => ({ id: `close-${key}`, nav: "account", action: `${BASE}/account/sessions/${key}/delete`, back: `${BASE}/account#sessions`, title: mine ? t.security.closeAskMine : t.security.closeAsk, body: mine ? t.security.closeBodyMine : t.security.closeBody, confirm: t.security.closeConfirm }),
   closeOthers: () => ({ id: "close-others", nav: "account", action: `${BASE}/account/sessions/others`, back: `${BASE}/account#sessions`, title: t.security.closeOthersAsk, body: t.security.closeOthersBody, confirm: t.security.closeOthers }),
   twoStepOff: (errors = {}) => ({
@@ -1564,7 +1566,7 @@ const rowsHref = (f, n) => {
   const s = u.toString();
   return `${BASE}/inbox/rows${s ? `?${s}` : ""}`;
 };
-export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
+export function inboxPage({ csrf, dryRun, me = null, pushKey = null, pushMine = [], unread = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
   const i = t.inbox;
   const href = (k, f = filters) => {
     const u = new URLSearchParams();
@@ -1584,6 +1586,11 @@ export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last,
     flash,
     error,
     body: html`${liveNotice(latest, changed)}
+${pushKey ? html`<div class="notice push-offer" data-push data-offer data-key="${pushKey}" data-mine="${pushMine.join(" ")}" data-sw="${BASE}/sw.js" data-csrf="${csrf}" data-failed="${t.push.failed}" hidden>
+<p>${t.push.offer}</p>
+<p class="push-actions"><button type="button" class="btn btn-primary" data-push-on>${btnContent(t.push.offerYes, "bell")}</button><button type="button" class="btn" data-push-later>${t.push.offerNo}</button><a class="btn" href="${BASE}/account#notifications">${t.push.offerMore}</a></p>
+<p class="push-state" role="status" data-push-status></p>
+</div>` : ""}
 <nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "window", "unanswered", "closed"].map(
       (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
     )}</ul></nav>
@@ -2314,7 +2321,7 @@ ${foot(html`<a class="btn btn-primary" href="${BASE}/settings/apps/new">${t.apps
 }
 
 // Ajustes · Avisos: outgoing notifications and error reporting.
-export function settingsNotifyPage({ csrf, dryRun, me = null, values, reporting, errors = {}, typed = {}, flash = null, error = null }) {
+export function settingsNotifyPage({ csrf, dryRun, me = null, https = true, values, reporting, errors = {}, typed = {}, flash = null, error = null }) {
   const v = typedOr(values, typed);
   const s = t.settings;
   const clear = Object.fromEntries(Object.keys(SECRETS).map((k) => [k, asks.clearSecret(values, k)]));
@@ -2336,6 +2343,13 @@ ${input({ id: "telegramChatId", label: s.notify.telegramChat, value: v("telegram
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 ${[clear.notifyWebhookSecret, clear.telegramBotToken].filter(Boolean).map((a) => askDialog(a, csrf))}
+</section>
+
+<section id="browser-notifications" class="card card-measure" aria-labelledby="h-browser-notifications">
+<h2 id="h-browser-notifications" class="with-icon">${titled("bell", t.push.title)}</h2>
+<p>${t.push.settingsBody}</p>
+${https ? "" : html`<p class="notice notice-warn">${t.push.settingsNoHttps}</p>`}
+${foot(html`<a class="btn" href="${BASE}/account#notifications">${t.push.settingsLink}</a>`)}
 </section>
 
 <section id="errors" class="card card-measure">
@@ -2463,8 +2477,40 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.prefsSubmit}</butt
 </section>`;
 }
 
+// Browser notifications, in Mi cuenta. The switch for this browser is the page's script's (it needs the browser's
+// permission, asked only on a click): without the script the card says what is needed and still lists the browsers
+// that get them, each with a way to remove it, the preview setting and a test.
+function notificationsCard(csrf, n) {
+  const p = t.push;
+  const rows = n.browsers.map((b) => [
+    cell(b.label || p.browser, "", true),
+    cell(when(b.created_at), "nowrap"),
+    cell(b.last_ok_at ? when(b.last_ok_at) : t.time.never, "nowrap"),
+    cell(html`<div class="row-actions">${askTrigger(asks.removeBrowser(b), { label: p.remove, iconName: "trash", row: b.label || p.browser })}</div>
+${askDialog(asks.removeBrowser(b), csrf)}`, ACTIONS),
+  ]);
+  return html`<section id="notifications" class="card card-measure" aria-labelledby="h-notifications">
+<h2 id="h-notifications" class="with-icon">${titled("bell", p.title)}</h2>
+<p>${p.intro}</p>
+<p class="hint">${p.needs}</p>
+${n.key ? html`<div class="push-switch" data-push data-key="${n.key}" data-mine="${(n.mine ?? []).join(" ")}" data-sw="${BASE}/sw.js" data-csrf="${csrf}" data-reload data-on-text="${p.stateOn}" data-off-text="${p.stateOff}" data-denied="${p.denied}" data-unsupported="${p.unsupported}" data-insecure="${p.insecure}" data-failed="${p.failed}" hidden>
+<p class="push-state" role="status" data-push-status></p>
+<p class="push-actions"><button type="button" class="btn btn-primary" data-push-on hidden>${btnContent(p.on, "bell")}</button><button type="button" class="btn" data-push-off hidden>${p.off}</button></p>
+</div>` : ""}
+<form method="post" action="${BASE}/account/notifications" class="form">
+${csrfField(csrf)}
+<div class="field"><label class="check"><input type="checkbox" name="preview" value="1" aria-describedby="push-preview-hint"${attr("checked", n.preview)}><span>${p.previewLabel}</span></label>
+<p id="push-preview-hint" class="hint">${p.previewHint}</p></div>
+${foot(html`<button type="submit" class="btn btn-primary">${p.previewSubmit}</button>`)}
+</form>
+<h3 id="h-push-browsers">${p.listTitle}</h3>
+${rows.length ? dataTable({ id: "cap-push", caption: p.listTitle, cols: [p.browser, p.since, p.lastOk, t.accounts.actions], rows }) : html`<p class="empty">${p.none}</p>`}
+${rows.length ? html`<form method="post" action="${BASE}/account/push/test">${csrfField(csrf)}${foot(html`<button type="submit" class="btn">${btnContent(p.test, "send")}</button>`)}</form>` : ""}
+</section>`;
+}
+
 // Mi cuenta: the signed-in user's own language, theme, password, second step and sessions. Editors too.
-export function accountPage({ csrf, dryRun, me = null, twoStep = true, sessions, currentKey, recoveryLeft, prefs = { lang: null, theme: "auto" }, defaultLang = "es", errors = {}, flash = null, error = null }) {
+export function accountPage({ csrf, dryRun, me = null, notifications = { key: null, preview: false, browsers: [] }, twoStep = true, sessions, currentKey, recoveryLeft, prefs = { lang: null, theme: "auto" }, defaultLang = "es", errors = {}, flash = null, error = null }) {
   const s = t.security;
   const sessionRows = sessions.map((x) => [
     cell(html`${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}`, "mono"),
@@ -2485,6 +2531,7 @@ ${askDialog(asks.closeSession(x.key, x.key === currentKey), csrf)}`, ACTIONS),
     flash,
     error,
     body: html`${preferences(csrf, prefs, defaultLang)}
+${notificationsCard(csrf, notifications)}
 
 <section id="password" class="card card-measure">
 <h2 class="with-icon">${titled("key", s.passwordTitle)}</h2>

@@ -5,7 +5,7 @@ import { HUMAN_AGENT_MS, WEBHOOK_SEEN, replyTooLong, typedText } from "../inbox.
 import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, convoView, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, deviceLabel, convoView, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
@@ -83,6 +83,11 @@ export const ACCESS = [
   { method: "POST", path: /^\/account\/(password|authenticator|preferences|sidebar)$/, role: "editor", sample: "/account/preferences" },
   { method: "GET", path: /^\/account\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/account/recovery" },
   { method: "POST", path: /^\/account\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/account/recovery" },
+  // Browser notifications, this user's own: a browser says yes or no (the page's script, JSON), the preview setting, a
+  // test, and a browser removed from the list (asked first).
+  { method: "POST", path: /^\/account\/(push|push\/remove|push\/test|notifications)$/, role: "editor", sample: "/account/notifications" },
+  { method: "GET", path: /^\/account\/push\/\d+\/delete$/, role: "editor", sample: "/account/push/1/delete" },
+  { method: "POST", path: /^\/account\/push\/\d+\/delete$/, role: "editor", sample: "/account/push/1/delete" },
   { method: "GET", path: /^\/account\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/account/sessions/0123456789abcdef/delete" },
   { method: "POST", path: /^\/account\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/account/sessions/0123456789abcdef/delete" },
   // Addresses of earlier versions: a GET there only redirects to where the page is now (see MOVED).
@@ -173,11 +178,23 @@ const ASSETS = {
   "fonts/jetbrains-mono.woff2": "font/woff2",
 };
 const assetDir = fileURLToPath(new URL("./assets/", import.meta.url));
+// The service worker, at the top of /panel/ so its scope is the whole panel and nothing else. Never cached for long:
+// a browser checks it again on every visit. It may only load what it is: no requests, no frames, nothing else.
+const SW_HEADERS = {
+  "Content-Type": "text/javascript; charset=utf-8",
+  "Cache-Control": "no-cache",
+  "Service-Worker-Allowed": `${BASE}/`,
+  "Content-Security-Policy": "default-src 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+// What a phone needs to add the panel to its home screen (and, on iPhone and iPad, to get notifications at all).
+const MANIFEST = JSON.stringify({ name: "ReplyBits", short_name: "ReplyBits", start_url: `${BASE}`, scope: `${BASE}/`, display: "standalone", background_color: "#ffffff", theme_color: "#111111", icons: [{ src: `${BASE}/assets/icon.svg`, sizes: "any", type: "image/svg+xml" }] });
 
 // Sent with every panel page. No inline script or style, nothing from other origins, never inside a frame.
 const SECURITY = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types replybits-sw",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
@@ -225,7 +242,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null }) {
   const auth = createAuth({ config, store, box, log, now });
   // A live stream lasts as long as its session, judged as a request would judge it.
   live?.setAlive(auth.alive);
@@ -332,6 +349,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "security.others": () => t.security.othersClosed,
     "security.off": () => t.security.twoOffDone,
     "account.saved": () => t.security.prefsSaved,
+    "push.saved": () => t.push.previewSaved,
+    "push.removed": () => t.push.removed,
+    "push.test": () => t.push.testSent,
+    "push.none": () => t.push.testNone,
     "users.added": () => t.users.added,
     "users.saved": () => t.users.saved,
     "users.deleted": () => t.users.deleted,
@@ -376,7 +397,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const SETTINGS = {
     general: () => [settingsPage, { proxyWarning: auth.proxyWarning(), values: settings.view(), keySource, refused: humanAgentRefused() }],
     apps: () => [settingsAppsPage, { apps: appRows(), webhookUrl: webhookUrl() }],
-    notify: () => [settingsNotifyPage, { values: settings.view(), reporting: reporter.enabled() }],
+    notify: () => [settingsNotifyPage, { values: settings.view(), reporting: reporter.enabled(), https: /^https:\/\//.test(config.publicUrl ?? "") }],
     log: () => [settingsLogPage, { values: settings.view() }],
   };
   const showSettings = (res, session, tab, extra = {}, status = 200) => {
@@ -393,7 +414,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const showAccount = (res, session, extra = {}, status = 200) => {
     const id = session.userId;
     const prefs = { lang: validLang(session.user.lang), theme: THEMES.includes(session.user.theme) ? session.user.theme : "auto" };
-    return page(res, status, accountPage({ ...view(session), twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), prefs, defaultLang: defaultLang(), ...extra }));
+    const notifications = { key: push?.publicKey ?? null, preview: Boolean(session.user.push_preview), browsers: store.pushSubscriptionsOf(id), mine: store.pushHashesOf(id) };
+    return page(res, status, accountPage({ ...view(session), notifications, twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), prefs, defaultLang: defaultLang(), ...extra }));
   };
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
@@ -954,7 +976,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
       // An empty inbox says why it may stay empty: an account not asked for its messages, or nothing ever arrived.
       const setup = total === 0 && filters.filter === "all" && !filters.q ? inboxSetup() : null;
-      return page(res, 200, inboxPage({ ...view(session), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
+      return page(res, 200, inboxPage({ ...view(session), pushKey: push?.publicKey ?? null, pushMine: store.pushHashesOf(me.id), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
     }
     // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
     // (see messageView), never HTML. As /inbox/state, it does not keep the session alive. `read=1`: the conversation is
@@ -1254,6 +1276,35 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       log("panel", { level: "warn", decision: "totp_disabled" });
       return redirect(res, `${BASE}/account?m=security.off`);
     }
+    // ---------- browser notifications ----------
+    // A browser said yes: its subscription (from PushManager), for this user. The page's script sends it and reads JSON.
+    if (path === "/account/push" && form) {
+      if (!push) return sendJson(res, 404, { ok: false });
+      const out = push.subscribe(me.id, { endpoint: form.get("endpoint"), p256dh: form.get("p256dh"), auth: form.get("auth"), label: deviceLabel(req.headers["user-agent"]) });
+      if (out.error) return sendJson(res, 422, { ok: false, error: t.push.err[out.error] });
+      record(req, "push.subscribed");
+      return sendJson(res, 200, { ok: true });
+    }
+    // The browser said no more: only its own address, only this user's.
+    if (path === "/account/push/remove" && form) {
+      const done = store.removePushEndpoint(String(form.get("endpoint") ?? ""), me.id);
+      if (done) record(req, "push.removed");
+      return sendJson(res, 200, { ok: true, removed: done });
+    }
+    if (path === "/account/notifications" && form) {
+      store.updateUser(me.id, { push_preview: form.get("preview") === "1" ? 1 : 0 }, now());
+      return redirect(res, `${BASE}/account?m=push.saved#notifications`);
+    }
+    if (path === "/account/push/test" && form) {
+      const n = push ? push.test(me.id) : 0;
+      return redirect(res, `${BASE}/account?m=${n ? "push.test" : "push.none"}#notifications`);
+    }
+    if ((m = path.match(/^\/account\/push\/(\d+)\/delete$/))) {
+      const mine = store.pushSubscriptionsOf(me.id).find((x) => x.id === Number(m[1]));
+      if (get) return mine ? ask(res, session, asks.removeBrowser(mine)) : notFound(res);
+      if (mine && store.removePushSubscription(mine.id, me.id)) record(req, "push.removed");
+      return redirect(res, `${BASE}/account?m=push.removed#notifications`);
+    }
     if (path === "/account/sessions/others" && get) return ask(res, session, asks.closeOthers());
     if (path === "/account/sessions/others" && form) {
       if (auth.endOthers(session)) record(req, "auth.sessions_closed");
@@ -1518,6 +1569,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // Runs `work` with the request's language, theme and menu, as the panel's own pages are.
     inContext: (req, work) => withRequest(contextFor(req, null, auth.session(req)), work),
     async handle(req, res, url) {
+      if (url.pathname === `${BASE}/sw.js` && req.method === "GET") {
+        res.writeHead(200, SW_HEADERS);
+        return res.end(asset("sw.js"));
+      }
+      if (url.pathname === `${BASE}/manifest.webmanifest` && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff" });
+        return res.end(MANIFEST);
+      }
       if (url.pathname.startsWith(`${BASE}/assets/`)) {
         const name = url.pathname.slice(`${BASE}/assets/`.length);
         if (req.method !== "GET" || !Object.hasOwn(ASSETS, name)) return notFound(res);
