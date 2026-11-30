@@ -329,7 +329,7 @@ With `NOTIFY_WEBHOOK_URL` set, each private reply (or each one a dry run would h
 }
 ```
 
-`trigger` says what set the automation off: `comment`, `dm`, `story_reply` or `story_mention`. For anything but a comment, `comment` is `null` and `commenter` is the person who wrote: the text of a message stays in the inbox. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
+`trigger` says what set the automation off: `comment`, `dm`, `story_reply` or `story_mention`. For anything but a comment (`dm`, `story_reply`, `story_mention`), `comment` is `null`, `media_id` is `null`, `commenter` is the person who wrote and `commented_at` is when their message came in: the text of a message stays in the inbox. The Telegram message says `Trigger: dm` (or the other trigger) instead of the comment. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
 
 ```js
 const expected = "sha256=" + createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex");

@@ -44,8 +44,9 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
     const text =
       `${p.dry_run ? "ReplyBits (dry run)" : "ReplyBits"}: ${p.rule}\n` +
       line("Account", p.account.username ? `@${p.account.username}` : p.account.id) +
-      line("From", p.commenter.username ? `@${p.commenter.username}` : p.commenter.id) +
-      line("Comment", p.comment.text);
+      line("From", p.commenter?.username ? `@${p.commenter.username}` : p.commenter?.id) +
+      // A message, a story reply or a mention has no comment: its text stays in the inbox.
+      (p.comment ? line("Comment", p.comment.text) : line("Trigger", p.trigger));
     const res = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -90,9 +91,11 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
     get targets() {
       return targets();
     },
-    enqueue(payload) {
+    // `key`: what the delivery is about (the comment's id, or the queue's id of a message), kept with it. A payload
+    // whose comment is null (any trigger but a comment) needs it.
+    enqueue(payload, key = payload.comment?.id ?? null) {
       const body = JSON.stringify(payload);
-      for (const t of targets()) store.addNotification(payload.comment.id, t, body, now());
+      for (const t of targets()) store.addNotification(String(key ?? ""), t, body, now());
     },
     tick,
     // Fire and forget, after the queue of replies moved.
