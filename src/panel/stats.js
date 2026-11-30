@@ -84,7 +84,7 @@ export function figures(store, { period, now, ruleId = null }) {
   const cur = totals(r.current);
   const prev = totals(r.previous);
   // Per automation, the comments that set it off; for the whole installation, every comment and message in.
-  const runs = (m) => n(m, "matched") + n(m, "repeat");
+  const runs = (m) => n(m, "matched") + n(m, "repeat") + n(m, "limited");
   const inbound = (m) => (ruleId != null ? runs(m) : n(m, "received") + n(m, "dm_in"));
   const previousHasData = Boolean(prev && inbound(prev) > 0);
   const tile = (value, before, opts = {}) => ({ value, delta: compare(value, before, { previousHasData, ...opts }) });
@@ -150,19 +150,19 @@ export function topRules(store, { period, now, limit = 10 }) {
   return [...merged.values()]
     .map(({ p, ...x }) => {
       const reached = p.reached ?? 0;
-      return { ...x, runs: (x.metrics.matched ?? 0) + (x.metrics.repeat ?? 0), reached, seen: p.seen ?? 0, seenRate: share(p.seen ?? 0, reached), clicked: p.clicked ?? 0, clickRate: share(p.clicked ?? 0, p.linked ?? 0), linked: p.linked ?? 0 };
+      return { ...x, runs: (x.metrics.matched ?? 0) + (x.metrics.repeat ?? 0) + (x.metrics.limited ?? 0), reached, seen: p.seen ?? 0, seenRate: share(p.seen ?? 0, reached), clicked: p.clicked ?? 0, clickRate: share(p.clicked ?? 0, p.linked ?? 0), linked: p.linked ?? 0 };
     })
     .sort((a, b) => b.reached - a.reached || b.runs - a.runs || a.rule.localeCompare(b.rule))
     .slice(0, limit);
 }
 
-// Automation runs per trigger in the period, { trigger: n }: the comments that set one off. Messages written to the
-// inbox are not runs.
+// Automation runs per trigger in the period, { trigger: n }: the comments, messages, story replies and mentions that
+// set one off. Messages written to the inbox are not runs.
 export function byTrigger(store, { period, now }) {
   const r = ranges(period, now, store.firstStatDay());
   return Object.fromEntries(
     Object.entries(store.statTriggers(r.current))
       .filter(([k]) => k !== "inbox")
-      .map(([k, m]) => [k, (m.matched ?? 0) + (m.repeat ?? 0)]),
+      .map(([k, m]) => [k, (m.matched ?? 0) + (m.repeat ?? 0) + (m.limited ?? 0)]),
   );
 }

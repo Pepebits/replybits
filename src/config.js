@@ -23,6 +23,9 @@ export function loadConfig(env = process.env) {
     graphVersion: env.GRAPH_VERSION || "v26.0",
     // Instagram allows 750 private replies an hour per account. Stay under it.
     hourlyBudget: int(env.HOURLY_BUDGET, 700),
+    // Automated messages one person may get from one account in a day, whatever set them off: stops two automated
+    // accounts from answering each other for ever.
+    personDailyCap: int(env.PERSON_DAILY_CAP, 5),
     sendGapMs: int(env.SEND_GAP_MS, 1000),
     maxAttempts: int(env.MAX_ATTEMPTS, 12),
     // Comment text and usernames are kept this long for the panel's log.
@@ -54,6 +57,7 @@ export function loadConfig(env = process.env) {
   c.fromEnv = {
     dryRun: str(env.DRY_RUN),
     hourlyBudget: str(env.HOURLY_BUDGET),
+    personDailyCap: str(env.PERSON_DAILY_CAP),
     retentionDays: str(env.LOG_RETENTION_DAYS),
     linkDays: str(env.LINK_RETENTION_DAYS),
     conversationDays: str(env.CONVERSATION_RETENTION_DAYS),

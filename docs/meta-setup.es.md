@@ -75,12 +75,14 @@ Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`).
   | Campo | Para qué |
   | --- | --- |
   | `comments` | Las automatizaciones: comentarios con palabra clave |
-  | `messages` | **Bandeja**: los mensajes privados que escriben a la cuenta |
+  | `messages` | **Bandeja**: los mensajes privados que escriben a la cuenta, las respuestas a historias y las menciones en historias. También las automatizaciones que activa un mensaje privado, una respuesta a una historia o una mención |
   | `message_echoes` | **Bandeja**: los que envía la cuenta, también los escritos en la app de Instagram |
   | `messaging_seen` | Confirmaciones de lectura: la cifra «vistos, al menos» |
   | `messaging_postbacks` | Botones que pulsan (icebreakers), que salen en la conversación |
 
-  `set-webhook` activa los mismos cinco. Sin los cuatro últimos las automatizaciones funcionan y la bandeja se queda vacía; **Cuentas** dice qué cuentas solo reciben comentarios.
+  `set-webhook` activa los mismos cinco. Sin los cuatro últimos las automatizaciones de comentarios funcionan, la bandeja se queda vacía y los demás disparadores no saltan nunca; **Cuentas** dice qué cuentas solo reciben comentarios.
+
+  Las menciones en historias solo llegan de cuentas públicas, o de privadas que siguen a la tuya (regla de Meta). Una mención en un post o un comentario no es una mención en una historia y no activa nada. Responder a un mensaje, a una respuesta a una historia o a una mención necesita el permiso `instagram_manage_messages` (`instagram_business_manage_messages` con el login de Instagram), igual que la bandeja.
 
 ## 7. Conecta la cuenta de Instagram
 

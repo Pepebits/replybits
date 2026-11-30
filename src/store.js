@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { statTrigger } from "./rules.js";
 
-// comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | queued | sent | dry_run |
-// failed | expired
+// comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | limited (the person's
+// automated messages for the day are used up) | queued | sent | dry_run | failed | expired
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS comments (
   comment_id TEXT PRIMARY KEY,
@@ -105,8 +106,8 @@ CREATE TABLE IF NOT EXISTS known_addresses (
 );
 -- Figures per day that outlive the log: what came in, what went out, what was clicked. Written in the same
 -- transaction as the change they count. day is UTC (YYYY-MM-DD); rule_id is 0 and rule '' when no automation matched,
--- rule_id is 0 when the automation is not in the database (a rules file read by tests). trigger: comment_keyword, and
--- more to come; metric: see STAT_METRICS.
+-- rule_id is 0 when the automation is not in the database (a rules file read by tests). trigger: what set an
+-- automation off (comment_keyword, dm_keyword, story_reply, story_mention) or inbox; metric: see STAT_METRICS.
 CREATE TABLE IF NOT EXISTS daily_stats (
   day        TEXT NOT NULL,
   account_id TEXT NOT NULL DEFAULT '',
@@ -209,8 +210,12 @@ CREATE TABLE IF NOT EXISTS events (
 
 // Columns added after the first release. An older database gets them on start.
 const ADDED = {
-  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER" },
-  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0" },
+  // trigger: what set the row off (see TRIGGERS in rules.js); NULL is a comment, as every row was before. A row of
+  // another trigger stands for a direct message, a story reply or a mention: its text stays in the inbox, sealed.
+  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT" },
+  // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
+  // any_reply (story_reply): any reply, without keywords.
+  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // The hashed person a counted link was made for, as daily_people keeps it.
@@ -241,13 +246,16 @@ export const PEOPLE_DAYS = 180;
 // What daily_stats counts. received: a comment stored (a repeated delivery is not). matched: it matched an automation
 // and was queued. repeat: it matched, inside the person's waiting days. sent / dry_run / failed / expired: what came of
 // a queued one, counted on the day the comment arrived. clicks: a counted link opened; clickers: opened for the first
-// time by its person. dm_in / dm_out: inbox messages received and sent (trigger "inbox"). opened: a message sent by
+// time by its person. limited: it matched, but the person's automated messages for the day were used up (the loop
+// guard). dm_in / dm_out: inbox messages received and sent (trigger "inbox"). opened: a message sent by
 // the account and seen, by a read receipt, on the day it was seen; only people who share read receipts send one, so
 // it is a lower bound. new_contact: someone wrote or was written to for the first time.
-export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
+export const STAT_METRICS = ["received", "matched", "repeat", "limited", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
 // What daily_people records, besides commenting (see the table).
 export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "linked", "clicked"];
-export const TRIGGERS = ["comment_keyword", "inbox"];
+export const TRIGGERS = ["comment_keyword", "dm_keyword", "story_reply", "story_mention", "inbox"];
+// The triggers of automation runs, as daily_stats keeps them: every one but the inbox.
+export const RUN_TRIGGERS = TRIGGERS.filter((k) => k !== "inbox");
 // Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 // The UTC day of a time, as daily_stats keeps it.
@@ -269,6 +277,9 @@ const ruleRow = (r) => ({
   public_reply: asVariants(r.public_replies).map((v) => v.text),
   public_variants: asVariants(r.public_replies),
   cooldown_days: r.cooldown_days,
+  trigger: r.trigger ?? "comment",
+  first_only: Boolean(r.first_only),
+  any_reply: Boolean(r.any_reply),
   track_clicks: Boolean(r.track_clicks),
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
@@ -289,6 +300,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     for (const [name, type] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec("CREATE INDEX IF NOT EXISTS comments_account ON comments (account_id, created_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS comments_person ON comments (user_id, created_at)");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)");
 
   // Several writes that stand or fall together. Inside another transaction it simply joins it.
@@ -365,22 +377,23 @@ export function openStore(path, { box = PLAIN } = {}) {
   // hash.
   const personOf = (userId) => (box.mac ? box.mac("stats-person", String(userId)) : createHash("sha256").update(String(userId)).digest("base64url")).slice(0, 16);
   const ruleIdOf = (name) => (name ? (q(`SELECT id FROM rules WHERE name = ?`).get(name)?.id ?? 0) : 0);
-  // `row` has account_id, rule and rule_id, as a comment row does.
-  const bump = (at, row, metric, n = 1, trigger = "comment_keyword") =>
+  // `row` has account_id, rule and rule_id, as a comment row does. A comment row's own trigger, when it has one.
+  const bump = (at, row, metric, n = 1, trigger = statTrigger(row.trigger ?? "comment")) =>
     q(`INSERT INTO daily_stats (day, account_id, rule_id, rule, trigger, metric, value) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (day, account_id, rule_id, rule, trigger, metric) DO UPDATE SET value = value + excluded.value`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, metric, n);
   const seenPerson = (at, row, person, trigger) =>
     q(`INSERT OR IGNORE INTO daily_people (day, account_id, rule_id, rule, trigger, person) VALUES (?, ?, ?, ?, ?, ?)`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, person);
   const seen = (at, row, userId, trigger = "comment_keyword") => seenPerson(at, row, personOf(userId), trigger);
-  // Every figure one comment row stands for. `people`: also who commented, when the day is still kept.
+  // Every figure one comment row stands for. `people`: also who commented, when the day is still kept. A row of
+  // another trigger is a message the inbox already counted as received: only what the automation did with it counts.
   const countComment = (row, { people = false } = {}) => {
-    bump(row.created_at, row, "received");
-    if (row.status === "repeat") bump(row.created_at, row, "repeat");
+    if ((row.trigger ?? "comment") === "comment") bump(row.created_at, row, "received");
+    if (row.status === "repeat" || row.status === "limited") bump(row.created_at, row, row.status);
     else if (row.status === "queued" || OUTCOMES.includes(row.status)) {
       bump(row.created_at, row, "matched");
       if (OUTCOMES.includes(row.status)) bump(row.created_at, row, row.status);
     }
-    if (people && row.user_id != null) seen(row.created_at, row, row.user_id);
+    if (people && row.user_id != null) seen(row.created_at, row, row.user_id, statTrigger(row.trigger ?? "comment"));
   };
   // Once: the figures of what the log still holds when this table is new. Marked in the same transaction, so a
   // second run (every start calls it) does nothing.
@@ -389,7 +402,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       if (setting("stats_backfilled") !== null) return 0;
       db.prepare(`UPDATE comments SET rule_id = COALESCE((SELECT id FROM rules WHERE rules.name = comments.rule), 0) WHERE rule_id IS NULL`).run();
       const keepPeople = dayOf(now - PEOPLE_DAYS * DAY);
-      const rows = db.prepare(`SELECT account_id, rule, rule_id, created_at, status, user_id FROM comments`).all();
+      const rows = db.prepare(`SELECT account_id, rule, rule_id, created_at, status, user_id, trigger FROM comments`).all();
       for (const row of rows) countComment(row, { people: dayOf(row.created_at) >= keepPeople });
       db.prepare(`INSERT INTO settings (key, value) VALUES ('stats_backfilled', ?)`).run(String(now));
       return rows.length;
@@ -441,6 +454,14 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
+  // WHERE for the list of automations. `trigger`: one of TRIGGERS in rules.js.
+  const ruleWhere = ({ trigger = null } = {}) => {
+    const where = [];
+    const args = [];
+    if (trigger) where.push("trigger = ?"), args.push(trigger);
+    return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
+  };
+
   // ---------- inbox ----------
   const texts = box.sealer ? box.sealer("messages") : { seal: (v) => v, tryOpen: (v) => v };
   const messageRow = (m) => (m ? { ...m, text: m.text == null ? null : texts.tryOpen(m.text) } : null);
@@ -462,7 +483,8 @@ export function openStore(path, { box = PLAIN } = {}) {
        ON CONFLICT (account_id, user_id) DO UPDATE SET username = COALESCE(excluded.username, username)`).run(String(accountId), String(userId), username, at, at, simulated ? 1 : 0);
     return q(`SELECT * FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
   };
-  const outTrigger = (source) => (source === "automation" ? "comment_keyword" : "inbox");
+  // An automated message counts under what set its automation off; anything else under the inbox.
+  const outTrigger = (source, trigger = null) => (source === "automation" ? statTrigger(trigger ?? "comment") : "inbox");
 
   backfillStats();
   backfillPeople();
@@ -501,7 +523,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           seen(m.at, { account_id: m.accountId }, m.userId, "inbox");
         } else {
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_out_at = MAX(COALESCE(last_out_at, 0), ?) WHERE id = ?`).run(m.at, m.at, c.id);
-          if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source));
+          if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source, m.trigger));
           // An automated private message that went out: its person was reached by that automation.
           if (m.source === "automation" && m.status === "sent") seen(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, m.userId, "reached");
         }
@@ -624,7 +646,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         if (!out.has(r.key)) out.set(r.key, { key: r.key, ruleId: r.rule_id, rule: r.rule, metrics: {}, people: 0 });
         out.get(r.key).metrics[r.metric] = r.n;
       }
-      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, COUNT(DISTINCT person) AS n FROM daily_people ${only} AND trigger = 'comment_keyword' GROUP BY key`).all(...args)) if (out.has(r.key)) out.get(r.key).people = r.n;
+      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, COUNT(DISTINCT person) AS n FROM daily_people ${only} AND trigger IN (${RUN_TRIGGERS.map(() => "?").join(", ")}) GROUP BY key`).all(...args, ...RUN_TRIGGERS)) if (out.has(r.key)) out.get(r.key).people = r.n;
       return [...out.values()];
     },
     // People reached by an automation in the days who wrote a direct message to the account on that day or later.
@@ -692,11 +714,13 @@ export function openStore(path, { box = PLAIN } = {}) {
     // ---------- comments ----------
     // False when the comment was already there: a re-delivered webhook.
     // The comment and its figures, together: a stored comment is always counted, a repeated delivery never.
+    // `c.trigger`: what set it off, when it was not a comment. Such a row keeps no text: the message is in the inbox.
     insert: (c, rule, status, now) =>
       tx(() => {
         const ruleId = ruleIdOf(rule);
+        const trigger = c.trigger && c.trigger !== "comment" ? String(c.trigger) : null;
         const added =
-          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
             c.commentId,
             c.userId,
             c.mediaId,
@@ -706,15 +730,28 @@ export function openStore(path, { box = PLAIN } = {}) {
             now,
             c.accountId ?? null,
             c.username ?? null,
-            c.text ?? null,
+            trigger === null ? (c.text ?? null) : null,
             ruleId,
+            trigger,
           ).changes > 0;
-        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId }, { people: true });
+        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger }, { people: true });
         return added;
       }),
     get: (id) => q(`SELECT * FROM comments WHERE comment_id = ?`).get(id) ?? null,
     hasRecent: (userId, rule, since, exceptId) =>
       Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
+    // Automated messages for one person of one account since then, whatever set them off: the loop guard counts them.
+    automatedSince: (accountId, userId, since) =>
+      q(`SELECT COUNT(*) AS n FROM comments WHERE account_id IS ? AND user_id = ? AND status IN ('sent', 'queued', 'dry_run') AND created_at >= ?`).get(accountId == null ? null : String(accountId), String(userId), since).n,
+    // Whether somebody answered this person by hand since then: from the inbox, or from the Instagram app.
+    manualReplySince: (accountId, userId, since) =>
+      Boolean(
+        q(`SELECT 1 FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE c.account_id = ? AND c.user_id = ? AND m.direction = 'out' AND m.source IN ('manual', 'instagram') AND m.at >= ? AND (m.status IS NULL OR m.status IN ('sent', 'queued')) LIMIT 1`).get(
+          String(accountId),
+          String(userId),
+          since,
+        ),
+      ),
     // The oldest comment that is due, leaving out the accounts that cannot send right now.
     nextDue(now, blocked = []) {
       const skip = blocked.length ? `AND (account_id IS NULL OR account_id NOT IN (${blocked.map(() => "?").join(",")}))` : "";
@@ -746,9 +783,11 @@ export function openStore(path, { box = PLAIN } = {}) {
         if (before?.status === "queued" && OUTCOMES.includes(status)) bump(before.created_at, before, status);
       }),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
-    expire: (before) =>
+    // A comment can be answered for 7 days (`before`); a message, a story reply or a mention only inside the person's
+    // 24-hour window (`beforeWindow`).
+    expire: (before, beforeWindow = before) =>
       tx(() => {
-        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND created_at < ? RETURNING account_id, rule, rule_id, created_at`).all(before);
+        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND (created_at < ? OR (trigger IS NOT NULL AND created_at < ?)) RETURNING account_id, rule, rule_id, created_at, trigger`).all(before, beforeWindow);
         for (const row of gone) bump(row.created_at, row, "expired");
         return gone.length;
       }),
@@ -793,8 +832,19 @@ export function openStore(path, { box = PLAIN } = {}) {
       return { comments: rows.reduce((a, r) => a + r.n, 0), sent: by.sent ?? 0, dryRun: by.dry_run ?? 0, failed: by.failed ?? 0, queued: by.queued ?? 0 };
     },
     // Rules a page at a time, for the panel; the matching always uses them all.
-    rulesPage: (limit, offset) => q(`SELECT * FROM rules ORDER BY id LIMIT ? OFFSET ?`).all(limit, offset).map(ruleRow),
-    ruleCount: () => q(`SELECT COUNT(*) AS n FROM rules`).get().n,
+    // `f`: the list's filters (see ruleWhere).
+    rulesPage: (limit, offset, f = {}) => {
+      const { sql, args } = ruleWhere(f);
+      return db.prepare(`SELECT * FROM rules ${sql} ORDER BY id LIMIT ? OFFSET ?`).all(...args, limit, offset).map(ruleRow);
+    },
+    ruleCount: (f = {}) => {
+      const { sql, args } = ruleWhere(f);
+      return db.prepare(`SELECT COUNT(*) AS n FROM rules ${sql}`).get(...args).n;
+    },
+    rulesWhere: (f = {}) => {
+      const { sql, args } = ruleWhere(f);
+      return db.prepare(`SELECT * FROM rules ${sql} ORDER BY id`).all(...args).map(ruleRow);
+    },
     search(f = {}, limit = 50, offset = 0) {
       const { sql, args } = filter(f);
       return {
@@ -851,7 +901,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     insertRule(r, now) {
       rulesVersion++;
       return Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -864,13 +914,16 @@ export function openStore(path, { box = PLAIN } = {}) {
           now,
           now,
           r.trackClicks ? 1 : 0,
+          r.trigger ?? "comment",
+          r.firstOnly ? 1 : 0,
+          r.anyReply ? 1 : 0,
         ).lastInsertRowid,
       );
     },
     updateRule(id, r, now) {
       rulesVersion++;
       return (
-        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ? WHERE id = ?`).run(
+        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -882,6 +935,9 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.enabled === false ? 0 : 1,
           now,
           r.trackClicks ? 1 : 0,
+          r.trigger ?? "comment",
+          r.firstOnly ? 1 : 0,
+          r.anyReply ? 1 : 0,
           Number(id),
         ).changes > 0
       );

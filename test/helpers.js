@@ -57,6 +57,7 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     dryRun: false,
     graphVersion: "v26.0",
     hourlyBudget: 700,
+    personDailyCap: 5,
     sendGapMs: 0,
     maxAttempts: 12,
     retentionDays: 30,

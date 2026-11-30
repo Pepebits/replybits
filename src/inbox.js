@@ -13,6 +13,8 @@ export const FIELDS_COMMENTS = "comments";
 // Direct messages: what arrives by webhook goes into contacts and messages; usernames are asked for afterwards,
 // never while a webhook waits.
 export function createInbox({ store, accounts, meta, config, log, now = Date.now }) {
+  // What a new incoming message may set off (the processor's fromMessage), set once both exist.
+  let onMessage = () => false;
   // An account here, and connected through the app that signed the delivery.
   const accountFor = (id, appId) => {
     const a = accounts.get(id);
@@ -41,6 +43,8 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
         continue;
       }
       const out = e.type === "echo";
+      // Whether the person had never written before this message: a "first message only" automation needs it.
+      const first = !out && !store.contactByUser(e.accountId, e.userId)?.last_in_at;
       // Our own message coming back as an echo has the id we stored when it went out: it is not stored twice.
       const id = store.addMessage({ accountId: e.accountId, userId: e.userId, mid: e.mid, direction: out ? "out" : "in", kind: e.kind, text: e.text, at: e.at, source: out ? "instagram" : null, status: out ? "sent" : null });
       if (id === null) {
@@ -49,9 +53,19 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       }
       changed++;
       log("dm_in", { ...base, decision: "stored", message_kind: e.kind });
+      if (e.type === "message") triggered(e, first);
     }
     if (changed) setImmediate(() => fillUsernames().catch((err) => log("username_failed", { level: "warn", error: String(err.message ?? err) })));
     return changed;
+  }
+
+  // An automation set off by a message: a failure there is logged, never a reason to lose the message itself.
+  function triggered(e, first, extra = {}) {
+    try {
+      onMessage(e, { first, ...extra });
+    } catch (err) {
+      log("message_trigger", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
+    }
   }
 
   // Usernames, a few at a time and once a day at most per contact. Never while a webhook waits.
@@ -80,7 +94,7 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   // person writes later. Meta's answer names the person; without it, the commenter's id is used.
   function recordAutomationDm(job, sent, text) {
     try {
-      const id = store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", status: "sent" });
+      const id = store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", trigger: job.trigger ?? null, status: "sent" });
       // Its echo came in first: that row is this message.
       if (id === null && sent.messageId) store.claimEcho(job.account_id, sent.messageId, { ruleId: job.rule_id ?? 0, rule: job.rule ?? "" });
     } catch (err) {
@@ -97,7 +111,11 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   function simulate({ accountId, username, text }) {
     const userId = `9${String(parseInt(randomBytes(6).toString("hex"), 16)).padStart(15, "0").slice(0, 15)}`;
     const at = now();
-    store.addMessage({ accountId, userId, username: username || null, mid: `sim-${randomBytes(12).toString("hex")}`, direction: "in", kind: "text", text: String(text).slice(0, 2000), at, simulated: true });
+    const mid = `sim-${randomBytes(12).toString("hex")}`;
+    const body = String(text).slice(0, 2000);
+    store.addMessage({ accountId, userId, username: username || null, mid, direction: "in", kind: "text", text: body, at, simulated: true });
+    // It sets off the automations as a real one would; what they answer is simulated, never sent.
+    triggered({ type: "message", accountId, userId, mid, kind: "text", text: body, at }, true);
     return store.contactByUser(accountId, userId);
   }
 
@@ -125,5 +143,5 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
     for (const a of accounts.list()) if (a.token && a.subscribed_fields !== FIELDS) await subscribe(a);
   }
 
-  return { ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
+  return { setTrigger: (fn) => (onMessage = fn), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
 }

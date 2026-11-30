@@ -76,6 +76,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   };
   const inbox = createInbox({ store, accounts, meta, config, log, now });
   const processor = createProcessor({ store, meta, accounts, getRules, notifier, inbox, config, log, now, random, sleep });
+  inbox.setTrigger(processor.fromMessage);
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
   const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, box, keySource: master.source, log, now, prune });
   const server = createServer({ config, processor, inbox, store, accounts, apps, connector, panel, log, getRules, now });

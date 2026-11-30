@@ -75,12 +75,14 @@ Make up the verify token if you have not yet (`openssl rand -hex 16`). It is `ME
   | Field | What for |
   | --- | --- |
   | `comments` | The automations: comments with a keyword |
-  | `messages` | **Bandeja**: direct messages people send to the account |
+  | `messages` | **Bandeja**: direct messages people send to the account, story replies and story mentions. Also the automations set off by a direct message, a story reply or a mention |
   | `message_echoes` | **Bandeja**: messages the account sends, also those typed in the Instagram app |
   | `messaging_seen` | Read receipts: the "seen, at least" figure |
   | `messaging_postbacks` | Buttons people tap (icebreakers), shown in the conversation |
 
-  `set-webhook` switches on the same five. Without the last four the automations work and the inbox stays empty; **Cuentas** says which accounts only get comments.
+  `set-webhook` switches on the same five. Without the last four the comment automations work, the inbox stays empty and the other triggers never fire; **Cuentas** says which accounts only get comments.
+
+  Story mentions only arrive from public accounts, or from private ones that follow yours (Meta's rule). Mentions in a post or a comment are not story mentions and do not set anything off. Answering a message, a story reply or a mention needs the `instagram_manage_messages` permission (`instagram_business_manage_messages` with Instagram login), as the inbox does.
 
 ## 7. Connect the Instagram account
 

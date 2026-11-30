@@ -47,6 +47,7 @@ test("notifier: one signed POST per private reply, with only what Meta's webhook
     dry_run: false,
     account: { id: ACCOUNT, username: null },
     rule: "demo",
+    trigger: "comment",
     commenter: { id: "u1", username: "ana" },
     comment: { id: "c1", text: "quiero la DEMO" },
     media_id: "MEDIA_9",

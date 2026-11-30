@@ -302,6 +302,16 @@ main { flex: 1 0 auto; }
 .choices { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; justify-items: start; min-width: 0; }
 .choices legend { padding: 0; margin-bottom: 6px; }
 .check input[type="radio"] { border-radius: 50%; }
+/* A choice with a line under it saying what it does: the whole block is the target. */
+.check-block { align-items: flex-start; padding-block: 10px; }
+.check-block input { margin-top: 1px; }
+.check-block > span { display: grid; gap: 2px; }
+/* An automation's form shows the fields its trigger uses: each field says which triggers it is for (data-for). */
+.rule-form:has(input[name="trigger"][value="comment"]:checked) [data-for]:not([data-for~="comment"]),
+.rule-form:has(input[name="trigger"][value="dm"]:checked) [data-for]:not([data-for~="dm"]),
+.rule-form:has(input[name="trigger"][value="story_reply"]:checked) [data-for]:not([data-for~="story_reply"]),
+.rule-form:has(input[name="trigger"][value="story_mention"]:checked) [data-for]:not([data-for~="story_mention"]) { display: none; }
+
 /* "Automatic (light right now)": the words that match what the device asks for. */
 .now-dark { display: none; }
 @media (prefers-color-scheme: dark) {

@@ -8,6 +8,7 @@ import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, PEOPLE_DAYS } from 
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS } from "../inbox.js";
+import { TRIGGERS } from "../rules.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
 class Safe {
@@ -355,7 +356,7 @@ function logTable(rows, accounts, id) {
       cell(when(c.created_at), "nowrap"),
       cell(byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : (c.account_id ?? ""), "nowrap"),
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
-      cell(c.text ?? html`<span class="muted">${t.log.textGone}</span>`, "text"),
+      cell(c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : (c.text ?? html`<span class="muted">${t.log.textGone}</span>`), "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
       cell(html`${statusBadge(c.status)}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
     ]),
@@ -523,11 +524,11 @@ const chances = (list) => {
 
 // One or several messages to draw from, each with its weight. There is always an empty one at the end, and the
 // page's script adds more.
-function variantGroup({ key, name, legend, hint, item, add, list, required, maxlength, rows, errors }) {
+function variantGroup({ key, for: only = null, name, legend, hint, item, add, list, required, maxlength, rows, errors }) {
   const shown = [...list, { text: "", weight: 1 }];
   const pct = chances(list);
   const errs = errors.filter(Boolean);
-  return html`<fieldset class="variants" data-variants data-item="${item}"${errs.length ? raw(` aria-describedby="${key}-hint err-${key}"`) : raw(` aria-describedby="${key}-hint"`)}>
+  return html`<fieldset class="variants" data-variants data-item="${item}"${only ? html` data-for="${only}"` : ""}${errs.length ? raw(` aria-describedby="${key}-hint err-${key}"`) : raw(` aria-describedby="${key}-hint"`)}>
 <legend>${legend}${required ? raw(' <span aria-hidden="true">*</span>') : ""}</legend>
 <p id="${key}-hint" class="hint">${hint} ${t.rules.weightHint}</p>
 ${errs.length ? html`<p id="err-${key}" class="field-error">${errs.join(" ")}</p>` : ""}
@@ -948,9 +949,17 @@ const ruleSwitch = (r, csrf) =>
   html`<form method="post" action="${BASE}/automations/${r.id}/toggle" class="switch-form">${csrfField(csrf)}<button type="submit" class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">${r.enabled ? t.rules.on : t.rules.off}</span><span class="sr-only">${fill(t.rules.switchName, { name: r.name })}</span></button></form>`;
 
 // `figures`: per automation id, { runs, clickRate, counts } over the last 30 days. `sort`: name | runs | clicks.
-export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: per30 = new Map(), sort = "name", flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
+export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: per30 = new Map(), sort = "name", filters = {}, anyRules = rules.length > 0, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const who = (r) => (r.account_id == null ? t.rules.allAccounts : byId.has(r.account_id) ? accountName(byId.get(r.account_id)) : fill(t.rules.goneAccount, { id: r.account_id }));
+  // The list's address with its filters and sort, for the sort links and the pages.
+  const listHref = (more = {}) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries({ ...filters, sort, ...more })) if (v && !(k === "sort" && v === "name") && !(k === "page" && Number(v) === 1)) q.set(k, v);
+    return `${BASE}/automations${q.size ? `?${q}` : ""}`;
+  };
+  const filtered = Object.values(filters).some(Boolean);
+  const words = (r) => (r.trigger === "story_mention" ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : r.keywords.map((k) => html`<span class="chip">${k}</span>`));
   return page({
     title: t.rules.title,
     nav: "rules",
@@ -961,11 +970,20 @@ export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: p
     error,
     body: html`<p><a class="btn btn-primary" href="${BASE}/automations/new">${t.rules.new}</a></p>
 ${
-  rules.length
-    ? html`<nav class="tabs sorts" aria-label="${t.rules.sortLabel}"><ul>${["name", "runs", "clicks"].map(
-        (k) => html`<li><a href="${BASE}/automations${k === "name" ? "" : `?sort=${k}`}"${k === sort ? raw(' aria-current="page"') : ""}>${t.rules.sorts[k]}</a></li>`,
+  anyRules
+    ? html`<search>
+<form method="get" action="${BASE}/automations" class="filters" aria-label="${t.rules.filters}">
+${sort !== "name" ? html`<input type="hidden" name="sort" value="${sort}">` : ""}
+<div class="field"><label for="f-trigger">${t.rules.trigger}</label>
+<select id="f-trigger" name="trigger"><option value="">${t.log.any}</option>${TRIGGERS.map((k) => html`<option value="${k}"${attr("selected", filters.trigger === k)}>${t.rules.triggers[k]}</option>`)}</select></div>
+${foot(html`${filtered ? html`<a class="btn" href="${listHref({ trigger: "" })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
+</form>
+</search>
+<nav class="tabs sorts" aria-label="${t.rules.sortLabel}"><ul>${["name", "runs", "clicks"].map(
+        (k) => html`<li><a href="${listHref({ sort: k })}"${k === sort ? raw(' aria-current="page"') : ""}>${t.rules.sorts[k]}</a></li>`,
       )}</ul></nav>
-<p class="hint">${t.rules.figuresNote}</p>`
+<p class="hint">${t.rules.figuresNote}</p>
+${filtered ? html`<p class="muted" role="status">${fill(Number(total) === 1 ? t.rules.shownOne : t.rules.shown, { n: num(total) })}</p>` : ""}`
     : ""
 }
 ${
@@ -973,12 +991,13 @@ ${
     ? dataTable({
         id: "cap-rules",
         caption: t.rules.title,
-        cols: [t.rules.name, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, t.rules.enabled, t.rules.actions],
+        cols: [t.rules.name, t.rules.trigger, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, t.rules.enabled, t.rules.actions],
         rows: rules.map((r) => [
           cell(html`<a href="${BASE}/automations/${r.id}">${r.name}</a>`, "", true),
-          cell(r.keywords.map((k) => html`<span class="chip">${k}</span>`)),
+          cell(html`${t.rules.triggers[r.trigger] ?? r.trigger}${r.first_only ? html`<div class="muted">${t.rules.firstOnlyShort}</div>` : ""}`),
+          cell(words(r)),
           cell(who(r), "nowrap"),
-          cell(r.media_id ?? t.rules.allMedia, "mono"),
+          cell(r.trigger === "comment" ? (r.media_id ?? t.rules.allMedia) : html`<span class="muted">—</span>`, "mono"),
           cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
           cell(num(per30.get(r.id)?.runs ?? 0)),
           cell(r.track_clicks || per30.get(r.id)?.linked ? rate(per30.get(r.id)?.clickRate ?? null) : html`<span class="muted">${t.rules.noClicks}</span>`, "nowrap"),
@@ -990,9 +1009,9 @@ ${askDialog(asks.deleteRule(r), csrf)}`,
           ),
         ]),
       })
-    : html`<p class="empty">${t.rules.none}</p>`
+    : html`<p class="empty">${filtered ? t.rules.noneFiltered : t.rules.none}</p>`
 }
-${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => `${BASE}/automations${k > 1 || sort !== "name" ? `?${new URLSearchParams({ ...(sort !== "name" ? { sort } : {}), ...(k > 1 ? { page: k } : {}) })}` : ""}` })}
+${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => listHref({ page: k }) })}
 <section aria-labelledby="h-import" class="card card-measure">
 <h2 id="h-import">${t.rules.importTitle}</h2>
 <p>${t.rules.importBody}</p>
@@ -1012,6 +1031,20 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.rules.importSubmit
   });
 }
 
+// What sets an automation off: four choices, each with what it answers. The fields a trigger does not use are hidden
+// by CSS while another is picked (data-for); without :has() they all show, and the server ignores the ones that do
+// not apply.
+function triggerChoice(current, error = null) {
+  const r = t.rules;
+  return html`<fieldset class="choices trigger-choice"${error ? raw(' aria-describedby="err-trigger"') : ""}>
+<legend>${r.trigger}</legend>
+${TRIGGERS.map(
+  (k) => html`<label class="check check-block"><input type="radio" name="trigger" value="${k}" aria-describedby="trigger-${k}-hint"${attr("checked", current === k)}><span>${r.triggers[k]}<span id="trigger-${k}-hint" class="hint">${r.triggerHints[k]}</span></span></label>`,
+)}
+${error ? html`<span id="err-trigger" class="field-error">${error}</span>` : ""}
+</fieldset>`;
+}
+
 export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90 }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
@@ -1028,12 +1061,21 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     actions: !isNew && f ? periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`) : "",
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
     body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
-<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
+<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}
 <div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
 <input type="text" id="name" name="name" required maxlength="80" autocomplete="off" value="${rule.name}"${bad("name", "name-hint")}>
 <span id="name-hint" class="hint">${t.rules.nameHint}</span>${e("name")}
+</div>
+${triggerChoice(rule.trigger ?? "comment", errors.trigger)}
+<div class="field" data-for="dm">
+<label class="check"><input type="checkbox" id="first_only" name="first_only" value="1" aria-describedby="first-only-hint"${attr("checked", rule.first_only)}><span>${t.rules.firstOnly}</span></label>
+<span id="first-only-hint" class="hint">${t.rules.firstOnlyHint}</span>
+</div>
+<div class="field" data-for="story_reply">
+<label class="check"><input type="checkbox" id="any_reply" name="any_reply" value="1" aria-describedby="any-reply-hint"${attr("checked", rule.any_reply)}><span>${t.rules.anyReply}</span></label>
+<span id="any-reply-hint" class="hint">${t.rules.anyReplyHint}</span>
 </div>
 <div class="field">
 <label for="account_id">${t.rules.account}</label>
@@ -1043,18 +1085,18 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", rule.accoun
 ${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.account_id}" selected>${fill(t.rules.goneAccount, { id: rule.account_id })}</option>` : ""}
 </select>${e("account")}
 </div>
-<div class="field">
-<label for="keywords">${t.rules.keywords} <span aria-hidden="true">*</span></label>
-<textarea id="keywords" name="keywords" rows="3" required${bad("keywords", "keywords-hint")}>${rule.keywords.join("\n")}</textarea>
-<span id="keywords-hint" class="hint">${t.rules.keywordsHint}</span>${e("keywords")}
+<div class="field" data-for="comment dm story_reply">
+<label for="keywords">${t.rules.keywords}</label>
+<textarea id="keywords" name="keywords" rows="3"${bad("keywords", "keywords-hint")}>${rule.keywords.join("\n")}</textarea>
+<span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${e("keywords")}
 </div>
-<div class="field">
+<div class="field" data-for="comment">
 <label for="media_id">${t.rules.media}</label>
 <input type="text" id="media_id" name="media_id" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" value="${rule.media_id ?? ""}" aria-describedby="media-hint">
 <span id="media-hint" class="hint">${t.rules.mediaHint}</span>
 </div>
 ${variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
-${variantGroup({ key: "public", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
+${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
 <div class="field">
 <label for="cooldown_days">${t.rules.cooldown}</label>
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
@@ -1117,7 +1159,7 @@ export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, r
   const outcome = () => {
     if (!result) return "";
     const rule = result.rule?.name;
-    const message = result.decision === "queue" ? fill(s.matched, { rule }) : fill(s.reasons[result.reason] ?? result.reason, { rule, days: result.rule?.cooldownDays });
+    const message = result.decision === "queue" ? fill(s.matched, { rule }) : fill(Object.hasOwn(s.reasons, result.reason) ? s.reasons[result.reason] : result.reason, { rule, days: result.rule?.cooldownDays, cap: result.cap });
     return html`<section aria-labelledby="h-result" class="card result ${result.decision === "queue" ? "result-hit" : ""}">
 <h2 id="h-result">${s.result}</h2>
 <p role="status">${message}</p>
@@ -1126,6 +1168,7 @@ ${
     ? html`<h3>${result.rule.dmVariants.length > 1 ? s.wouldSendOne : s.wouldSend}</h3>
 ${draws(result.rule.dmVariants, preview)}
 ${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
+${result.rule.trigger !== "comment" ? html`<p class="hint">${s.messageNote}</p>` : ""}
 ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants)}` : ""}`
     : ""
 }
@@ -1138,11 +1181,19 @@ ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.leng
     dryRun,
     me,
     body: html`<p>${s.intro}</p>
-<form method="post" action="${BASE}/simulator" class="card card-measure form">
+<form method="post" action="${BASE}/simulator" class="card card-measure form rule-form">
 ${csrfField(csrf)}
-<div class="field">
-<label for="text">${s.text} <span aria-hidden="true">*</span></label>
-<textarea id="text" name="text" rows="3" required maxlength="2200">${input.text ?? ""}</textarea>
+<fieldset class="choices">
+<legend>${s.trigger}</legend>
+${TRIGGERS.map((k) => html`<label class="check"><input type="radio" name="trigger" value="${k}"${attr("checked", (input.trigger ?? "comment") === k)}><span>${s.triggers[k]}</span></label>`)}
+</fieldset>
+<div class="field" data-for="comment dm story_reply">
+<label for="text">${s.text}</label>
+<textarea id="text" name="text" rows="3" maxlength="2200" aria-describedby="sim-text-hint">${input.text ?? ""}</textarea>
+<span id="sim-text-hint" class="hint">${s.textHint}</span>
+</div>
+<div class="field" data-for="dm">
+<label class="check"><input type="checkbox" id="sim-first" name="first" value="1"${attr("checked", input.first)}><span>${s.first}</span></label>
 </div>
 <div class="field">
 <label for="account">${s.account}</label>
@@ -1151,7 +1202,7 @@ ${csrfField(csrf)}
 ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.account === a.id)}>${accountName(a)}</option>`)}
 </select>
 </div>
-<div class="field">
+<div class="field" data-for="comment">
 <label for="media">${s.media}</label>
 <input type="text" id="media" name="media" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" value="${input.media ?? ""}" aria-describedby="sim-media-hint">
 <span id="sim-media-hint" class="hint">${s.mediaHint}</span>
@@ -1395,6 +1446,7 @@ ${dryOn ? askDialog(dryAsk, csrf) : ""}
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
+${input({ id: "personDailyCap", label: s.behaviour.personDailyCap, type: "number", value: v("personDailyCap"), hint: s.behaviour.personDailyCapHint, error: errors.personDailyCap, extra: ' min="1" max="100" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>
