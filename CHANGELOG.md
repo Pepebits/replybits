@@ -98,8 +98,6 @@ All notable changes to this project are documented here. The format follows
   **Ajustes → General → Tu dirección** afterwards.
 - **A monitor that reads `/healthz`'s details** needs `HEALTH_TOKEN` set and sent as
   `Authorization: Bearer <token>`. One that only checks the status code needs nothing.
-- Browser notifications turned on before this version are not tied to a session: closing your
-  other sessions or changing your password removes them, and they can be turned on again.
 
 ## [1.1.2] - 2026-11-30
 
