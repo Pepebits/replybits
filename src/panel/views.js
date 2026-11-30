@@ -4,7 +4,7 @@ import { t, fill, requestContext } from "./strings/index.js";
 import { WORDMARK } from "./wordmark.js";
 import { iconSvg } from "./icons.js";
 import { pageWindow } from "./paging.js";
-import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, PEOPLE_DAYS } from "../store.js";
+import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, PEOPLE_DAYS, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS } from "../inbox.js";
@@ -89,6 +89,7 @@ export const THEMES = ["auto", "light", "dark"];
 const NAV = [
   ["home", "", false],
   ["inbox", "/inbox", false],
+  ["contacts", "/contacts", false],
   ["accounts", "/accounts", true],
   ["rules", "/automations", false],
   ["log", "/log", false],
@@ -378,6 +379,14 @@ const SECRETS = {
 };
 export const asks = {
   deleteContact: (c) => ({ id: `del-contact-${c.id}`, nav: "inbox", action: `${BASE}/inbox/${c.id}/delete`, back: `${BASE}/inbox/${c.id}`, title: fill(t.inbox.deleteTitle, { name: contactName(c) }), body: t.inbox.deleteBody, confirm: t.inbox.deleteConfirm }),
+  // The contacts page's own: deleting a person, a tag, and the download of the list (not destructive: a plain tone).
+  deleteContactRecord: (c) => ({ id: `del-person-${c.id}`, nav: "contacts", action: `${BASE}/contacts/${c.id}/delete`, back: `${BASE}/contacts/${c.id}`, title: fill(t.contacts.deleteTitle, { name: contactName(c) }), body: t.contacts.deleteBody, confirm: t.contacts.deleteConfirm }),
+  deleteTag: (tag) => ({ id: `del-tag-${tag.id}`, nav: "contacts", action: `${BASE}/contacts/tags/${tag.id}/delete`, back: `${BASE}/contacts`, title: fill(t.contacts.tagDeleteTitle, { name: tag.name }), body: t.contacts.tagDeleteBody, confirm: t.contacts.tagDeleteConfirm }),
+  exportContacts: (filters = {}) => {
+    const hidden = Object.fromEntries(["q", "tag", "rule"].filter((k) => filters[k] != null && filters[k] !== "").map((k) => [k, String(filters[k])]));
+    const qs = new URLSearchParams(hidden).toString();
+    return { id: "export-contacts", tone: "plain", nav: "contacts", href: `${BASE}/contacts/export${qs ? `?${qs}` : ""}`, action: `${BASE}/contacts/export`, back: `${BASE}/contacts${qs ? `?${qs}` : ""}`, title: t.contacts.exportTitle, body: t.contacts.exportBody, confirm: t.contacts.exportConfirm, hidden };
+  },
   deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations?view=archived`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
@@ -488,13 +497,13 @@ ${csrfField(csrf)}${Object.entries(a.hidden ?? {}).map(([k, v]) => html`<input t
 <p id="${a.id}-body">${a.body}</p>
 ${a.fields ?? ""}
 ${foot(html`${inDialog ? html`<button type="button" class="btn" commandfor="${a.id}" command="close" autofocus>${t.confirm.cancel}</button>` : html`<a class="btn" href="${a.back}">${t.confirm.cancel}</a>`}
-<button type="submit" class="btn btn-danger btn-solid">${a.confirm}</button>`)}
+<button type="submit" class="${a.tone === "plain" ? "btn btn-primary" : "btn btn-danger btn-solid"}">${a.confirm}</button>`)}
 </form>`;
 }
 
 function askDialog(a, csrf) {
-  return html`<dialog id="${a.id}" class="ask" closedby="any" aria-labelledby="${a.id}-title" aria-describedby="${a.id}-body">
-<h1 id="${a.id}-title">${icon("danger", 24)}<span>${a.title}</span></h1>
+  return html`<dialog id="${a.id}" class="ask${a.tone === "plain" ? " ask-plain" : ""}" closedby="any" aria-labelledby="${a.id}-title" aria-describedby="${a.id}-body">
+<h1 id="${a.id}-title">${icon(a.tone === "plain" ? (a.icon ?? "download") : "danger", 24)}<span>${a.title}</span></h1>
 ${askForm(a, csrf, true)}
 </dialog>`;
 }
@@ -513,7 +522,7 @@ function askTrigger(a, { label, iconName = null, row = null, cls = "btn btn-dang
 
 // The same question as a page of its own.
 export function confirmPage({ csrf, dryRun, me = null, ask, error = null }) {
-  return page({ title: ask.title, nav: ask.nav, csrf, dryRun, me, error, body: html`<div class="card card-danger ask-page">${askForm(ask, csrf, false)}</div>` });
+  return page({ title: ask.title, nav: ask.nav, csrf, dryRun, me, error, body: html`<div class="card ${ask.tone === "plain" ? "card-measure" : "card-danger"} ask-page">${askForm(ask, csrf, false)}</div>` });
 }
 
 // The share of the draws each message gets, from the weights: [3, 1] -> [75, 25].
@@ -814,7 +823,7 @@ ${
     me,
     actions: periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`),
     body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/account#two-step">${t.security.twoOffLink}</a></p>`}
-<p class="overview"><a href="${BASE}/inbox">${plural(o.contacts, s.overview.contactsOne, s.overview.contacts)}</a><span aria-hidden="true"> · </span><a href="${BASE}/automations">${plural(o.active, s.overview.activeOne, s.overview.active)}</a><span aria-hidden="true"> · </span><a href="${BASE}/inbox?filter=window">${plural(o.replyable, s.overview.replyableOne, s.overview.replyable)}</a></p>
+<p class="overview"><a href="${BASE}/contacts">${plural(o.contacts, s.overview.contactsOne, s.overview.contacts)}</a><span aria-hidden="true"> · </span><a href="${BASE}/automations">${plural(o.active, s.overview.activeOne, s.overview.active)}</a><span aria-hidden="true"> · </span><a href="${BASE}/inbox?filter=window">${plural(o.replyable, s.overview.replyableOne, s.overview.replyable)}</a></p>
 <section aria-labelledby="h-figures" class="figures">
 <h2 id="h-figures" class="sr-only">${s.title}</h2>
 <p class="muted">${rangeLine(f)}</p>
@@ -1416,7 +1425,7 @@ ${pager({ label: i.pages, page: n, pages, total, per, href })}`,
   });
 }
 
-export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), windowLeft = 0, draft = "", errors = {}, latest = 0, flash = null, error = null }) {
+export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), windowLeft = 0, draft = "", errors = {}, latest = 0, tags = [], allTags = [], flash = null, error = null }) {
   const i = t.inbox;
   const admin = me?.role === "admin";
   const del = asks.deleteContact(c);
@@ -1466,7 +1475,9 @@ ${foot(html`<button type="submit" class="btn btn-primary"${attr("disabled", !ope
 <div><dt>${i.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
 <div><dt>${i.lastIn}</dt><dd>${c.last_in_at ? when(c.last_in_at) : t.time.never}</dd></div>
 </dl>
-${foot(html`${admin ? askTrigger(del, { label: i.delete, iconName: "trash" }) : ""}${toggle}`)}
+<h3 class="with-icon tag-heading" id="h-thread-tags">${titled("tag", t.contacts.tags)}</h3>
+${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/inbox/${c.id}`, headingId: "h-thread-tags" })}
+${foot(html`${admin ? askTrigger(del, { label: i.delete, iconName: "trash" }) : ""}<a class="btn" href="${BASE}/contacts/${c.id}">${btnContent(t.contacts.card, "contacts")}</a>${toggle}`)}
 ${admin ? askDialog(del, csrf) : ""}
 </section>
 <section aria-labelledby="h-thread">
@@ -1476,6 +1487,151 @@ ${messages.length ? html`<ol class="thread">${messages.map(bubble)}</ol>` : html
 ${composer}
 </div>
 </div>`,
+  });
+}
+
+// ---------- contacts ----------
+
+// A contact's tags as chips, each with a button that takes it off, and a field that adds one: an existing tag from
+// the list or a new one. Plain forms, so they work without the page's script. `back`: the page to come back to.
+export function tagEditor({ contact: c, tags, allTags, csrf, back, headingId = "h-tags" }) {
+  const k = t.contacts;
+  const listId = `tag-names-${c.id}`;
+  return html`<div class="tag-editor">
+<p class="hint" id="${headingId}-hint">${fill(k.tagsHint, { max: MAX_CONTACT_TAGS, total: MAX_TAGS })}</p>
+${
+  tags.length
+    ? html`<ul class="tag-chips" aria-label="${k.tags}">${tags.map(
+        (tag) => html`<li class="tag-chip">${icon("tag", 18)}<span class="tag-name">${tag.name}</span><form method="post" action="${BASE}/contacts/${c.id}/tags/${tag.id}/remove">${csrfField(csrf)}<input type="hidden" name="back" value="${back}"><button type="submit" class="tag-remove"><span class="sr-only">${fill(k.tagRemove, { name: tag.name })}</span>${icon("close", 18)}</button></form></li>`,
+      )}</ul>`
+    : html`<p class="muted">${k.noTags}</p>`
+}
+${
+  tags.length < MAX_CONTACT_TAGS
+    ? html`<form method="post" action="${BASE}/contacts/${c.id}/tags" class="tag-add">
+${csrfField(csrf)}<input type="hidden" name="back" value="${back}">
+<div class="field">
+<label for="tag-new-${c.id}">${k.tagLabel}</label>
+<input type="text" id="tag-new-${c.id}" name="tag" list="${listId}" maxlength="${TAG_MAX}" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tag-new-${c.id}-hint">
+<span id="tag-new-${c.id}-hint" class="hint">${fill(k.tagHint, { n: TAG_MAX })}</span>
+<datalist id="${listId}">${allTags.filter((x) => !tags.some((y) => y.id === x.id)).map((x) => html`<option value="${x.name}"></option>`)}</datalist>
+</div>
+<button type="submit" class="btn">${btnContent(k.tagAdd, "tag")}</button>
+</form>`
+    : ""
+}
+</div>`;
+}
+
+const chips = (tags) => (tags.length ? html`<span class="chips">${tags.map((x) => html`<span class="chip">${x.name}</span>`)}</span>` : html`<span class="muted">${t.contacts.noTags}</span>`);
+const reachedBy = (list, rules) =>
+  list.length
+    ? html`${list.map((r, i) => html`${i ? ", " : ""}${rules.has(r.ruleId) ? html`<a href="${BASE}/automations/${r.ruleId}">${rules.get(r.ruleId)}</a>` : fill(t.contacts.goneRule, { name: r.rule })}`)}`
+    : html`<span class="muted">${t.contacts.noAutomations}</span>`;
+
+// The contacts: search by username, filter by tag and by automation, 25 a page. `rules`: Map id -> name of the
+// automations there are now. `tags`: every tag with its count. `keep`: { days, tagged } of the retention.
+export function contactsPage({ csrf, dryRun, me = null, contacts, tagsOf, automationsOf, accounts, rules, tags, filters, keep, page: n = 1, pages = 1, total = 0, per = 25, flash = null, error = null }) {
+  const k = t.contacts;
+  const admin = me?.role === "admin";
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const href = (p, f = filters) => {
+    const u = new URLSearchParams();
+    for (const key of ["q", "tag", "rule"]) if (f[key] != null && f[key] !== "") u.set(key, f[key]);
+    if (p > 1) u.set("page", p);
+    return `${BASE}/contacts${u.size ? `?${u}` : ""}`;
+  };
+  const filtered = ["q", "tag", "rule"].some((key) => filters[key] != null && filters[key] !== "");
+  const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
+  const exportAsk = asks.exportContacts(filters);
+  const rows = contacts.map((c) => [
+    cell(html`<a href="${BASE}/contacts/${c.id}">${contactName(c)}</a>${c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : ""}`, "", true),
+    cell(byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : c.account_id, "nowrap"),
+    cell(when(c.first_at), "nowrap"),
+    cell(when(c.last_at), "nowrap"),
+    cell(fill(k.counts, { in: num(c.msgs_in), out: num(c.msgs_out) }), "nowrap"),
+    cell(reachedBy(automationsOf.get(c.id) ?? [], rules)),
+    cell(chips(tagsOf.get(c.id) ?? [])),
+  ]);
+  const tagRow = (tag) => html`<li class="tag-chip">${icon("tag", 18)}<a class="tag-name" href="${href(1, { ...filters, tag: tag.id })}">${tag.name}</a><span class="muted tag-uses">${fill(tag.contacts === 1 ? k.tagUsesOne : k.tagUses, { n: num(tag.contacts) })}</span>${
+    admin ? askTrigger(asks.deleteTag(tag), { label: k.tagDelete, iconName: "trash", row: tag.name, cls: "btn btn-danger tag-delete" }) : ""
+  }</li>`;
+  return page({
+    title: k.title,
+    nav: "contacts",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    body: html`<p class="hint">${fill(k.stored, { days: keep.days })}${keep.tagged > keep.days ? ` ${fill(k.storedTagged, { days: keep.tagged })}` : ""}${admin ? ` ${k.storedWhere}` : ""}</p>
+<search>
+<form method="get" action="${BASE}/contacts" class="filters filters-wide" aria-label="${k.filters}">
+<div class="field"><label for="c-q">${k.search}</label>
+<input type="search" id="c-q" name="q" value="${filters.q ?? ""}" maxlength="64" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
+<div class="field"><label for="c-tag">${k.tag}</label>
+<select id="c-tag" name="tag">${opt("", t.log.any, filters.tag)}${tags.map((x) => opt(x.id, x.name, filters.tag))}</select></div>
+<div class="field"><label for="c-rule">${k.rule}</label>
+<select id="c-rule" name="rule">${opt("", t.log.any, filters.rule)}${[...rules].map(([id, name]) => opt(id, name, filters.rule))}</select></div>
+${foot(html`${filtered ? html`<a class="btn" href="${BASE}/contacts">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
+</form>
+</search>
+<div class="list-head"><p class="muted" role="status">${fill(total === 1 ? k.totalOne : k.total, { n: num(total) })}</p>${admin && total > 0 ? html`<p>${askTrigger(exportAsk, { label: k.export, cls: "btn" })}</p>` : ""}</div>
+${admin && total > 0 ? askDialog(exportAsk, csrf) : ""}
+${
+  contacts.length
+    ? dataTable({ id: "cap-contacts", caption: k.caption, cols: [k.contact, k.account, k.firstAt, k.lastAt, k.messages, k.automations, k.tags], rows })
+    : html`<p class="empty">${filtered ? k.none : k.noneYet}</p>`
+}
+${pager({ label: k.pages, page: n, pages, total, per, href })}
+<section class="card" aria-labelledby="h-all-tags">
+<h2 id="h-all-tags" class="with-icon">${titled("tag", k.allTags)}</h2>
+${tags.length ? html`<p class="hint">${fill(k.allTagsCount, { n: tags.length, max: MAX_TAGS })}</p><ul class="tag-chips tag-list">${tags.map(tagRow)}</ul>` : html`<p class="muted">${k.allTagsNone}</p>`}
+${admin ? tags.map((x) => askDialog(asks.deleteTag(x), csrf)) : ""}
+</section>`,
+  });
+}
+
+// One contact: what is kept about them, their tags, and the way to the conversation.
+export function contactPage({ csrf, dryRun, me = null, contact: c, account, counts, automations, rules, tags, allTags, flash = null, error = null }) {
+  const k = t.contacts;
+  const admin = me?.role === "admin";
+  const del = asks.deleteContactRecord(c);
+  return page({
+    title: contactName(c),
+    nav: "contacts",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    body: html`<p class="back-link back-always"><a href="${BASE}/contacts">${icon("sidebarFold", 18)}<span>${k.back}</span></a></p>
+<section class="card card-measure" aria-labelledby="h-person">
+<h2 id="h-person" class="with-icon">${titled("contacts", k.card, c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : "")}</h2>
+<dl class="facts">
+<div><dt>${k.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
+<div><dt>${k.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
+<div><dt>${k.lastAt}</dt><dd>${when(c.last_at)}</dd></div>
+<div><dt>${k.msgsIn}</dt><dd>${num(counts.in)}</dd></div>
+<div><dt>${k.msgsOut}</dt><dd>${num(counts.out)}</dd></div>
+<div><dt>${k.reachedBy}</dt><dd>${reachedBy(automations, rules)}</dd></div>
+</dl>
+${foot(html`<a class="btn btn-primary" href="${BASE}/inbox/${c.id}">${btnContent(k.conversation, "inbox")}</a>`)}
+</section>
+<section class="card card-measure" aria-labelledby="h-tags">
+<h2 id="h-tags" class="with-icon">${titled("tag", k.tags)}</h2>
+${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/contacts/${c.id}` })}
+</section>
+${
+  admin
+    ? html`<section class="card card-danger card-measure" aria-labelledby="h-person-delete">
+<h2 id="h-person-delete" class="with-icon">${titled("danger", k.delete)}</h2>
+<p>${k.deleteBody}</p>
+${foot(askTrigger(del, { label: k.delete, cls: "btn btn-danger" }))}
+${askDialog(del, csrf)}
+</section>`
+    : ""
+}`,
   });
 }
 
@@ -1644,6 +1800,7 @@ export function settingsLogPage({ csrf, dryRun, me = null, values, errors = {}, 
 ${csrfField(csrf)}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: fill(s.behaviour.retentionDaysHint, { dedup: DEDUP_DAYS }), error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
 ${input({ id: "conversationDays", label: s.behaviour.conversationDays, type: "number", value: v("conversationDays"), hint: s.behaviour.conversationDaysHint, error: errors.conversationDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
+${input({ id: "taggedContactDays", label: s.behaviour.taggedContactDays, type: "number", value: v("taggedContactDays") === "" ? 0 : v("taggedContactDays"), hint: s.behaviour.taggedContactDaysHint, error: errors.taggedContactDays, extra: ` min="0" max="${TAGGED_DAYS_MAX}" step="1" inputmode="numeric"`, required: true })}
 ${input({ id: "linkDays", label: s.behaviour.linkDays, type: "number", value: v("linkDays"), hint: s.behaviour.linkDaysHint, error: errors.linkDays, extra: ' min="7" max="3650" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>

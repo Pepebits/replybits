@@ -158,7 +158,7 @@ test("menu: Salir is red with an icon, the name opens Mi cuenta, and Usuarios an
   await p.login();
   const home = (await p.request("/panel")).text;
   const nav = home.match(/<nav id="side-nav"[\s\S]*?<\/nav>/)[0];
-  assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["/panel", "/panel/inbox", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/settings"]);
+  assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["/panel", "/panel/inbox", "/panel/contacts", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/settings"]);
   // One row at the foot: the initial (decorative), name and role, as a link named for what it opens; then Salir.
   assert.match(home, /<a class="whoami" href="\/panel\/account"><span class="avatar" aria-hidden="true">A<\/span><span class="side-label"><span class="sr-only">Mi cuenta: <\/span><strong class="whoami-name">admin<\/strong><span class="sr-only">, <\/span><span class="whoami-role">Administrador<\/span><\/span><\/a>/);
   assert.match(home, /<form method="post" action="\/panel\/logout"><input type="hidden" name="csrf" value="[^"]+"><button type="submit" class="side-icon side-out btn-icon"><svg class="icon"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="btn-label">Salir<\/span><\/button><\/form>/);

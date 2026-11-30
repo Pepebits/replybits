@@ -145,7 +145,7 @@ test("dashboard: the page has the period in its header, the overview, the funnel
   p.app.inbox.ingest(dm("7000000000000001", "in-1", p.app.clock.t));
   const home = (await p.request("/panel?period=7")).text;
   assert.match(home, /<div class="topbar"><h1>Resumen<\/h1><div class="topbar-actions"><nav class="tabs periods"/);
-  assert.match(home, /<a href="\/panel\/inbox">1 contacto<\/a>.*<a href="\/panel\/automations">1 automatización activa<\/a>.*<a href="\/panel\/inbox\?filter=window">1 conversación para responder ahora<\/a>/);
+  assert.match(home, /<a href="\/panel\/contacts">1 contacto<\/a>.*<a href="\/panel\/automations">1 automatización activa<\/a>.*<a href="\/panel\/inbox\?filter=window">1 conversación para responder ahora<\/a>/);
   assert.ok(home.includes("Cada cifra se compara con los 7 días anteriores."));
   assert.equal([...home.matchAll(/<div class="stat /g)].length, 8);
   // Each day: one focusable column with its words, and the numbers it shows on hover or focus.

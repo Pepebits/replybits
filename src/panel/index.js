@@ -4,10 +4,11 @@ import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } 
 import { replyTooLong } from "../inbox.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, contactPage, contactsPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
+import { MAX_CONTACT_TAGS, MAX_TAGS, TAG_MAX, dayOf } from "../store.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
@@ -48,6 +49,17 @@ export const ACCESS = [
   { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen)$/, role: "editor", sample: "/inbox/1/reply" },
   { method: "GET", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
   { method: "POST", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
+  // Contacts: read and tag, editors too. Deleting a person or a tag, and the download of the list, administrators.
+  { method: "GET", path: /^\/contacts$/, role: "editor", sample: "/contacts" },
+  { method: "GET", path: /^\/contacts\/\d+$/, role: "editor", sample: "/contacts/1" },
+  { method: "POST", path: /^\/contacts\/\d+\/tags$/, role: "editor", sample: "/contacts/1/tags" },
+  { method: "POST", path: /^\/contacts\/\d+\/tags\/\d+\/remove$/, role: "editor", sample: "/contacts/1/tags/1/remove" },
+  { method: "GET", path: /^\/contacts\/\d+\/delete$/, role: "admin", sample: "/contacts/1/delete" },
+  { method: "POST", path: /^\/contacts\/\d+\/delete$/, role: "admin", sample: "/contacts/1/delete" },
+  { method: "GET", path: /^\/contacts\/tags\/\d+\/delete$/, role: "admin", sample: "/contacts/tags/1/delete" },
+  { method: "POST", path: /^\/contacts\/tags\/\d+\/delete$/, role: "admin", sample: "/contacts/tags/1/delete" },
+  { method: "GET", path: /^\/contacts\/export$/, role: "admin", sample: "/contacts/export" },
+  { method: "POST", path: /^\/contacts\/export$/, role: "admin", sample: "/contacts/export" },
   { method: "POST", path: /^\/simulator\/dm$/, role: "editor", sample: "/simulator/dm" },
   { method: "GET", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
   { method: "POST", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
@@ -182,6 +194,14 @@ const crossSite = (req) => {
   return Boolean(site) && site !== "same-origin" && site !== "none";
 };
 
+// A CSV of rows, every cell quoted. A cell that a spreadsheet would read as a formula (= + - @, a tab or a carriage
+// return first) starts with an apostrophe, so it stays text. A byte-order mark first, so spreadsheets read UTF-8.
+export const csvCell = (v) => {
+  const s = String(v ?? "");
+  return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+};
+export const toCsv = (rows) => `\ufeff${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n`;
+
 const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
@@ -289,8 +309,17 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "inbox.reopened": () => t.inbox.reopenedOk,
     "inbox.deleted": () => t.inbox.deleted,
     "inbox.simulated": () => t.simulator.dmDone,
+    "contacts.tagged": () => t.contacts.tagged,
+    "contacts.untagged": () => t.contacts.untagged,
+    "contacts.deleted": () => t.contacts.deleted,
+    "tags.deleted": () => t.contacts.tagDeleted,
   };
-  const ERR = { "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
+  const ERR = {
+    "tags.bad_name": () => fill(t.contacts.err.bad_name, { n: TAG_MAX }),
+    "tags.contact_full": () => fill(t.contacts.err.contact_full, { n: MAX_CONTACT_TAGS }),
+    "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
+    "tags.no_contact": () => t.contacts.err.no_contact,
+    "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -469,6 +498,19 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     return { raw, rule, errors };
   }
 
+  // ---------- contacts ----------
+  const CONTACTS_PER_PAGE = 25;
+  const EXPORT_MAX = 100_000;
+  // The contacts page's filters from the address (or the export form): anything that is not a tag or an
+  // automation that exists is no filter.
+  const contactFilters = (params) => {
+    const get = (k) => String(params?.get(k) ?? "").trim();
+    const tag = /^\d{1,9}$/.test(get("tag")) && store.tag(get("tag")) ? Number(get("tag")) : null;
+    const rule = /^\d{1,9}$/.test(get("rule")) && store.rule(get("rule")) ? Number(get("rule")) : null;
+    return { q: get("q").slice(0, 64), tag, rule };
+  };
+  const ruleNames = () => new Map(store.rules().map((r) => [r.id, r.name]));
+  const keepDays = () => ({ days: config.conversationDays, tagged: Math.max(config.conversationDays, Number(config.taggedContactDays) || 0) });
   // What an automation's page shows besides its form: whether clicks can be counted, and (an existing one) its
   // figures for the period in the address.
   // One conversation, with the list beside it on a wide screen.
@@ -479,7 +521,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     return page(
       res,
       status,
-      threadPage({ ...view(session), contact, messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), windowLeft: inbox.windowLeft(contact), latest: store.inboxState().latest, ...extra }),
+      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), windowLeft: inbox.windowLeft(contact), latest: store.inboxState().latest, ...extra }),
     );
   };
   // The latest posts of every connected account, for the form's list. Never makes the page wait more than a moment:
@@ -675,7 +717,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         // another site must not mark anything read.
         if (!crossSite(req)) store.markRead(contact.id);
         requestContext().unread = store.inboxState().unread;
-        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url) });
+        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url), error: errorOf(url) });
       }
       if (action === "delete" && get) return ask(res, session, asks.deleteContact(contact));
       if (!form) return notFound(res);
@@ -706,6 +748,77 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.sent`);
     }
 
+    // ---------- contacts ----------
+    if (path === "/contacts" && get) {
+      const f = contactFilters(url.searchParams);
+      const total = store.directoryCount(f);
+      const pages = pageCount(total, CONTACTS_PER_PAGE);
+      const n = pageNumber(url.searchParams.get("page"), pages);
+      const list = store.directoryPage(f, CONTACTS_PER_PAGE, (n - 1) * CONTACTS_PER_PAGE);
+      const ids = list.map((c) => c.id);
+      return page(
+        res,
+        200,
+        contactsPage({ ...view(session), contacts: list, tagsOf: store.tagsOf(ids), automationsOf: store.automationsOf(ids), accounts: accountRows(), rules: ruleNames(), tags: store.tags(), filters: { q: f.q, tag: f.tag ?? "", rule: f.rule ?? "" }, keep: keepDays(), page: n, pages, total, per: CONTACTS_PER_PAGE, flash: flashOf(url), error: errorOf(url) }),
+      );
+    }
+    if (path === "/contacts/export") {
+      const f = contactFilters(get ? url.searchParams : form);
+      if (get) return ask(res, session, { ...asks.exportContacts({ q: f.q, tag: f.tag, rule: f.rule }), body: `${t.contacts.exportBody} ${fill(store.directoryCount(f) === 1 ? t.contacts.totalOne : t.contacts.total, { n: store.directoryCount(f) })}.` });
+      const rows = store.directoryPage(f, EXPORT_MAX, 0);
+      const ids = rows.map((c) => c.id);
+      const tags = store.tagsOf(ids);
+      const reached = store.automationsOf(ids);
+      const names = new Map(accounts.list().map((a) => [a.id, a.username ? `@${a.username}` : a.id]));
+      const c = t.contacts.csv;
+      const iso = (ms) => (ms ? new Date(Number(ms)).toISOString() : "");
+      const lines = [[c.id, c.username, c.account, c.first, c.last, c.in, c.out, c.automations, c.tags]];
+      for (const r of rows) lines.push([r.id, r.username ?? "", names.get(r.account_id) ?? r.account_id, iso(r.first_at), iso(r.last_at), r.msgs_in, r.msgs_out, (reached.get(r.id) ?? []).map((x) => x.rule).join("; "), (tags.get(r.id) ?? []).map((x) => x.name).join("; ")]);
+      record(req, "contacts.exported", { n: rows.length });
+      log("panel", { decision: "contacts_exported", n: rows.length });
+      res.writeHead(200, { ...SECURITY, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="replybits-contacts-${dayOf(now())}.csv"` });
+      return res.end(toCsv(lines));
+    }
+    if ((m = path.match(/^\/contacts\/tags\/(\d+)\/delete$/))) {
+      const tag = store.tag(m[1]);
+      if (!tag) return notFound(res);
+      if (get) return ask(res, session, asks.deleteTag(tag));
+      store.deleteTag(tag.id);
+      record(req, "tags.deleted", { name: tag.name });
+      return redirect(res, `${BASE}/contacts?m=tags.deleted`);
+    }
+    if ((m = path.match(/^\/contacts\/(\d+)(?:\/(delete|tags)|\/tags\/(\d+)\/remove)?$/))) {
+      const contact = store.contact(m[1]);
+      if (!contact) return notFound(res);
+      const action = m[3] ? "remove" : (m[2] ?? null);
+      if (!action) {
+        if (!get) return notFound(res);
+        const a = accounts.get(contact.account_id);
+        return page(
+          res,
+          200,
+          contactPage({ ...view(session), contact, account: a ? { id: a.id, username: a.username } : null, counts: store.contactCounts(contact.id), automations: store.automationsOf([contact.id]).get(contact.id), rules: ruleNames(), tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), flash: flashOf(url), error: errorOf(url) }),
+        );
+      }
+      if (action === "delete") {
+        if (get) return ask(res, session, asks.deleteContactRecord(contact));
+        store.deleteContact(contact.id);
+        record(req, "contacts.deleted", { n: contact.id });
+        log("panel", { decision: "contact_deleted" });
+        return redirect(res, `${BASE}/contacts?m=contacts.deleted`);
+      }
+      if (!form) return notFound(res);
+      // Back to the page the form was on: the contact or the conversation.
+      const back = safeBack(form.get("back")) ?? `${BASE}/contacts/${contact.id}`;
+      const join = (key) => `${back}${back.includes("?") ? "&" : "?"}${key}`;
+      if (action === "remove") {
+        store.removeContactTag(contact.id, m[3]);
+        return redirect(res, join("m=contacts.untagged"));
+      }
+      const out = store.addContactTag(contact.id, form.get("tag"), now());
+      if (!out.ok) return redirect(res, join(`e=tags.${out.reason}`));
+      return redirect(res, join("m=contacts.tagged"));
+    }
     if (path === "/simulator" && get) return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows() }));
     if (path === "/simulator" && form) {
       const typedTrigger = String(form.get("trigger") ?? "comment");
@@ -733,11 +846,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "retentionDays", "linkDays", "conversationDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
-      const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays"].includes(k));
+      const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays", "taggedContactDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
       const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
