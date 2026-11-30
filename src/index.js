@@ -35,6 +35,8 @@ const timers = [
   setInterval(guard("prune_error", () => app.prune()), 24 * HOUR),
   setInterval(guard("cleanup_error", () => app.panel.cleanUp()), HOUR),
 ];
+// The panel's live updates (and the browser notifications they set off): the inbox looked at once a second.
+app.live.start();
 guard("cleanup_error", () => app.panel.cleanUp())();
 guard("token_refresh_failed", daily)();
 guard("tick_error", () => processor.tick())();

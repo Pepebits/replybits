@@ -17,6 +17,7 @@ import { createReporter } from "./errors.js";
 import { createInbox } from "./inbox.js";
 import { createTestCodes } from "./testcodes.js";
 import { createMediaList } from "./media.js";
+import { createLive } from "./live.js";
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -82,9 +83,11 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   inbox.setPostback(processor.onPostback);
   const testCodes = createTestCodes({ store, now });
   inbox.setTests(testCodes, (e, test) => processor.runTest(e, test, testCodes.use));
+  // The panel's live updates: what changed in the inbox, told to every open tab.
+  const live = createLive({ store, log });
   const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune });
-  const server = createServer({ config, processor, inbox, store, accounts, apps, connector, panel, log, getRules, now });
-  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, getRules, prune, version: VERSION };
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune, live });
+  const server = createServer({ config, processor, inbox, live, store, accounts, apps, connector, panel, log, getRules, now });
+  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, live, getRules, prune, version: VERSION };
 }

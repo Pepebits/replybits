@@ -216,7 +216,7 @@ export default {
       deleted: "Mensaje borrado por quien lo envió",
       other: "Un mensaje de otro tipo: ábrelo en Instagram",
     },
-    live: { text: "Hay mensajes nuevos.", changed: "Se ha editado, borrado o reaccionado a un mensaje.", reload: "Recargar", announceOne: "Mensaje nuevo en la conversación con {name}.", announceMany: "{n} mensajes nuevos en esta conversación." },
+    live: { text: "Hay mensajes nuevos.", changed: "Se ha editado, borrado o reaccionado a un mensaje.", reload: "Recargar", announceOne: "Mensaje nuevo en la conversación con {name}.", announceMany: "{n} mensajes nuevos en esta conversación.", announceList: "Mensaje nuevo de {name}.", announceListMany: "{n} conversaciones con mensajes nuevos." },
     err: { empty: "Escribe el mensaje.", long: "El mensaje pasa de 1000 bytes." },
     bytes: "bytes",
     noneClear: "Ver todas",

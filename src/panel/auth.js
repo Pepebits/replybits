@@ -283,6 +283,14 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
     userKey,
 
     session: current,
+    // Whether a session may still read the panel, as current() would judge it now, without counting as using it: for a
+    // live stream, which must end when its session does.
+    alive(idHash) {
+      const s = store.session(idHash);
+      if (!s || s.stage !== "full" || s.user_id == null) return false;
+      const user = store.user(s.user_id);
+      return Boolean(user && !user.disabled && s.last_seen >= now() - IDLE_MS && s.created_at >= now() - ABSOLUTE_MS);
+    },
     // A new session at every step: the id a browser had before signing in is never the one it has after.
     begin(req, stage, userId) {
       const old = readCookie(req);
