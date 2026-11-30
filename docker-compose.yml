@@ -25,6 +25,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    # Nothing but /data is written: SQLite keeps its temporary data in memory, so no tmpfs is needed.
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

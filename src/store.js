@@ -443,7 +443,9 @@ const overOf = (r) => [r.trigger === "comment" || r.trigger == null ? (r.overLim
 export function openStore(path, { box = PLAIN } = {}) {
   const db = new DatabaseSync(path);
   // secure_delete: what is deleted or replaced is overwritten in the file, not left in a free page.
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;");
+  // temp_store: SQLite's temporary tables and sorts (VACUUM, a big ORDER BY, the CSV export) in memory, never in a temp
+  // folder: the container's file system is read-only (docker-compose.yml), with /data the only place it can write.
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY;");
   db.exec(SCHEMA);
   for (const [table, cols] of Object.entries(ADDED)) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
@@ -1706,6 +1708,8 @@ export function openStore(path, { box = PLAIN } = {}) {
         return Number(q(`INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, p256dh, auth, label, created_at, session_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(Number(userId), hash, box.seal(endpoint), box.seal(p256dh), box.seal(auth), label ?? null, now, sessionHash).lastInsertRowid);
       });
     },
+    // How this connection runs, as SQLite reports it.
+    pragmas: () => ({ journal_mode: db.prepare("PRAGMA journal_mode").get().journal_mode, temp_store: db.prepare("PRAGMA temp_store").get().temp_store, secure_delete: db.prepare("PRAGMA secure_delete").get().secure_delete }),
     // A consistent copy of the whole database in a new file, taken while the service runs (see backup.js).
     backup: (dest) => db.prepare("VACUUM INTO ?").run(String(dest)),
     // A user's browsers stop getting notifications: all of them; all but those this session registered (`keep`); or
