@@ -39,6 +39,9 @@ const format = (kind, make) => {
   return formats.get(key);
 };
 const dateFmt = () => format("date", (lang) => new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short", timeZone: "UTC" }));
+// A conversation's times: the hour under each message, the day on the line between days.
+const timeFmt = () => format("time", (lang) => new Intl.DateTimeFormat(lang, { timeStyle: "short", timeZone: "UTC" }));
+const dayFmt = () => format("day", (lang) => new Intl.DateTimeFormat(lang, { dateStyle: "long", timeZone: "UTC" }));
 const when = (ms) => (ms ? html`<time datetime="${new Date(Number(ms)).toISOString()}">${dateFmt().format(new Date(Number(ms)))} UTC</time>` : t.time.never);
 const num = (n) => (Number.isFinite(Number(n)) ? format("number", (lang) => new Intl.NumberFormat(lang)).format(Number(n)) : n);
 
@@ -1418,8 +1421,18 @@ const reactionText = (m, c) => {
   const name = Object.hasOwn(r, m.reaction) ? r[m.reaction] : r.other;
   return fill(t.inbox.reacted, { who: contactName(c), name, emoji: m.reaction_emoji ?? "" }).trim();
 };
+// Who wrote a message, as a kind: the person, an automation, you, another user of the panel, the Instagram app.
+const authorKind = (m, me) => {
+  if (m.direction === "in") return "person";
+  if (m.source === "automation") return "automation";
+  if (m.source === "instagram") return "instagram";
+  return m.sent_by && m.sent_by !== me?.username ? "user" : "you";
+};
+// The letter in a person's round badge: the first of their username, or "?" before Instagram tells it.
+const initial = (c) => (c.username ? [...c.username][0].toUpperCase() : "?");
 // One message as the thread shows it: what the server's markup and the page's script (live updates) are both built
-// from. The script gets exactly these fields as JSON and puts each one in as text.
+// from. The script gets exactly these fields as JSON and puts each one in as text. `avatar`: the person's initial on
+// their messages, null on the account's.
 export function messageView(m, c, me) {
   const i = t.inbox;
   const at = new Date(Number(m.at));
@@ -1427,24 +1440,49 @@ export function messageView(m, c, me) {
   return {
     id: m.id,
     side: m.direction === "in" ? "in" : "out",
+    by: authorKind(m, me),
+    avatar: m.direction === "in" ? initial(c) : null,
     who: author(m, c, me),
     body: messageBody(m),
     note: m.kind !== "text" && m.kind !== "postback",
     deleted: m.kind === "deleted",
     edited: m.edited_at && m.kind !== "deleted" ? i.edited : null,
     reaction: reactionText(m, c),
-    time: { iso: at.toISOString(), text: `${dateFmt().format(at)} UTC` },
+    time: { iso: at.toISOString(), text: `${timeFmt().format(at)} UTC` },
     status,
     error: m.status === "failed" && m.error ? (Object.hasOwn(i.errors, m.error) ? i.errors[m.error] : m.error) : null,
   };
 }
 // The markup of one message, from its view. The page's script builds the same, node by node (see panel.js).
-export const messageItem = (v, { latest = false } = {}) => html`<li class="msg msg-${v.side}${v.deleted ? " msg-deleted" : ""}${latest ? " msg-latest" : ""}" id="msg-${v.id}">
-<p class="msg-who">${icon(v.side === "in" ? "account" : "signOut", 18)}<span>${v.who}</span></p>
+// The person's messages sit at the left with their initial, the account's at the right in a filled bubble (an
+// automation's with its name on a tag); who wrote it is always in words, read out even where a run shows it once.
+// `cont`: it follows a message by the same author a few minutes before, in the same run.
+export const messageItem = (v, { latest = false, cont = false } = {}) => html`<li class="msg msg-${v.side}${v.by === "automation" ? " msg-auto" : ""}${v.deleted ? " msg-deleted" : ""}${cont ? " msg-cont" : ""}${latest ? " msg-latest" : ""}" id="msg-${v.id}">
+${v.avatar ? html`<span class="msg-avatar" aria-hidden="true">${v.avatar}</span>` : ""}<div class="msg-body">
+<p class="msg-who">${v.side === "out" ? icon(v.by === "automation" ? "rules" : "send", 16) : ""}<span>${v.who}</span></p>
 <p class="bubble${v.note ? " bubble-note" : ""}">${v.body}</p>
 ${v.reaction ? html`<p class="msg-reaction">${v.reaction}</p>` : ""}
-<p class="msg-meta"><time datetime="${v.time.iso}">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}</p>
+<p class="msg-meta"><time datetime="${v.time.iso}" data-fmt="time">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}</p>
+</div>
 </li>`;
+// Messages further apart than this start a new run, with their author's name and initial again.
+const RUN_MS = 10 * 60_000;
+// The line between two days of a conversation. In UTC here; the page's script redraws it in the reader's time zone.
+const dayItem = (iso) => html`<li class="thread-day"><time datetime="${iso.slice(0, 10)}" data-fmt="day">${dayFmt().format(new Date(iso))}</time></li>`;
+// A conversation's messages, with the line between days and the runs of one author.
+function threadItems(views, latestId) {
+  const out = [];
+  let prev = null;
+  for (const v of views) {
+    const day = v.time.iso.slice(0, 10);
+    const at = Date.parse(v.time.iso);
+    if (day !== prev?.day) out.push(dayItem(v.time.iso));
+    const cont = Boolean(prev) && day === prev.day && v.side === prev.side && v.who === prev.who && at - prev.at < RUN_MS;
+    out.push(messageItem(v, { latest: v.id === latestId, cont }));
+    prev = { day, at, side: v.side, who: v.who };
+  }
+  return out;
+}
 const left = (ms) => {
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
   if (minutes >= 24 * 60) return fill(t.inbox.days, { d: Math.floor(minutes / (24 * 60)), h: Math.floor((minutes % (24 * 60)) / 60) });
@@ -1483,7 +1521,25 @@ function conversationList(contacts, last, current = null) {
 const liveNotice = (latest, changed = 0) =>
   html`<p class="notice notice-ok live" data-live="${BASE}/inbox/state" data-latest="${latest}" data-changed="${changed}" data-text="${t.inbox.live.text}" data-changed-text="${t.inbox.live.changed}" data-reload="${t.inbox.live.reload}" data-unread-label="${t.inbox.unreadNav}" role="status" hidden></p>`;
 
-export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
+// The inbox with no conversation at all: when one shows up, that nothing shows before the first message, and what
+// may be keeping messages out (`setup`: no account, an account not subscribed to its messages, nothing ever heard).
+function inboxEmpty(setup, admin) {
+  const e = t.inbox.empty;
+  const problems = [
+    setup.accounts ? "" : html`<li>${e.noAccounts}</li>`,
+    setup.unsubscribed.map((a) => html`<li>${fill(e.unsubscribed, { name: accountName(a) })}</li>`),
+    setup.accounts && !setup.heard ? html`<li>${e.unheard}</li>` : "",
+  ].flat().filter(Boolean);
+  return html`<section class="card card-measure empty-state" aria-labelledby="h-inbox-empty">
+<h2 id="h-inbox-empty" class="with-icon">${titled("inbox", e.title)}</h2>
+<p>${e.body}</p>
+<p>${e.wait}</p>
+${problems.length ? html`<div class="notice notice-warn empty-checks"><p>${e.check}</p><ul>${problems}</ul>${admin ? "" : html`<p>${e.askAdmin}</p>`}</div>` : ""}
+${foot(html`<a class="btn" href="${e.guideUrl}" rel="external">${btnContent(e.guide, "link")}</a>${admin ? html`<a class="btn" href="${BASE}/accounts">${btnContent(e.accounts, "accounts")}</a>` : ""}<a class="btn btn-primary" href="${BASE}/simulator#h-sim-dm">${btnContent(e.simulate, "simulator")}</a>`)}
+</section>`;
+}
+
+export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
   const i = t.inbox;
   const href = (k, f = filters) => {
     const u = new URLSearchParams();
@@ -1506,17 +1562,21 @@ export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last,
 <nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "window", "unanswered", "closed"].map(
       (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
     )}</ul></nav>
-<search>
+${setup ? "" : html`<search>
 <form method="get" action="${BASE}/inbox" class="filters inbox-search" aria-label="${i.search}">
 ${filters.filter !== "all" ? html`<input type="hidden" name="filter" value="${filters.filter}">` : ""}
 <div class="field"><label for="inbox-q">${i.search}</label>
 <input type="search" id="inbox-q" name="q" value="${filters.q}" maxlength="64" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
 ${foot(html`${filters.q ? html`<a class="btn" href="${href(1, { ...filters, q: "" })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${i.searchSubmit}</button>`)}
 </form>
-</search>
-<p class="muted">${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
-${conversationList(contacts, last)}
-${pager({ label: i.pages, page: n, pages, total, per, href })}`,
+</search>`}
+${
+  setup
+    ? inboxEmpty(setup, me?.role === "admin")
+    : html`<p class="muted">${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
+${contacts.length ? conversationList(contacts, last) : html`<p class="empty">${i.none} <a href="${BASE}/inbox">${i.noneClear}</a></p>`}
+${pager({ label: i.pages, page: n, pages, total, per, href })}`
+}`,
   });
 }
 
@@ -1530,20 +1590,22 @@ export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, me
     : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn">${i.close}</button></form>`;
   // The page opens at the newest message, unless it has something to say at the top.
   const newest = !flash && !error ? messages.at(-1)?.id : null;
-  const bubble = (m) => messageItem(messageView(m, c, me), { latest: m.id === newest });
   const lastId = messages.reduce((n, m) => Math.max(n, m.id), 0);
-  const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="card form composer" aria-labelledby="h-reply">
-<h2 id="h-reply" class="with-icon">${titled("edit", i.reply)}</h2>
+  // The composer, at the foot of the conversation: the window it can write in beside its label, the text, the button.
+  // Line breaks and spaces are kept as typed. On a phone it stays in sight at the bottom while the window is open.
+  const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="chat-compose${open ? " chat-compose-open" : ""}" aria-labelledby="h-reply">
 ${csrfField(csrf)}
-<p id="window-note" class="${open ? "hint" : "notice notice-warn"}">${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
-${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
-<div class="field">
-<label for="reply-text">${i.text}</label>
-<textarea id="reply-text" name="text" rows="4" maxlength="1000" required data-count="reply-count" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}>${draft}</textarea>
-<output id="reply-count" for="reply-text" class="hint"></output>
-<span id="reply-hint" class="hint">${i.textHint}</span>${errors.text ? html`<span id="err-reply" class="field-error">${errors.text}</span>` : ""}
+<div class="compose-head">
+<label for="reply-text" id="h-reply" class="with-icon">${titled("edit", i.reply)}</label>
+<p id="window-note" class="${open ? "compose-window" : "notice notice-warn"}">${open ? icon("history", 16) : ""}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
 </div>
-${foot(html`<button type="submit" class="btn btn-primary"${attr("disabled", !open)}>${btnContent(i.send, "signOut")}</button>`)}
+${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
+<div class="compose-row">
+<textarea id="reply-text" name="text" rows="3" maxlength="1000" required data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}>${draft}</textarea>
+<button type="submit" class="btn btn-primary compose-send"${attr("disabled", !open)}>${btnContent(i.send, "send")}</button>
+</div>
+<p class="compose-foot"><output id="reply-count" for="reply-text" class="hint"></output> <span id="reply-hint" class="hint">${i.textHint}</span></p>
+${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` : ""}
 </form>`;
   return page({
     title: contactName(c),
@@ -1560,8 +1622,18 @@ ${foot(html`<button type="submit" class="btn btn-primary"${attr("disabled", !ope
 <nav class="convos-side" aria-label="${i.listLabel}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
 <div class="inbox-thread">
 <p class="back-link"><a href="${BASE}/inbox">${icon("sidebarFold", 18)}<span>${i.back}</span></a></p>
+<section class="card chat" aria-labelledby="h-thread">
+<h2 id="h-thread" class="chat-head"><span class="msg-avatar" aria-hidden="true">${initial(c)}</span><span class="chat-title"><span class="chat-name">${contactName(c)}</span><span class="chat-sub">${i.account}: ${account ? accountName(account) : c.account_id}</span></span>${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}</h2>
+<div class="chat-scroll" tabindex="0" role="region" aria-label="${i.messages}">
+<p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
+<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(messages.map((m) => messageView(m, c, me)), newest)}</ol>
+</div>
+<template id="msg-icons">${icon("rules", 16)}${icon("send", 16)}</template>
+<p id="thread-announce" class="sr-only" aria-live="polite"></p>
+${composer}
+</section>
 <section class="card" aria-labelledby="h-contact">
-<h2 id="h-contact" class="with-icon">${titled("account", contactName(c), html`${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}`)}</h2>
+<h2 id="h-contact" class="with-icon">${titled("contacts", t.contacts.card)}</h2>
 <dl class="facts">
 <div><dt>${i.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
 <div><dt>${i.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
@@ -1572,14 +1644,6 @@ ${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/inbox/${c.id}`, he
 ${foot(html`${admin ? askTrigger(del, { label: i.delete, iconName: "trash" }) : ""}<a class="btn" href="${BASE}/contacts/${c.id}">${btnContent(t.contacts.card, "contacts")}</a>${toggle}`)}
 ${admin ? askDialog(del, csrf) : ""}
 </section>
-<section aria-labelledby="h-thread">
-<h2 id="h-thread" class="sr-only">${i.messages}</h2>
-<p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
-<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${messages.map(bubble)}</ol>
-<template id="msg-icons">${icon("account", 18)}${icon("signOut", 18)}</template>
-<p id="thread-announce" class="sr-only" aria-live="polite"></p>
-</section>
-${composer}
 </div>
 </div>`,
   });
@@ -1589,9 +1653,11 @@ ${composer}
 
 const stepNo = (s) => Number(String(s.id).slice(1));
 export const stepName = (s) => fill(t.flows.stepTyped, { n: stepNo(s), type: t.flows.types[s.type] ?? s.type });
+// A text in one short line, for a card: its first line, never its lines run together. "…" when there is more.
 const cut = (s, n) => {
-  const chars = [...String(s ?? "").replace(/\s+/g, " ").trim()];
-  return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
+  const [first, ...rest] = String(s ?? "").trim().split("\n");
+  const chars = [...first.replace(/\s+/g, " ").trim()];
+  return chars.length > n || rest.length ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
 };
 const waitText = (m) => {
   const s = t.flows.sum;
@@ -2043,7 +2109,8 @@ ${admin ? tags.map((x) => askDialog(asks.deleteTag(x), csrf)) : ""}
   });
 }
 
-// One contact: what is kept about them, their tags, and the way to the conversation.
+// One contact: what is kept about them, their tags, and the way to the conversation. The card and the tags share the
+// page's column, side by side where there is room, as the summary's cards do; the danger zone is a form card.
 export function contactPage({ csrf, dryRun, me = null, contact: c, account, counts, automations, rules, tags, allTags, flash = null, error = null }) {
   const k = t.contacts;
   const admin = me?.role === "admin";
@@ -2057,7 +2124,8 @@ export function contactPage({ csrf, dryRun, me = null, contact: c, account, coun
     flash,
     error,
     body: html`<p class="back-link back-always"><a href="${BASE}/contacts">${icon("sidebarFold", 18)}<span>${k.back}</span></a></p>
-<section class="card card-measure" aria-labelledby="h-person">
+<div class="dash-pair contact-pair">
+<section class="card" aria-labelledby="h-person">
 <h2 id="h-person" class="with-icon">${titled("contacts", k.card, c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : "")}</h2>
 <dl class="facts">
 <div><dt>${k.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
@@ -2069,10 +2137,11 @@ export function contactPage({ csrf, dryRun, me = null, contact: c, account, coun
 </dl>
 ${foot(html`<a class="btn btn-primary" href="${BASE}/inbox/${c.id}">${btnContent(k.conversation, "inbox")}</a>`)}
 </section>
-<section class="card card-measure" aria-labelledby="h-tags">
+<section class="card" aria-labelledby="h-tags">
 <h2 id="h-tags" class="with-icon">${titled("tag", k.tags)}</h2>
 ${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/contacts/${c.id}` })}
 </section>
+</div>
 ${
   admin
     ? html`<section class="card card-danger card-measure" aria-labelledby="h-person-delete">

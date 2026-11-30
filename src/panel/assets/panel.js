@@ -21,8 +21,8 @@
 
   // <message-builder>
   // One message of a conversation, built node by node from the fields the server sends (its messageView): the same
-  // markup the server writes (a test compares the two). Every field goes in as text, never as markup. `icon(side)`
-  // gives a copy of the icon for "in" or "out".
+  // markup the server writes (a test compares the two). Every field goes in as text, never as markup. `icon(kind)`
+  // gives a copy of the icon for "auto" (an automation's message) or "out" (any other of the account's).
   const buildMessage = (doc, v, icon) => {
     const el = (tag, cls, text) => {
       const n = doc.createElement(tag);
@@ -31,25 +31,81 @@
       return n;
     };
     const side = v.side === "in" ? "in" : "out";
-    const li = el("li", `msg msg-${side}${v.deleted ? " msg-deleted" : ""}`);
+    const auto = v.by === "automation";
+    const li = el("li", `msg msg-${side}${auto ? " msg-auto" : ""}${v.deleted ? " msg-deleted" : ""}`);
     li.id = `msg-${Number(v.id)}`;
+    if (v.avatar) {
+      const avatar = el("span", "msg-avatar", v.avatar);
+      avatar.setAttribute("aria-hidden", "true");
+      li.append(avatar);
+    }
+    const body = el("div", "msg-body");
     const who = el("p", "msg-who");
-    const mark = icon(side);
+    const mark = side === "out" ? icon(auto ? "auto" : "out") : null;
     if (mark) who.append(mark);
     who.append(el("span", null, v.who));
-    li.append(who, el("p", `bubble${v.note ? " bubble-note" : ""}`, v.body));
-    if (v.reaction) li.append(el("p", "msg-reaction", v.reaction));
+    body.append(who, el("p", `bubble${v.note ? " bubble-note" : ""}`, v.body));
+    if (v.reaction) body.append(el("p", "msg-reaction", v.reaction));
     const meta = el("p", "msg-meta");
     const time = el("time", null, v.time.text);
     time.setAttribute("datetime", v.time.iso);
+    time.setAttribute("data-fmt", "time");
     meta.append(time);
     if (v.edited) meta.append(doc.createTextNode(" "), el("span", "msg-edited", v.edited));
     if (v.status && /^[a-z_]{1,20}$/.test(v.status.kind)) meta.append(doc.createTextNode(" "), el("span", `badge badge-${v.status.kind}`, v.status.label));
     if (v.error) meta.append(doc.createTextNode(" "), el("span", "err", v.error));
-    li.append(meta);
+    body.append(meta);
+    li.append(body);
     return li;
   };
   // </message-builder>
+
+  // Dates arrive in UTC: shown in the reader's own time zone, in the page's language. A message's time is the hour
+  // alone ("time"); the line between days of a conversation is the day alone ("day").
+  const lang = document.documentElement.lang || undefined;
+  const formats = {
+    full: new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short" }),
+    time: new Intl.DateTimeFormat(lang, { timeStyle: "short" }),
+    day: new Intl.DateTimeFormat(lang, { dateStyle: "long" }),
+  };
+  const localTime = (el) => {
+    const d = new Date(el.dateTime);
+    if (!Number.isNaN(d.getTime()) && el.dataset.fmt !== "day") el.textContent = (formats[el.dataset.fmt] ?? formats.full).format(d);
+  };
+  // A conversation's days and runs, in the reader's time zone: a line before each day's first message ("Today",
+  // "Yesterday" or the date), and a message by the same author within a few minutes of the one before joins its run
+  // (its name and initial are then only read out). The server draws the same in UTC; this redraws it.
+  const RUN_MS = 10 * 60_000;
+  const relative = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
+  const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const dayLabel = (d) => {
+    const today = new Date();
+    const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86_400_000);
+    const text = days === 0 || days === -1 ? relative.format(days, "day") : formats.day.format(d);
+    return text.charAt(0).toLocaleUpperCase(lang) + text.slice(1);
+  };
+  const regroup = (list) => {
+    for (const line of list.querySelectorAll(":scope > .thread-day")) line.remove();
+    let prev = null;
+    for (const li of list.querySelectorAll(":scope > .msg")) {
+      const at = new Date(li.querySelector("time")?.dateTime ?? "");
+      if (Number.isNaN(at.getTime())) continue;
+      const key = dayKey(at);
+      const who = `${li.classList.contains("msg-in") ? "in" : "out"}|${li.querySelector(".msg-who")?.textContent ?? ""}`;
+      if (key !== prev?.key) {
+        const line = document.createElement("li");
+        line.className = "thread-day";
+        const time = document.createElement("time");
+        time.dateTime = key;
+        time.dataset.fmt = "day";
+        time.textContent = dayLabel(at);
+        line.append(time);
+        li.before(line);
+      }
+      li.classList.toggle("msg-cont", key === prev?.key && who === prev.who && at - prev.at < RUN_MS);
+      prev = { key, who, at };
+    }
+  };
 
   // The inbox: while the tab is in sight, ask every 20 seconds whether something came in. The menu's unread number
   // follows. In an open conversation its new messages are added at the end, built from JSON, and said once to screen
@@ -94,31 +150,35 @@
       words.textContent = ` ${live.dataset.unreadLabel}`;
       count.replaceChildren(document.createTextNode(new Intl.NumberFormat(document.documentElement.lang || undefined).format(n)), words);
     };
-    const icon = (side) => {
+    const icon = (kind) => {
       const svgs = icons?.content.querySelectorAll("svg");
-      const svg = svgs?.[side === "in" ? 0 : 1];
+      const svg = svgs?.[kind === "auto" ? 0 : 1];
       return svg ? svg.cloneNode(true) : null;
     };
-    const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
+    // The conversation scrolls in its own box on a desk, with the page on a phone.
+    const scroller = thread?.closest(".chat-scroll");
+    const atBottom = () =>
+      scroller && scroller.scrollHeight > scroller.clientHeight + 1
+        ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 120
+        : window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
     // The open conversation's new messages, at the end of the list. false when they could not all be added here.
     const append = async () => {
       const res = await ask(`${thread.dataset.thread}?after=${after}`);
       if (!res.ok) return false;
       const body = await res.json();
       const list = Array.isArray(body.messages) ? body.messages : [];
-      const bottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+      const bottom = atBottom();
       let added = 0;
       for (const v of list) {
         if (!(Number(v.id) > after) || document.getElementById(`msg-${Number(v.id)}`)) continue;
         const li = buildMessage(document, v, icon);
-        const time = li.querySelector("time");
-        const d = new Date(time.dateTime);
-        if (!Number.isNaN(d.getTime())) time.textContent = fmt.format(d);
+        localTime(li.querySelector("time"));
         thread.append(li);
         after = Number(v.id);
         added++;
       }
       if (added) {
+        regroup(thread);
         thread.hidden = false;
         const empty = thread.previousElementSibling;
         if (empty?.matches(".empty")) empty.hidden = true;
@@ -183,12 +243,8 @@
     });
   }
 
-  // Dates arrive in UTC: show them in the reader's own time zone.
-  const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
-  for (const el of document.querySelectorAll("time[datetime]")) {
-    const d = new Date(el.dateTime);
-    if (!Number.isNaN(d.getTime())) el.textContent = fmt.format(d);
-  }
+  for (const el of document.querySelectorAll("time[datetime]")) localTime(el);
+  for (const list of document.querySelectorAll("ol.thread")) regroup(list);
 
   // A destructive action asks in a dialog: the link to the page that asks the same gives way to the button that opens it.
   for (const button of document.querySelectorAll("button[data-ask][hidden]")) {
@@ -240,7 +296,11 @@
   for (const area of document.querySelectorAll("textarea[data-count]")) {
     const out = document.getElementById(area.dataset.count);
     if (!out) continue;
-    const show = () => (out.textContent = `${area.value.length} / ${area.maxLength}`);
+    // A limit in bytes (Instagram's 1000 for a message) counts what is sent: UTF-8, line breaks as one "\n", without
+    // the whitespace around the whole text, as the server counts it.
+    const bytes = area.dataset.bytes ? Number(area.dataset.bytes) : 0;
+    const utf8 = new TextEncoder();
+    const show = () => (out.textContent = bytes ? `${utf8.encode(area.value.replace(/\r\n?/g, "\n").trim()).length} / ${bytes} ${area.dataset.unit ?? ""}`.trim() : `${area.value.length} / ${area.maxLength}`);
     area.addEventListener("input", show);
     show();
   }

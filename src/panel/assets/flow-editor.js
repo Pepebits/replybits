@@ -58,9 +58,11 @@
     live.textContent = "";
     setTimeout(() => (live.textContent = text), 50);
   };
+  // A text in one short line, for a card: its first line, never its lines run together. "…" when there is more.
   const cut = (s, n) => {
-    const chars = [...String(s ?? "").replace(/\s+/g, " ").trim()];
-    return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
+    const [first, ...rest] = String(s ?? "").trim().split("\n");
+    const chars = [...first.replace(/\s+/g, " ").trim()];
+    return chars.length > n || rest.length ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
   };
   const clamp = (v) => Math.round(Math.min(CANVAS_MAX, Math.max(0, v)));
   const byId = (id) => graph.steps.find((s) => s.id === id) ?? null;

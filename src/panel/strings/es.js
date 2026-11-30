@@ -218,6 +218,23 @@ export default {
     },
     live: { text: "Hay mensajes nuevos.", changed: "Se ha editado, borrado o reaccionado a un mensaje.", reload: "Recargar", announceOne: "Mensaje nuevo en la conversación con {name}.", announceMany: "{n} mensajes nuevos en esta conversación." },
     err: { empty: "Escribe el mensaje.", long: "El mensaje pasa de 1000 bytes." },
+    bytes: "bytes",
+    noneClear: "Ver todas",
+    // The inbox with no conversation at all: when one appears, and what may be keeping them out.
+    empty: {
+      title: "Todavía no hay conversaciones",
+      body: "Aquí aparece una conversación en cuanto alguien escribe a la cuenta por mensaje directo o una automatización le manda un mensaje.",
+      wait: "Hasta que no llegue el primer mensaje no se ve ninguna: solo se guarda lo que llega desde que la cuenta está conectada, nunca las conversaciones de antes.",
+      check: "Revisa esto antes de esperar:",
+      noAccounts: "No hay ninguna cuenta de Instagram conectada.",
+      unsubscribed: "{name} no está suscrita a sus mensajes: solo llegan sus comentarios. En Cuentas está el motivo que dio Meta.",
+      unheard: "Meta todavía no ha mandado ningún aviso de mensajes a este servidor. Comprueba que el campo «messages» del webhook está activado en la app de Meta.",
+      askAdmin: "Pídele a un administrador que lo revise en Cuentas.",
+      accounts: "Ir a Cuentas",
+      guide: "Guía del webhook",
+      guideUrl: "https://github.com/Pepebits/replybits/blob/main/docs/meta-setup.es.md#6-el-webhook",
+      simulate: "Probar con un mensaje simulado",
+    },
   },
   contacts: {
     title: "Contactos",

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } from "./strings/index.js";
-import { HUMAN_AGENT_MS, replyTooLong } from "../inbox.js";
+import { HUMAN_AGENT_MS, WEBHOOK_SEEN, replyTooLong, typedText } from "../inbox.js";
+import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
 import { THEMES, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
@@ -276,6 +277,16 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     res.end();
   };
 
+  // What an empty inbox needs to say: the accounts, those not subscribed to their messages (the webhook "messages"
+  // field), and whether Meta has ever delivered a messaging event here.
+  const inboxSetup = () => {
+    const list = accounts.list().filter((a) => a.id !== PENDING_ID);
+    return {
+      accounts: list.length,
+      unsubscribed: list.filter((a) => !String(a.subscribed_fields ?? "").split(",").includes("messages")).map((a) => ({ id: a.id, username: a.username })),
+      heard: Boolean(store.getSetting(WEBHOOK_SEEN)) || store.messageArrived(),
+    };
+  };
   const accountRows = () =>
     accounts.list().map((a) => ({
       appName: a.app_id ? (apps.get(a.app_id)?.name ?? null) : null,
@@ -903,7 +914,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const pages = pageCount(total, INBOX_PER_PAGE);
       const n = pageNumber(p.get("page"), pages);
       const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
-      return page(res, 200, inboxPage({ ...view(session), contacts, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
+      // An empty inbox says why it may stay empty: an account not asked for its messages, or nothing ever arrived.
+      const setup = total === 0 && filters.filter === "all" && !filters.q ? inboxSetup() : null;
+      return page(res, 200, inboxPage({ ...view(session), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
     }
     // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
     // (see messageView), never HTML. Reading it changes nothing and, as /inbox/state, does not keep the session alive.
@@ -943,7 +956,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       }
       // A reply: text only, within Instagram's limit, and only while the person's 24-hour window is open, as the
       // server sees it now. It goes out through the queue, with the private replies and their hourly budget.
-      const text = String(form.get("text") ?? "").replace(/\r\n/g, "\n").trim();
+      const text = typedText(form.get("text"));
       let problem = null;
       // Inside 24 hours, or up to 7 days as a human agent while that setting is on.
       const w = inbox.window(contact);
@@ -1035,7 +1048,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/simulator" && form) {
       const typedTrigger = String(form.get("trigger") ?? "comment");
       const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
-      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: trigger === "story_mention" ? "" : String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
+      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: trigger === "story_mention" ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
       // Nothing is stored: decide() only reads.
       const result = processor.decide({ trigger, first: input.first, accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
       return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, steps: result.rule?.id ? (store.flow(result.rule.id)?.graph ?? null) : null, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
@@ -1044,7 +1057,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // An incoming message, made up: stored as a real one from a made-up person, marked simulated, then shown.
     if (path === "/simulator/dm" && form) {
       const accountId = String(form.get("account") ?? "");
-      const text = String(form.get("text") ?? "").trim().slice(0, 1000);
+      const text = typedText(form.get("text")).slice(0, 1000);
       const typed = String(form.get("username") ?? "").trim().replace(/^@/, "");
       if (!accounts.get(accountId) || !text) return redirect(res, `${BASE}/simulator?e=simulator.dm`);
       const contact = inbox.simulate({ accountId, username: /^[\w.]{1,30}$/.test(typed) ? typed : null, text });
