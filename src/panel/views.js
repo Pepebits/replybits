@@ -9,6 +9,7 @@ import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS } from "../inbox.js";
 import { TRIGGERS } from "../rules.js";
+import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
 class Safe {
@@ -387,6 +388,8 @@ export const asks = {
     const qs = new URLSearchParams(hidden).toString();
     return { id: "export-contacts", tone: "plain", nav: "contacts", href: `${BASE}/contacts/export${qs ? `?${qs}` : ""}`, action: `${BASE}/contacts/export`, back: `${BASE}/contacts${qs ? `?${qs}` : ""}`, title: t.contacts.exportTitle, body: t.contacts.exportBody, confirm: t.contacts.exportConfirm, hidden };
   },
+  deleteStep: (r, s) => ({ id: `del-step-${s.id}`, step: s.id, nav: "rules", action: `${BASE}/automations/${r.id}/flow/steps/${s.id}/delete`, back: `${BASE}/automations/${r.id}/flow/form#step-${s.id}`, title: fill(t.flows.editor.deleteAsk, { step: stepName(s) }), body: t.flows.editor.deleteBody, confirm: t.flows.editor.deleteConfirm }),
+  discardDraft: (r) => ({ id: `discard-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/flow/discard`, back: `${BASE}/automations/${r.id}/flow`, title: t.flows.discardAsk, body: t.flows.discardBody, confirm: t.flows.discardConfirm }),
   deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations?view=archived`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
@@ -1071,6 +1074,15 @@ ${error ? html`<span id="err-trigger" class="field-error">${error}</span>` : ""}
 </fieldset>`;
 }
 
+// The automation's steps, from its page: how many, and the way to see and edit them.
+const stepsCard = (rule, steps) =>
+  html`<section id="steps" class="card card-measure" aria-labelledby="h-steps">
+<h2 id="h-steps" class="with-icon">${titled("rules", t.flows.stepsTitle)}</h2>
+<p>${fill(t.flows.stepsIntro, { n: steps.count })}</p>
+${steps.draft ? html`<p class="notice notice-warn">${t.flows.draftNote}</p>` : ""}
+${foot(html`<a class="btn" href="${BASE}/automations/${rule.id}/flow/form">${t.flows.editForm}</a><a class="btn" href="${BASE}/automations/${rule.id}/flow/edit">${btnContent(t.flows.edit, "edit")}</a><a class="btn btn-primary" href="${BASE}/automations/${rule.id}/flow">${t.flows.stepsOpen}</a>`)}
+</section>`;
+
 // Testing an automation on the real account: the code to send, where and until when, and the button for a new one. It
 // sends for real even in dry run, and the button says so.
 function testPanel(rule, test, csrf) {
@@ -1136,7 +1148,7 @@ ${error ? html`<span id="err-posts" class="field-error">${error}</span>` : ""}
 </fieldset>`;
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null }) {
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null, steps = null, copyId = null }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -1159,7 +1171,7 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     }
 ${!isNew && f ? ruleFigures(rule, f, links) : ""}
 <form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
-${csrfField(csrf)}
+${csrfField(csrf)}${copyId ? html`<input type="hidden" name="copy_of" value="${copyId}">` : ""}
 <div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
 <input type="text" id="name" name="name" required maxlength="80" autocomplete="off" value="${rule.name}"${bad("name", "name-hint")}>
@@ -1188,7 +1200,7 @@ ${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.ac
 <span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${e("keywords")}
 </div>
 ${postChoice(rule, posts, errors.posts)}
-${variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
+${steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow">${t.flows.stepsOpen}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
 ${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
 <div class="field">
 <label for="cooldown_days">${t.rules.cooldown}</label>
@@ -1205,6 +1217,7 @@ ${foot(html`<a class="btn" href="${BASE}/automations${rule.archived_at ? "?view=
 ${!isNew ? html`<a class="btn" href="${BASE}/automations/${rule.id}/duplicate">${btnContent(t.rules.duplicate, "copy")}</a>` : ""}
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
 </form>
+${!isNew && steps ? stepsCard(rule, steps) : ""}
 ${!isNew && test && rule.id && !rule.archived_at ? testPanel(rule, test, csrf) : ""}`,
   });
 }
@@ -1249,7 +1262,7 @@ function draws(list, show = (text) => text) {
 }
 
 // `preview(text)`: the private message as it would go out, its counted links included.
-export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null, preview = (text) => text }) {
+export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null, steps = null, preview = (text) => text }) {
   const s = t.simulator;
   const outcome = () => {
     if (!result) return "";
@@ -1264,6 +1277,7 @@ ${
 ${draws(result.rule.dmVariants, preview)}
 ${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
 ${result.rule.trigger !== "comment" ? html`<p class="hint">${s.messageNote}</p>` : ""}
+${steps && steps.steps.length > 2 ? html`<h3>${t.flows.simulatorSteps}</h3>${flowList(steps, { id: "sim-steps", rule: { trigger: result.rule.trigger } })}` : ""}
 ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants)}` : ""}`
     : ""
 }
@@ -1487,6 +1501,360 @@ ${messages.length ? html`<ol class="thread">${messages.map(bubble)}</ol>` : html
 ${composer}
 </div>
 </div>`,
+  });
+}
+
+// ---------- an automation's steps ----------
+
+const stepNo = (s) => Number(String(s.id).slice(1));
+export const stepName = (s) => fill(t.flows.stepTyped, { n: stepNo(s), type: t.flows.types[s.type] ?? s.type });
+const cut = (s, n) => {
+  const chars = [...String(s ?? "").replace(/\s+/g, " ").trim()];
+  return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
+};
+const waitText = (m) => {
+  const s = t.flows.sum;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return h ? (mm ? fill(s.hoursMin, { h, m: mm }) : fill(s.hours, { h })) : fill(s.mins, { m: mm });
+};
+const pathPct = (step, i) => {
+  const total = step.paths.reduce((a, p) => a + p.weight, 0);
+  return total ? Math.round((step.paths[i].weight * 100) / total) : 0;
+};
+// A way out, in words: "After sending", "Button “Yes”", "Path 2 (25 %)".
+export function outLabel(step, o) {
+  const x = t.flows.outs;
+  if (o.button) return o.button.title ? fill(x.button, { title: o.button.title }) : fill(x.buttonBlank, { n: o.button.id.slice(1) });
+  if (o.key === "yes" || o.key === "no") return x[o.key];
+  if (/^p\d$/.test(o.key)) return fill(x.path, { n: Number(o.key.slice(1)) + 1, pct: pathPct(step, Number(o.key.slice(1))) });
+  return step.type === "message" ? x.sent : x.next;
+}
+// What a step does, in one short line (the card) or in full (the list).
+function stepSummary(step, graph, rule, full = false) {
+  const s = t.flows.sum;
+  switch (step.type) {
+    case "start":
+      return [fill(s.start, { trigger: t.rules.triggers[rule?.trigger ?? "comment"] ?? "" })];
+    case "message": {
+      const texts = step.variants.length ? step.variants.map((v) => v.text) : [s.noText];
+      const lines = full ? texts : [cut(texts[0], 30)];
+      if (!full && step.variants.length > 1) lines.push(fill(s.moreTexts, { n: step.variants.length - 1 }));
+      if (full) for (const b of step.buttons) lines.push(b.kind === "link" ? fill(s.linkButton, { title: b.title, url: b.url }) : fill(s.continueButton, { title: b.title }));
+      else if (step.buttons.length) lines.push(step.buttons.length === 1 ? s.buttonsOne : fill(s.buttons, { n: step.buttons.length }));
+      return lines;
+    }
+    case "wait":
+      return [fill(s.wait, { time: waitText(step.minutes) })];
+    case "condition": {
+      if (step.test === "tapped" && step.button) {
+        const [sid, bid] = step.button.split(".");
+        const b = graph.steps.find((x) => x.id === sid)?.buttons?.find((x) => x.id === bid);
+        return [fill(s.tests.tappedOne, { title: b?.title ?? bid })];
+      }
+      return [fill(s.tests[step.test] ?? s.tests.replied, { tag: step.tag || s.noTag })];
+    }
+    case "split":
+      return [step.paths.map((_, i) => `${pathPct(step, i)} %`).join(" · ")];
+    case "tag":
+      return [fill(step.action === "remove" ? s.tagRemove : s.tagAdd, { tag: step.tag || s.noTag })];
+    default:
+      return [];
+  }
+}
+// A step's figures in the period, in words. `runs`: the automation's runs (for the start).
+function stepFigure(step, totals = {}, runs = 0) {
+  const f = t.flows.fig;
+  const m = totals[step.id] ?? {};
+  const n = (k) => m[k] ?? 0;
+  const extra = [n("too_late") ? fill(f.late, { n: num(n("too_late")) }) : "", n("failed") ? fill(f.failed, { n: num(n("failed")) }) : ""].filter(Boolean);
+  let main;
+  if (step.type === "start") main = fill(f.runs, { n: num(runs) });
+  else if (step.type === "message") {
+    const tapped = Object.entries(m).filter(([k]) => k.startsWith("tapped:")).reduce((a, [, v]) => a + v, 0);
+    main = [fill(f.sent, { n: num(n("sent")) }), n("dry_run") ? fill(f.dry, { n: num(n("dry_run")) }) : "", step.buttons.some((b) => b.kind === "continue") ? fill(f.tapped, { n: num(tapped) }) : ""].filter(Boolean).join(" · ");
+  } else if (step.type === "condition") main = fill(f.yesNo, { yes: num(n("yes")), no: num(n("no")) });
+  else if (step.type === "split") main = fill(f.paths, { list: step.paths.map((_, i) => num(n(`path${i}`))).join(" · ") });
+  else if (step.type === "tag") main = fill(f.tagged, { n: num(n("tagged")) });
+  else main = fill(f.reached, { n: num(n("reached")) });
+  return [main, ...extra].join(" · ");
+}
+
+// A line from a way out (x1, y1) to a card: into its left side when the card is to the right, else into its top.
+export function edgePath(x1, y1, to) {
+  if (to.x >= x1 - 20) {
+    const x2 = to.x - 6;
+    const y2 = to.y + 15;
+    const bend = Math.max(40, Math.abs(x2 - x1) / 2);
+    return `M${x1} ${y1} C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
+  }
+  const x2 = to.x + CARD_W / 2;
+  const y2 = to.y - 6;
+  return `M${x1} ${y1} C${x1 + 60} ${y1} ${x2} ${Math.min(y2 - 40, y1 + 60)} ${x2} ${y2}`;
+}
+
+// The steps drawn by the server: cards where the editor left them, a line from each way out to the step it leads to.
+// Read-only; the list after it says the same in text. `figures`: { totals, runs } to write each step's figures.
+// `bad`: ids of steps with an error, framed in red and marked with words.
+export function flowSvg(graph, { id = "flow", rule = null, figures = null, bad = new Set() } = {}) {
+  const fig = figures ? ROW_H : 0;
+  const height = (s) => cardHeight(s) + fig;
+  const byId = new Map(graph.steps.map((s) => [s.id, s]));
+  const W = Math.max(...graph.steps.map((s) => s.x + CARD_W)) + 80;
+  const H = Math.max(...graph.steps.map((s) => s.y + height(s))) + 40;
+  const rowY = (s, i) => s.y + CARD_HEAD + fig + ROW_H * i + 18;
+  const edges = graph.steps.flatMap((s) =>
+    outputs(s)
+      .map((o, i) => [o, i])
+      .filter(([o]) => o.to && byId.has(o.to))
+      .map(([o, i]) => {
+        const to = byId.get(o.to);
+        return html`<path class="flow-edge" d="${edgePath(s.x + CARD_W, rowY(s, i) - 5, to)}" marker-end="url(#${id}-arrow)"/>`;
+      }),
+  );
+  const card = (s) => {
+    const outs = outputs(s);
+    const wrong = bad.has(s.id);
+    return html`<g class="flow-card flow-${s.type}${wrong ? " flow-card-bad" : ""}">
+<rect class="flow-card-box" x="${s.x}" y="${s.y}" width="${CARD_W}" height="${height(s)}"/>
+<rect class="flow-card-head" x="${s.x}" y="${s.y}" width="${CARD_W}" height="30"/>
+<text class="flow-card-title" x="${s.x + 12}" y="${s.y + 20}">${wrong ? "! " : ""}${stepName(s)}</text>
+${stepSummary(s, graph, rule)
+  .slice(0, 1)
+  .map((line) => html`<text class="flow-card-text" x="${s.x + 12}" y="${s.y + 50}">${line}</text>`)}
+${figures ? html`<text class="flow-card-fig" x="${s.x + 12}" y="${s.y + CARD_HEAD + 16}">${cut(stepFigure(s, figures.totals, figures.runs), 34)}</text>` : ""}
+${outs.map((o, i) => html`<text class="flow-out" x="${s.x + 12}" y="${rowY(s, i)}">${cut(outLabel(s, o), o.to ? 26 : 19)}${o.to ? "" : html` · ${t.flows.endShort}`}</text><circle class="flow-port${o.to ? "" : " flow-port-open"}" cx="${s.x + CARD_W}" cy="${rowY(s, i) - 5}" r="6"/>`)}
+</g>`;
+  };
+  return html`<svg class="flow-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="${id}-title ${id}-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="${id}-title">${t.flows.svgTitle}</title>
+<desc id="${id}-desc">${fill(t.flows.svgDesc, { n: graph.steps.length })}</desc>
+<defs><marker id="${id}-arrow" class="flow-arrow" viewBox="0 0 10 10" refX="4" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>
+${edges}
+${graph.steps.map(card)}
+</svg>`;
+}
+
+// The same steps in text: what each one does, where each way out goes and, with `figures`, its figures.
+export function flowList(graph, { id = "flow", rule = null, figures = null, errorsFor = () => [] } = {}) {
+  const byId = new Map(graph.steps.map((s) => [s.id, s]));
+  return html`<ol class="flow-list">${graph.steps.map((s) => {
+    const errs = errorsFor(s.id);
+    return html`<li class="flow-item${errs.length ? " flow-item-bad" : ""}" id="${id}-${s.id}">
+<h3 class="flow-item-title">${stepName(s)}</h3>
+${stepSummary(s, graph, rule, true).map((line) => html`<p class="flow-item-text">${line}</p>`)}
+${figures ? html`<p class="flow-item-fig">${stepFigure(s, figures.totals, figures.runs)}</p>` : ""}
+${errs.map((e) => html`<p class="field-error">${e}</p>`)}
+<ul class="flow-outs">${outputs(s).map((o) => html`<li>${outLabel(s, o)}: ${o.to && byId.has(o.to) ? stepName(byId.get(o.to)) : t.flows.ends}</li>`)}</ul>
+</li>`;
+  })}</ol>`;
+}
+
+// An error of a graph, in words, with the step it is about.
+export const flowError = (e, graph = null) => {
+  const msg = fill(Object.hasOwn(t.flows.err, e.code) ? t.flows.err[e.code] : t.flows.err.malformed, { n: e.n });
+  const s = e.step && graph ? graph.steps.find((x) => x.id === e.step) : null;
+  return s ? fill(t.flows.err.where, { step: stepName(s), error: msg }) : msg;
+};
+
+const flowBase = (rule) => `${BASE}/automations/${rule.id}/flow`;
+const backToRule = (rule) => html`<p class="back-link back-always"><a href="${BASE}/automations/${rule.id}">${icon("sidebarFold", 18)}<span>${rule.name}</span></a></p>`;
+
+// The published steps, read-only, with each step's figures for the period: drawn, then in text.
+export function flowViewPage({ csrf, dryRun, me = null, rule, flow, figures: f, totals, runs, version, flash = null, error = null }) {
+  const k = t.flows;
+  const discard = asks.discardDraft(rule);
+  return page({
+    title: fill(k.viewTitle, { name: rule.name }),
+    nav: "rules",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    actions: periodNav(f.period, (p) => `${flowBase(rule)}${p === "30" ? "" : `?period=${p}`}`),
+    body: html`${backToRule(rule)}
+<div class="notice notice-ok flow-banner">
+<p>${fill(k.published, { v: flow.version })}${version ? html` <span class="muted">${version.username ? raw(fill(esc(k.publishedBy), { when: when(version.created_at), name: esc(version.username) })) : raw(fill(esc(k.publishedAt), { when: when(version.created_at) }))}</span>` : ""}</p>
+<p class="flow-banner-actions"><a class="btn btn-primary" href="${flowBase(rule)}/edit">${btnContent(k.edit, "edit")}</a><a class="btn" href="${flowBase(rule)}/form">${k.editForm}</a></p>
+</div>
+${flow.draft ? html`<div class="notice notice-warn flow-banner"><p>${k.draftNote}</p><p class="flow-banner-actions"><a class="btn" href="${flowBase(rule)}/edit">${k.draftOpen}</a>${askTrigger(discard, { label: k.discard, cls: "btn btn-danger" })}</p></div>${askDialog(discard, csrf)}` : ""}
+<p class="muted">${fill(k.figuresNote, { range: rangeLine(f) })}</p>
+<div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(flow.graph, { id: "flow-view", rule, figures: { totals, runs } })}</div>
+<section class="card" aria-labelledby="h-flow-list">
+<h2 id="h-flow-list" class="with-icon">${titled("log", k.listTitle)}</h2>
+${flowList(flow.graph, { id: "flow-view", rule, figures: { totals, runs } })}
+</section>`,
+  });
+}
+
+// The canvas editor. Without the page's script it shows the draft drawn and in text, read-only, with the way to the
+// form; flow-editor.js turns it into the canvas. Everything the script needs comes in data- attributes.
+export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], flash = null, error = null }) {
+  const k = t.flows;
+  const discard = asks.discardDraft(rule);
+  const bad = new Set(errors.map((e) => e.step).filter(Boolean));
+  const errorsFor = (sid) => errors.filter((e) => e.step === sid).map((e) => flowError(e));
+  const words = { flows: t.flows, triggers: t.rules.triggers, cancel: t.confirm.cancel, trigger: rule.trigger };
+  return page({
+    title: fill(k.editTitle, { name: rule.name }),
+    nav: "rules",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error: error ?? (errors.length ? k.editor.publishErrors : null),
+    body: html`${backToRule(rule)}
+<section class="flow-editor" aria-labelledby="h-flow-editor" data-flow-editor data-graph="${JSON.stringify(graph)}" data-rev="${rev}" data-draft-url="${flowBase(rule)}/draft" data-view-url="${flowBase(rule)}" data-tags="${JSON.stringify(tags.map((x) => x.name))}" data-words="${JSON.stringify(words)}" data-max-steps="${MAX_STEPS}">
+<h2 id="h-flow-editor" class="sr-only">${k.editor.canvas}</h2>
+<p class="hint" data-flow-intro hidden>${k.editor.intro}</p>
+<p class="notice notice-warn" data-flow-noscript>${k.editor.noScript} <a href="${flowBase(rule)}/form">${k.editForm}</a></p>
+<p class="sr-only" role="status" data-flow-status></p>
+<div class="flow-static" data-flow-static>
+<div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(graph, { id: "flow-draft", rule, bad })}</div>
+<section class="card" aria-labelledby="h-flow-draft-list">
+<h2 id="h-flow-draft-list" class="with-icon">${titled("log", k.listTitle)}</h2>
+${flowList(graph, { id: "flow-draft", rule, errorsFor })}
+</section>
+</div>
+</section>
+<form method="post" action="${flowBase(rule)}/publish" class="card card-measure flow-publish" aria-labelledby="h-flow-publish" data-flow-publish>
+${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}" data-flow-rev>
+<h2 id="h-flow-publish" class="with-icon">${titled("send", k.editor.publish)}</h2>
+<p>${k.editor.publishHint}</p>
+<div data-flow-errors${errors.length ? raw(' role="alert"') : ""}>${errors.length ? html`<p class="field-error">${k.editor.publishErrors}</p><ul class="flow-errors">${errors.map((e) => html`<li>${flowError(e, graph)}</li>`)}</ul>` : ""}</div>
+${foot(html`<a class="btn" href="${flowBase(rule)}/form">${k.editForm}</a><a class="btn" href="${flowBase(rule)}">${k.view}</a>${hasDraft ? askTrigger(discard, { label: k.discard, cls: "btn btn-danger" }) : ""}<button type="submit" class="btn btn-primary">${k.editor.publish}</button>`)}
+</form>
+${hasDraft ? askDialog(discard, csrf) : ""}`,
+  });
+}
+
+// The form editor: every step a card of fields, every way out a "then go to" select. The same data as the canvas.
+export function flowFormPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], flash = null, error = null }) {
+  const k = t.flows;
+  const F = k.fields;
+  const discard = asks.discardDraft(rule);
+  const errsOf = (sid) => errors.filter((e) => e.step === sid);
+  const bad = (sid, field) => errsOf(sid).some((e) => e.field === field || (field === "b" && /^b\d$/.test(e.field ?? "")));
+  const inv = (on) => (on ? raw(' aria-invalid="true"') : "");
+  const others = (s) => graph.steps.filter((x) => x.id !== s.id && x.type !== "start");
+  const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
+  const goTo = (s, o, name) => html`<div class="field">
+<label for="${name}">${fill(F.thenGoTo, { out: outLabel(s, o) })}</label>
+<select id="${name}" name="${name}"${inv(errsOf(s.id).some((e) => e.field === o.key && e.code === "bad_ref"))}>${opt("", k.editor.nowhere, o.to)}${others(s).map((x) => opt(x.id, stepName(x), o.to))}</select>
+</div>`;
+  const tagList = html`<datalist id="flow-tag-names">${tags.map((x) => html`<option value="${x.name}"></option>`)}</datalist>`;
+  const fields = (s) => {
+    const p = s.id;
+    if (s.type === "start") return html`<p class="hint">${k.sum.start.replace("{trigger}", t.rules.triggers[rule.trigger] ?? "")}. ${k.editor.startNote}</p>${goTo(s, { key: "next", to: s.next }, `${p}.next`)}`;
+    if (s.type === "message") {
+      const variants = [...s.variants, ...(s.variants.length < MAX_VARIANTS ? [{ text: "", weight: 1 }] : [])];
+      const buttons = [...s.buttons, ...Array.from({ length: MAX_BUTTONS - s.buttons.length }, (_, i) => ({ id: `b${s.buttons.length + i + 1}`, title: "", kind: "continue", url: "", next: null, blank: true }))];
+      return html`<fieldset class="variants">
+<legend>${t.rules.dm}</legend>
+<p class="hint" id="${p}-text-hint">${F.textHint}</p>
+${variants.map(
+  (v, i) => html`<div class="variant">
+<div class="field"><label for="${p}-text-${i}">${fill(F.text, { n: i + 1 })}</label>
+<textarea id="${p}-text-${i}" name="${p}.text" rows="3" maxlength="${TEXT_MAX}" aria-describedby="${p}-text-hint"${inv(bad(p, "variants"))}>${v.text}</textarea></div>
+<div class="field field-weight"><label for="${p}-weight-${i}">${F.weight}</label>
+<input type="number" id="${p}-weight-${i}" name="${p}.weight" min="1" max="100" step="1" inputmode="numeric" value="${v.weight}"></div>
+</div>`,
+)}
+</fieldset>
+<fieldset class="variants">
+<legend>${F.buttons}</legend>
+<p class="hint">${k.buttonsNote}</p>
+${buttons.map(
+  (b, i) => html`<div class="flow-button">
+<p class="flow-button-name">${fill(F.button, { n: i + 1 })}</p>
+<input type="hidden" name="${p}.b${i + 1}.id" value="${b.id}">
+<div class="field"><label for="${p}-b${i + 1}-title">${F.title}</label>
+<input type="text" id="${p}-b${i + 1}-title" name="${p}.b${i + 1}.title" maxlength="${TITLE_MAX}" value="${b.title}" aria-describedby="${p}-b${i + 1}-title-hint"${inv(bad(p, b.id))}><span class="hint" id="${p}-b${i + 1}-title-hint">${F.titleHint}</span></div>
+<div class="field"><label for="${p}-b${i + 1}-kind">${F.kind}</label>
+<select id="${p}-b${i + 1}-kind" name="${p}.b${i + 1}.kind">${opt("continue", F.kinds.continue, b.kind)}${opt("link", F.kinds.link, b.kind)}</select></div>
+<div class="field"><label for="${p}-b${i + 1}-url">${F.url}</label>
+<input type="url" id="${p}-b${i + 1}-url" name="${p}.b${i + 1}.url" maxlength="${URL_MAX}" value="${b.url ?? ""}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="${p}-b${i + 1}-url-hint"><span class="hint" id="${p}-b${i + 1}-url-hint">${F.urlHint}</span></div>
+${goTo(s, { key: b.id, to: b.kind === "continue" ? b.next : null, button: b.title ? b : { id: b.id, title: "" } }, `${p}.b${i + 1}.next`)}
+</div>`,
+)}
+</fieldset>
+${goTo(s, { key: "next", to: s.next }, `${p}.next`)}`;
+    }
+    if (s.type === "wait")
+      return html`<div class="flow-wait">
+<div class="field"><label for="${p}-hours">${F.hours}</label><input type="number" id="${p}-hours" name="${p}.hours" min="0" max="23" step="1" inputmode="numeric" value="${Math.floor(s.minutes / 60)}" aria-describedby="${p}-wait-hint"${inv(bad(p, "minutes"))}></div>
+<div class="field"><label for="${p}-mins">${F.mins}</label><input type="number" id="${p}-mins" name="${p}.mins" min="0" max="59" step="1" inputmode="numeric" value="${s.minutes % 60}" aria-describedby="${p}-wait-hint"${inv(bad(p, "minutes"))}></div>
+</div>
+<p class="hint" id="${p}-wait-hint">${F.waitHint}</p>
+${goTo(s, { key: "next", to: s.next }, `${p}.next`)}`;
+    if (s.type === "condition") {
+      const buttons = graph.steps.filter((x) => x.type === "message").flatMap((m) => m.buttons.filter((b) => b.kind === "continue").map((b) => [`${m.id}.${b.id}`, `${stepName(m)} · ${b.title || b.id}`]));
+      return html`<div class="field"><label for="${p}-test">${F.test}</label>
+<select id="${p}-test" name="${p}.test">${CONDITIONS.map((c) => opt(c, F.tests[c], s.test))}</select></div>
+<div class="field"><label for="${p}-button">${F.whichButton}</label>
+<select id="${p}-button" name="${p}.button"${inv(bad(p, "button"))}>${opt("", F.anyButton, s.button)}${buttons.map(([v, l]) => opt(v, l, s.button))}</select></div>
+<div class="field"><label for="${p}-tag">${F.tag}</label>
+<input type="text" id="${p}-tag" name="${p}.tag" list="flow-tag-names" maxlength="32" value="${s.tag}" autocomplete="off" aria-describedby="${p}-tag-hint"${inv(bad(p, "tag"))}><span class="hint" id="${p}-tag-hint">${F.tagHint}</span></div>
+${goTo(s, { key: "yes", to: s.yes }, `${p}.yes`)}
+${goTo(s, { key: "no", to: s.no }, `${p}.no`)}`;
+    }
+    if (s.type === "split") {
+      const paths = [...s.paths, ...Array.from({ length: MAX_PATHS - s.paths.length }, () => ({ weight: "", next: null }))];
+      return html`<p class="hint">${F.pathsHint}</p>
+${paths.map(
+  (q, i) => html`<div class="flow-path">
+<div class="field field-weight"><label for="${p}-p${i}-weight">${fill(F.pathWeight, { n: i + 1 })}</label><input type="number" id="${p}-p${i}-weight" name="${p}.p${i}.weight" min="1" max="100" step="1" inputmode="numeric" value="${q.weight}"${inv(bad(p, "paths"))}></div>
+${goTo({ ...s, paths: paths.map((x) => ({ weight: Number(x.weight) || 0, next: x.next })) }, { key: `p${i}`, to: q.next }, `${p}.p${i}.next`)}
+</div>`,
+)}`;
+    }
+    return html`<div class="field"><label for="${p}-action">${F.action}</label>
+<select id="${p}-action" name="${p}.action">${opt("add", F.actions.add, s.action)}${opt("remove", F.actions.remove, s.action)}</select></div>
+<div class="field"><label for="${p}-tag">${F.tag}</label>
+<input type="text" id="${p}-tag" name="${p}.tag" list="flow-tag-names" maxlength="32" value="${s.tag}" autocomplete="off" aria-describedby="${p}-tag-hint"${inv(bad(p, "tag"))}><span class="hint" id="${p}-tag-hint">${F.tagHint}</span></div>
+${goTo(s, { key: "next", to: s.next }, `${p}.next`)}`;
+  };
+  const dels = graph.steps.filter((s) => s.type !== "start").map((s) => asks.deleteStep(rule, s));
+  return page({
+    title: fill(k.formTitle, { name: rule.name }),
+    nav: "rules",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error: error ?? (errors.length ? k.editor.publishErrors : null),
+    body: html`${backToRule(rule)}
+<p>${k.form.intro} <a href="${flowBase(rule)}/edit">${k.editCanvas}</a> · <a href="${flowBase(rule)}">${k.view}</a></p>
+${errors.length ? html`<div class="notice notice-error" role="alert"><ul class="flow-errors">${errors.map((e) => html`<li>${e.step ? html`<a href="#step-${e.step}">${flowError(e, graph)}</a>` : flowError(e, graph)}</li>`)}</ul></div>` : ""}
+<form method="post" action="${flowBase(rule)}/form" class="flow-form" aria-label="${fill(k.formTitle, { name: rule.name })}">
+${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}">
+${tagList}
+${graph.steps.map(
+  (s, i) => html`<section class="card card-measure flow-step${errsOf(s.id).length ? " flow-step-bad" : ""}" id="step-${s.id}" aria-labelledby="h-step-${s.id}">
+<h2 id="h-step-${s.id}" class="with-icon">${titled(s.type === "message" ? "send" : s.type === "wait" ? "history" : s.type === "tag" ? "tag" : s.type === "start" ? "rules" : "behaviour", stepName(s))}</h2>
+<input type="hidden" name="step" value="${s.id}"><input type="hidden" name="${s.id}.type" value="${s.type}"><input type="hidden" name="${s.id}.x" value="${s.x}"><input type="hidden" name="${s.id}.y" value="${s.y}">
+${errsOf(s.id).map((e) => html`<p class="field-error">${flowError(e)}</p>`)}
+${fields(s)}
+${s.type !== "start" ? foot(askTrigger(dels.find((d) => d.step === s.id), { label: k.form.deleteStep, cls: "btn btn-danger" })) : ""}
+</section>`,
+)}
+<section class="card card-measure" aria-labelledby="h-flow-add">
+<h2 id="h-flow-add" class="with-icon">${titled("edit", k.form.addStep)}</h2>
+${
+  graph.steps.length < MAX_STEPS
+    ? html`<div class="field"><label for="flow-add-type">${k.form.addType}</label><select id="flow-add-type" name="add_type">${ADDABLE.map((x) => opt(x, k.types[x], "message"))}</select></div>
+${foot(html`<button type="submit" class="btn" name="do" value="add">${k.form.addSubmit}</button>`)}`
+    : html`<p class="hint">${fill(k.editor.full, { n: MAX_STEPS })}</p>`
+}
+</section>
+<div class="card card-measure flow-form-foot">
+<p class="hint">${k.editor.publishHint}</p>
+${foot(html`${hasDraft ? askTrigger(discard, { label: k.discard, cls: "btn btn-danger" }) : ""}<button type="submit" class="btn" name="do" value="save">${k.form.save}</button><button type="submit" class="btn btn-primary" name="do" value="publish">${k.editor.publish}</button>`)}
+</div>
+</form>
+${dels.map((d) => askDialog(d, csrf))}
+${hasDraft ? askDialog(discard, csrf) : ""}`,
   });
 }
 

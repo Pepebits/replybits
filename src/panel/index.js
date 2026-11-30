@@ -4,11 +4,12 @@ import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } 
 import { replyTooLong } from "../inbox.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, contactPage, contactsPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { MAX_CONTACT_TAGS, MAX_TAGS, TAG_MAX, dayOf } from "../store.js";
+import { ADDABLE, MAX_STEPS, blankStep, checkPublish, isSimple, normalizeGraph, removeStep } from "../flows.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
@@ -39,6 +40,13 @@ export const ACCESS = [
   { method: "POST", path: /^\/automations\/\d+\/(toggle|archive|restore)$/, role: "editor", sample: "/automations/1/toggle" },
   { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "admin", sample: "/automations/1/delete" },
   { method: "POST", path: /^\/automations\/\d+\/delete$/, role: "admin", sample: "/automations/1/delete" },
+  // Its steps: the published view, the canvas, the form, the draft the canvas saves, publishing, discarding the
+  // draft and deleting a step from it. Editors too, as for the automation's form.
+  { method: "GET", path: /^\/automations\/\d+\/flow(\/edit|\/form)?$/, role: "editor", sample: "/automations/1/flow" },
+  { method: "POST", path: /^\/automations\/\d+\/flow\/(form|draft|publish|discard)$/, role: "editor", sample: "/automations/1/flow/draft" },
+  { method: "GET", path: /^\/automations\/\d+\/flow\/discard$/, role: "editor", sample: "/automations/1/flow/discard" },
+  { method: "GET", path: /^\/automations\/\d+\/flow\/steps\/s\d{1,3}\/delete$/, role: "editor", sample: "/automations/1/flow/steps/s2/delete" },
+  { method: "POST", path: /^\/automations\/\d+\/flow\/steps\/s\d{1,3}\/delete$/, role: "editor", sample: "/automations/1/flow/steps/s2/delete" },
   // A code to test an automation on the real account: editors too, it sends one message to an account they control.
   { method: "POST", path: /^\/automations\/\d+\/test$/, role: "editor", sample: "/automations/1/test" },
   { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
@@ -313,6 +321,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "contacts.untagged": () => t.contacts.untagged,
     "contacts.deleted": () => t.contacts.deleted,
     "tags.deleted": () => t.contacts.tagDeleted,
+    "flows.saved": () => t.flows.form.saved,
+    "flows.discarded": () => t.flows.discarded,
+    "flows.deleted": () => t.flows.deletedOk,
+    "flows.nothing": () => t.flows.editor.nothing,
   };
   const ERR = {
     "tags.bad_name": () => fill(t.contacts.err.bad_name, { n: TAG_MAX }),
@@ -469,6 +481,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       track_clicks: config.publicUrl ? form.get("track_clicks") === "1" : Boolean(currentId !== null && store.rule(currentId)?.track_clicks),
     };
     const errors = {};
+    // The message is edited here only while the steps are that one message; otherwise it is in the steps. A copy of an
+    // automation with steps brings them along.
+    const copyId = currentId === null && /^\d{1,9}$/.test(String(form.get("copy_of") ?? "")) && store.rule(form.get("copy_of")) ? Number(form.get("copy_of")) : null;
+    const locked = stepsLocked(currentId ?? copyId);
     if (!TRIGGERS.includes(typedTrigger)) errors.trigger = t.rules.err.trigger;
     if (!raw.name) errors.name = t.rules.err.name;
     else {
@@ -476,9 +492,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (same && same.id !== currentId) errors.name = t.rules.err.nameTaken;
     }
     if (needsKeywords(trigger, raw.any_reply) && !raw.keywords.some((k) => normalize(k))) errors.keywords = trigger === "story_reply" ? t.rules.err.keywordsReply : t.rules.err.keywords;
-    if (!raw.dm_variants.length) errors.dm = t.rules.err.dm;
+    if (locked) raw.dm_variants = (store.flow(currentId ?? copyId)?.graph?.steps ?? []).find((s) => s.type === "message")?.variants ?? [];
+    else if (!raw.dm_variants.length) errors.dm = t.rules.err.dm;
     else if (raw.dm_variants.some((v) => v.text.length > 1000)) errors.dm = t.rules.err.dmLong;
-    if (badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
+    if (!locked && badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
     if (raw.media_mode === "these") {
@@ -495,8 +512,18 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
     const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
-    return { raw, rule, errors };
+    if (copyId !== null) rule.graph = store.flow(copyId).graph;
+    return { raw: { ...raw, copy_of: copyId }, rule, errors, locked };
   }
+  // Whether an automation's message is in its steps only: more than one message, buttons, or a draft that is.
+  const stepsLocked = (id) => {
+    const f = id != null ? store.flow(id) : null;
+    return Boolean(f?.graph) && !(isSimple(f.graph) && (!f.draft || isSimple(f.draft)));
+  };
+  const stepsOf = (id) => {
+    const f = store.flow(id);
+    return f?.graph ? { id, count: (f.draft ?? f.graph).steps.length, locked: stepsLocked(id), draft: Boolean(f.draft) } : null;
+  };
 
   // ---------- contacts ----------
   const CONTACTS_PER_PAGE = 25;
@@ -511,6 +538,60 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   };
   const ruleNames = () => new Map(store.rules().map((r) => [r.id, r.name]));
   const keepDays = () => ({ days: config.conversationDays, tagged: Math.max(config.conversationDays, Number(config.taggedContactDays) || 0) });
+  // ---------- an automation's steps ----------
+  // The steps form -> the same raw graph the canvas sends: { steps: [...] }, for normalizeGraph().
+  function graphFromForm(form) {
+    const get = (k) => form.get(k);
+    const steps = [];
+    for (const id of form.getAll("step").slice(0, MAX_STEPS + 5)) {
+      const k = (f) => `${id}.${f}`;
+      const type = String(get(k("type")) ?? "");
+      const s = { id, type, x: get(k("x")), y: get(k("y")) };
+      if (type === "message") {
+        const weights = form.getAll(k("weight"));
+        s.variants = form.getAll(k("text")).map((text, i) => ({ text, weight: String(weights[i] ?? "").trim() === "" ? 1 : weights[i] }));
+        s.buttons = [];
+        for (let i = 1; i <= 3; i++) {
+          const b = (f) => get(k(`b${i}.${f}`));
+          const title = String(b("title") ?? "").trim();
+          const url = String(b("url") ?? "").trim();
+          if (!title && !url) continue;
+          s.buttons.push({ id: b("id") || `b${i}`, title, kind: b("kind") === "link" ? "link" : "continue", url, next: b("next") });
+        }
+        s.next = get(k("next"));
+      } else if (type === "wait") {
+        const h = String(get(k("hours")) ?? "").trim();
+        const m = String(get(k("mins")) ?? "").trim();
+        s.minutes = h === "" && m === "" ? "" : Number(h || 0) * 60 + Number(m || 0);
+        s.next = get(k("next"));
+      } else if (type === "condition") Object.assign(s, { test: get(k("test")), button: get(k("button")), tag: get(k("tag")), yes: get(k("yes")), no: get(k("no")) });
+      else if (type === "split") s.paths = [0, 1, 2, 3].filter((i) => String(get(k(`p${i}.weight`)) ?? "").trim() !== "").map((i) => ({ weight: get(k(`p${i}.weight`)), next: get(k(`p${i}.next`)) }));
+      else if (type === "tag") Object.assign(s, { action: get(k("action")), tag: get(k("tag")), next: get(k("next")) });
+      else s.next = get(k("next"));
+      steps.push(s);
+    }
+    return { steps };
+  }
+  // The graph being edited: the draft, or the published one when there is none.
+  const editing = (flow) => flow.draft ?? flow.graph;
+  const flowTotals = (rule, period) => {
+    const f = figures(store, { period, now: now(), ruleId: rule.id });
+    const m = store.statTotals({ ...f.range.current, ruleId: rule.id });
+    return { f, totals: store.stepTotals({ ruleId: rule.id, ...f.range.current }), runs: (m.matched ?? 0) + (m.repeat ?? 0) + (m.limited ?? 0) };
+  };
+  const json = (req) => /\bapplication\/json\b/.test(String(req.headers.accept ?? ""));
+  // A graph's errors for the canvas: each with its step and the words to show.
+  const errorList = (errors, graph) => errors.map((e) => ({ step: e.step ?? null, field: e.field ?? null, code: e.code, message: flowError(e, graph) }));
+  // Publishes a graph that is well formed, when it also has what publishing needs. { ok, version } or { errors }.
+  function publish(req, rule, graph, baseRev) {
+    const errors = checkPublish(graph);
+    if (errors.length) return { errors };
+    const out = store.publishFlow(rule.id, graph, { baseRev, username: req.actor?.username ?? null }, now());
+    if (out.conflict) return { conflict: true };
+    record(req, "rules.flow_published", { name: rule.name, v: out.version });
+    log("panel", { decision: "flow_published", id: rule.id, version: out.version });
+    return out;
+  }
   // What an automation's page shows besides its form: whether clicks can be counted, and (an existing one) its
   // figures for the period in the address.
   // One conversation, with the list beside it on a wide screen.
@@ -530,6 +611,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const ruleExtras = (rule = null, url = null) => {
     const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
     if (!rule) return extras;
+    extras.steps = stepsOf(rule.id);
     // Where a test code goes: the automation's own account, or any connected one.
     extras.test = { code: testCodes?.active(rule.id) ?? null, accounts: rule.account_id ? accountRows().filter((a) => a.id === rule.account_id) : accountRows() };
     const period = parsePeriod(url?.searchParams.get("period"));
@@ -612,7 +694,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if (path === "/automations" && form) {
       const { raw, rule, errors } = readRule(form);
-      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(), rule: raw, accounts: accountRows(), errors, isNew: true , posts: await postsFor() }));
+      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(), ...(raw.copy_of ? { steps: stepsOf(raw.copy_of), copyId: raw.copy_of } : {}), rule: raw, accounts: accountRows(), errors, isNew: true , posts: await postsFor() }));
       const id = store.insertRule(rule, now());
       record(req, "rules.created", { name: rule.name });
       log("panel", { decision: "rule_created", rule: rule.name, id });
@@ -640,6 +722,100 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       log("panel", { decision: "rule_updated", rule: rule.name, id: current.id });
       return redirect(res, `${BASE}/automations?m=rules.saved`);
     }
+    // ---------- an automation's steps ----------
+    if ((m = path.match(/^\/automations\/(\d+)\/flow(?:\/(edit|form|draft|publish|discard)|\/steps\/(s\d{1,3})\/delete)?$/))) {
+      const rule = store.rule(m[1]);
+      const flow = rule ? store.flow(rule.id) : null;
+      if (!rule || !flow?.graph) return notFound(res);
+      const action = m[3] ? "delete" : (m[2] ?? "view");
+      const base = `${BASE}/automations/${rule.id}/flow`;
+      const tags = store.tags();
+      const showForm = (graph, extra = {}, status = 200) => page(res, status, flowFormPage({ ...view(session), rule, graph, rev: store.flow(rule.id).rev, hasDraft: Boolean(store.flow(rule.id).draft), tags, ...extra }));
+      const showCanvas = (extra = {}, status = 200) => {
+        const now_ = store.flow(rule.id);
+        return page(res, status, flowEditorPage({ ...view(session), rule, graph: editing(now_), rev: now_.rev, hasDraft: Boolean(now_.draft), tags, ...extra }));
+      };
+      if (action === "view" && get) {
+        const { f, totals, runs } = flowTotals(rule, parsePeriod(url.searchParams.get("period")));
+        const version = store.flowVersions(rule.id).find((v) => v.version === flow.version) ?? null;
+        const flash = url.searchParams.get("m") === "flows.published" ? fill(t.flows.publishedOk, { v: flow.version }) : flashOf(url);
+        return page(res, 200, flowViewPage({ ...view(session), rule, flow, figures: f, totals, runs, version, flash, error: errorOf(url) }));
+      }
+      if (action === "edit" && get) return showCanvas({ flash: flashOf(url) });
+      if (action === "form" && get) return showForm(editing(flow), { flash: flashOf(url) });
+      if (action === "discard" && get) return ask(res, session, asks.discardDraft(rule));
+      if (action === "delete" && get) {
+        const step = editing(flow).steps.find((s) => s.id === m[3] && s.type !== "start");
+        return step ? ask(res, session, asks.deleteStep(rule, step)) : notFound(res);
+      }
+      if (!form) return notFound(res);
+      if (action === "discard") {
+        store.discardDraft(rule.id);
+        record(req, "rules.flow_discarded", { name: rule.name });
+        return redirect(res, `${base}?m=flows.discarded`);
+      }
+      if (action === "delete") {
+        const graph = editing(flow);
+        if (!graph.steps.some((s) => s.id === m[3] && s.type !== "start")) return notFound(res);
+        store.saveDraft(rule.id, removeStep(graph, m[3]), null, now());
+        return redirect(res, `${base}/form?m=flows.deleted`);
+      }
+      // The canvas's autosave: JSON in, JSON out. The draft is checked as any graph is, whichever editor sent it.
+      if (action === "draft") {
+        let raw;
+        try {
+          raw = JSON.parse(String(form.get("graph") ?? ""));
+        } catch {
+          return sendJson(res, 422, { ok: false, errors: errorList([{ code: "malformed" }]) });
+        }
+        const { graph, errors } = normalizeGraph(raw);
+        if (!graph) return sendJson(res, 422, { ok: false, errors: errorList(errors, null) });
+        const out = store.saveDraft(rule.id, graph, form.get("rev") ?? -1, now());
+        if (out.conflict) return sendJson(res, 409, { ok: false, conflict: true, message: t.flows.editor.conflict });
+        return sendJson(res, 200, { ok: true, rev: out.rev });
+      }
+      if (action === "publish") {
+        // The canvas may send the graph with it, so nothing typed in the last moment is lost; the form publishes the
+        // draft as stored.
+        let graph = editing(flow);
+        let rev = form.get("rev") ?? null;
+        if (form.has("graph")) {
+          let raw = null;
+          try {
+            raw = JSON.parse(String(form.get("graph")));
+          } catch {}
+          const out = normalizeGraph(raw);
+          if (!out.graph) return json(req) ? sendJson(res, 422, { ok: false, errors: errorList(out.errors, null) }) : showCanvas({ errors: out.errors }, 422);
+          const saved = store.saveDraft(rule.id, out.graph, rev, now());
+          if (saved.conflict) return json(req) ? sendJson(res, 409, { ok: false, conflict: true, message: t.flows.editor.conflict }) : showCanvas({ error: t.flows.err.conflict }, 409);
+          graph = out.graph;
+          rev = saved.rev;
+        } else if (!flow.draft) return json(req) ? sendJson(res, 200, { ok: true, version: flow.version, url: base }) : redirect(res, `${base}?m=flows.nothing`);
+        const out = publish(req, rule, graph, rev);
+        if (out.conflict) return json(req) ? sendJson(res, 409, { ok: false, conflict: true, message: t.flows.editor.conflict }) : showCanvas({ error: t.flows.err.conflict }, 409);
+        if (out.errors) return json(req) ? sendJson(res, 422, { ok: false, errors: errorList(out.errors, graph) }) : showCanvas({ errors: out.errors }, 422);
+        return json(req) ? sendJson(res, 200, { ok: true, version: out.version, url: `${base}?m=flows.published` }) : redirect(res, `${base}?m=flows.published`);
+      }
+      // The form: save, publish, or add a step. Whatever it sends is checked as the canvas's is.
+      const { graph, errors, typed: partial } = normalizeGraph(graphFromForm(form));
+      const typed = graph ?? partial ?? editing(flow);
+      if (!graph) return showForm(typed, { errors }, 422);
+      const todo = String(form.get("do") ?? "save");
+      let next = graph;
+      if (todo === "add") {
+        const type = ADDABLE.includes(String(form.get("add_type"))) ? String(form.get("add_type")) : "message";
+        if (graph.steps.length >= MAX_STEPS) return showForm(graph, { errors: [{ step: null, code: "too_many_steps", n: MAX_STEPS }] }, 422);
+        next = { steps: [...graph.steps, blankStep(type, graph)] };
+      }
+      const saved = store.saveDraft(rule.id, next, form.get("rev") ?? -1, now());
+      if (saved.conflict) return showForm(next, { error: t.flows.err.conflict }, 409);
+      if (todo === "add") return redirect(res, `${base}/form?m=flows.saved#step-${next.steps.at(-1).id}`);
+      if (todo !== "publish") return redirect(res, `${base}/form?m=flows.saved`);
+      const out = publish(req, rule, next, saved.rev);
+      if (out.errors) return showForm(next, { errors: out.errors }, 422);
+      if (out.conflict) return showForm(next, { error: t.flows.err.conflict }, 409);
+      return redirect(res, `${base}?m=flows.published`);
+    }
     // A new test code for this automation, replacing the one it had. Shown on its page until it expires.
     if ((m = path.match(/^\/automations\/(\d+)\/test$/)) && form) {
       const current = store.rule(m[1]);
@@ -655,7 +831,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
       const copy = { ...current, id: undefined, name: copyName(current.name), enabled: false, archived_at: null, next_since: null, next_known: [] };
-      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: copy, accounts: accountRows(), isNew: true, copyOf: current.name, posts: await postsFor() }));
+      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), steps: stepsOf(current.id), copyId: current.id, rule: copy, accounts: accountRows(), isNew: true, copyOf: current.name, posts: await postsFor() }));
     }
     // Deleting for good: only an archived automation, and only an administrator (see ACCESS), after asking.
     if ((m = path.match(/^\/automations\/(\d+)\/delete$/)) && get) {
@@ -826,7 +1002,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: trigger === "story_mention" ? "" : String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
       // Nothing is stored: decide() only reads.
       const result = processor.decide({ trigger, first: input.first, accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
-      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
+      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, steps: result.rule?.id ? (store.flow(result.rule.id)?.graph ?? null) : null, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
     }
 
     // An incoming message, made up: stored as a real one from a made-up person, marked simulated, then shown.

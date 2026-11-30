@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { statTrigger } from "./rules.js";
+import { MAX_TAGS, MAX_CONTACT_TAGS, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
+import { TAP_WAIT_MS, firstMessage, graphFromVariants, graphJson, isSimple, parseGraph } from "./flows.js";
 
 // comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | limited (the person's
 // automated messages for the day are used up) | queued | sent | dry_run | failed | expired
@@ -223,6 +225,55 @@ CREATE TABLE IF NOT EXISTS contact_tags (
   PRIMARY KEY (contact_id, tag_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS contact_tags_tag ON contact_tags (tag_id);
+-- An automation's steps (see flows.js): every published version, as canonical JSON. A run keeps the version it
+-- started with; versions are pruned to the ones that still have runs plus the latest.
+CREATE TABLE IF NOT EXISTS flow_versions (
+  rule_id    INTEGER NOT NULL,
+  version    INTEGER NOT NULL,
+  graph      TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  username   TEXT,
+  PRIMARY KEY (rule_id, version)
+) WITHOUT ROWID;
+-- Each person's place in an automation. status: sending (its first message is going out) | active (step due at
+-- due_at) | waiting (nothing left but a tap on a button, until due_at) | done | too_late (a message fell outside
+-- the 24-hour window) | failed | stopped (the automation was archived or deleted). comment_id: the row that set it
+-- off. taps: the buttons tapped, as "s2.b1". dry: nothing is sent (dry run, a simulated person). test: a test run.
+CREATE TABLE IF NOT EXISTS runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_id      INTEGER NOT NULL,
+  version      INTEGER NOT NULL,
+  account_id   TEXT,
+  contact_id   INTEGER,
+  user_id      TEXT NOT NULL,
+  comment_id   TEXT,
+  trigger      TEXT,
+  step         TEXT,
+  status       TEXT NOT NULL,
+  due_at       INTEGER,
+  started_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  last_sent_at INTEGER,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  taps         TEXT NOT NULL DEFAULT '[]',
+  sent_steps   TEXT NOT NULL DEFAULT '[]',
+  dry          INTEGER NOT NULL DEFAULT 0,
+  test         INTEGER NOT NULL DEFAULT 0,
+  error        TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_due ON runs (status, due_at);
+CREATE INDEX IF NOT EXISTS runs_contact ON runs (contact_id);
+CREATE INDEX IF NOT EXISTS runs_rule ON runs (rule_id, status);
+-- Each step's figures per day (UTC), counted with what they count: reached, sent, dry_run, failed, too_late,
+-- tapped:b1, yes, no, path0..path3, tagged. Test runs are never counted.
+CREATE TABLE IF NOT EXISTS step_stats (
+  day     TEXT NOT NULL,
+  rule_id INTEGER NOT NULL,
+  step    TEXT NOT NULL,
+  metric  TEXT NOT NULL,
+  value   INTEGER NOT NULL,
+  PRIMARY KEY (day, rule_id, step, metric)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -245,11 +296,15 @@ const ADDED = {
     // waiting, next_known the posts the account already had then). media_id keeps the first of media_ids.
     media_mode: "TEXT NOT NULL DEFAULT 'all'", media_ids: "TEXT NOT NULL DEFAULT '[]'", next_since: "INTEGER", next_known: "TEXT NOT NULL DEFAULT '[]'",
     // When it was archived: it never runs, leaves the main list and keeps its name and figures. NULL: not archived.
-    archived_at: "INTEGER" },
+    archived_at: "INTEGER",
+    // The published version of its steps (flow_versions), the draft being edited (canonical JSON, NULL when there is
+    // none) and the draft's revision, which tells one tab's save from another's.
+    flow_version: "INTEGER", flow_draft: "TEXT", flow_rev: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
-  messages: { test: "INTEGER NOT NULL DEFAULT 0" },
+  // run_id: a message sent by a step of a run after its first one.
+  messages: { test: "INTEGER NOT NULL DEFAULT 0", run_id: "INTEGER" },
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
@@ -288,18 +343,7 @@ export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "
 export const TRIGGERS = ["comment_keyword", "dm_keyword", "story_reply", "story_mention", "inbox"];
 // The triggers of automation runs, as daily_stats keeps them: every one but the inbox.
 export const RUN_TRIGGERS = TRIGGERS.filter((k) => k !== "inbox");
-// Tags: how many an installation and a contact may have, and how long a name may be.
-export const MAX_TAGS = 30;
-export const MAX_CONTACT_TAGS = 10;
-export const TAG_MAX = 32;
-// The longest a tagged contact may be kept past its last message, whatever the setting says.
-export const TAGGED_DAYS_MAX = 730;
-// A tag name as it is kept: trimmed, spaces folded, in NFC. null when it is not one (empty, too long, control
-// characters).
-export const cleanTag = (v) => {
-  const s = String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
-  return s && [...s].length <= TAG_MAX && !/[\u0000-\u001f\u007f]/.test(s) ? s : null;
-};
+export { MAX_TAGS, MAX_CONTACT_TAGS, TAG_MAX, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
 // Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 // The UTC day of a time, as daily_stats keeps it.
@@ -329,6 +373,9 @@ const ruleRow = (r) => ({
   next_since: r.next_since ?? null,
   next_known: r.next_known ? JSON.parse(r.next_known) : [],
   archived_at: r.archived_at ?? null,
+  flow_version: r.flow_version ?? null,
+  has_draft: r.flow_draft != null,
+  flow_rev: r.flow_rev ?? 0,
   track_clicks: Boolean(r.track_clicks),
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
@@ -532,7 +579,7 @@ export function openStore(path, { box = PLAIN } = {}) {
   };
 
   // The automations that reached a contact: an automated message to them that was not a test.
-  const REACHED = "SELECT 1 FROM messages x WHERE x.contact_id = c.id AND x.source = 'automation' AND x.test = 0 AND x.rule_id > 0";
+  const REACHED = "SELECT 1 FROM (SELECT contact_id, rule_id FROM messages WHERE source = 'automation' AND test = 0 AND rule_id > 0 UNION ALL SELECT contact_id, rule_id FROM runs WHERE test = 0) x WHERE x.contact_id = c.id";
   const sameTag = (name) => {
     const key = String(name).normalize("NFC").toLocaleLowerCase();
     return q(`SELECT * FROM tags`).all().find((x) => x.name.toLocaleLowerCase() === key) ?? null;
@@ -572,6 +619,40 @@ export function openStore(path, { box = PLAIN } = {}) {
 
   backfillStats();
   backfillPeople();
+
+  // ---------- automation steps ----------
+  const bumpStep = (at, ruleId, step, metric, n = 1) =>
+    q(`INSERT INTO step_stats (day, rule_id, step, metric, value) VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, rule_id, step, metric) DO UPDATE SET value = value + excluded.value`).run(dayOf(at), Number(ruleId), String(step), String(metric), n);
+  const versions = new Map();
+  const flowVersion = (ruleId, version) => {
+    const key = `${ruleId}:${version}`;
+    if (!versions.has(key)) {
+      const row = q(`SELECT graph FROM flow_versions WHERE rule_id = ? AND version = ?`).get(Number(ruleId), Number(version));
+      if (!row) return null;
+      versions.set(key, parseGraph(row.graph));
+    }
+    return versions.get(key);
+  };
+  // A new published version: the draft is gone, the revision moves on, and the automation's message columns follow
+  // its first message, for the lists and the rules file.
+  const writeVersion = (ruleId, graph, username, at) => {
+    const version = (q(`SELECT MAX(version) AS v FROM flow_versions WHERE rule_id = ?`).get(Number(ruleId)).v ?? 0) + 1;
+    q(`INSERT INTO flow_versions (rule_id, version, graph, created_at, username) VALUES (?, ?, ?, ?, ?)`).run(Number(ruleId), version, graphJson(graph), at, username);
+    const first = firstMessage(graph);
+    const variants = first?.variants?.length ? first.variants : [{ text: "", weight: 1 }];
+    q(`UPDATE rules SET flow_version = ?, flow_draft = NULL, flow_rev = flow_rev + 1, dm_text = ?, dm_variants = ? WHERE id = ?`).run(version, variants[0].text, JSON.stringify(variants), Number(ruleId));
+    // Versions no run needs any more go; the latest stays.
+    q(`DELETE FROM flow_versions WHERE rule_id = ? AND version < ? AND version NOT IN (SELECT version FROM runs WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting'))`).run(Number(ruleId), version, Number(ruleId));
+    return version;
+  };
+  // Once per automation: one that was a single message becomes a graph of a start and that message, version 1.
+  tx(() => {
+    for (const r of db.prepare(`SELECT id, dm_text, dm_variants FROM rules WHERE flow_version IS NULL`).all()) {
+      const list = asVariants(r.dm_variants);
+      writeVersion(r.id, graphFromVariants(list.length ? list : [{ text: r.dm_text, weight: 1 }]), null, Date.now());
+    }
+  });
+  const runRow = (r) => (r ? { ...r, taps: JSON.parse(r.taps ?? "[]"), sent_steps: JSON.parse(r.sent_steps ?? "[]") } : null);
 
   return {
     // ---------- inbox ----------
@@ -663,6 +744,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       const gone = tx(() => {
         q(`DELETE FROM messages WHERE contact_id = ?`).run(Number(id));
         q(`DELETE FROM contact_tags WHERE contact_id = ?`).run(Number(id));
+        q(`DELETE FROM runs WHERE contact_id = ?`).run(Number(id));
         return q(`DELETE FROM contacts WHERE id = ?`).run(Number(id)).changes > 0;
       });
       // secure_delete has zeroed the pages; the write-ahead log still has them until it is reset.
@@ -690,7 +772,10 @@ export function openStore(path, { box = PLAIN } = {}) {
     automationsOf(ids) {
       const out = new Map(ids.map((id) => [id, []]));
       if (!ids.length) return out;
-      const rows = db.prepare(`SELECT DISTINCT contact_id, rule_id, rule FROM messages WHERE contact_id IN (${ids.map(() => "?").join(",")}) AND source = 'automation' AND test = 0 AND rule_id > 0 ORDER BY rule`).all(...ids);
+      const marks = ids.map(() => "?").join(",");
+      const rows = db
+        .prepare(`SELECT DISTINCT contact_id, rule_id, rule FROM (SELECT contact_id, rule_id, rule FROM messages WHERE contact_id IN (${marks}) AND source = 'automation' AND test = 0 AND rule_id > 0 UNION SELECT r.contact_id, r.rule_id, COALESCE(u.name, '') FROM runs r LEFT JOIN rules u ON u.id = r.rule_id WHERE r.contact_id IN (${marks}) AND r.test = 0) ORDER BY rule`)
+        .all(...ids, ...ids);
       for (const r of rows) if (!out.get(r.contact_id).some((x) => x.ruleId === r.rule_id)) out.get(r.contact_id).push({ ruleId: r.rule_id, rule: r.rule });
       return out;
     },
@@ -915,27 +1000,38 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Private messages sent since then: private replies and replies typed in the inbox share the hourly budget.
     sentSince: (since, accountId = null) =>
       accountId === null
-        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE source = 'manual' AND status = 'sent' AND sent_at >= ?`).get(since).n
+        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ?`).get(since).n
         : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n +
-          q(`SELECT COUNT(*) AS n FROM messages WHERE source = 'manual' AND status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
+          q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
     queued: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued' AND account_id = ?`).get(accountId).n,
     // What came of a queued comment, counted with the change. Only a change from "queued" counts, so nothing is
     // counted twice.
     // `linked`: the message carried counted links; its person counts as having got one.
-    markSent: (id, now, { linked = false } = {}) =>
+    // `flow`: { ruleId, step }, the first message of an automation's steps: its step counts too.
+    markSent: (id, now, { linked = false, flow = null } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id);
         if (before?.status !== "queued" || before.test) return;
+        if (flow) {
+          bumpStep(now, flow.ruleId, flow.step, "reached");
+          bumpStep(now, flow.ruleId, flow.step, "sent");
+        }
         bump(before.created_at, before, "sent");
         if (linked) seen(now, before, before.user_id, "linked");
       }),
-    markDone: (id, status, error = null) =>
+    markDone: (id, status, error = null, { flow = null, at = null } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id);
-        if (before?.status === "queued" && !before.test && OUTCOMES.includes(status)) bump(before.created_at, before, status);
+        if (before?.status === "queued" && !before.test && OUTCOMES.includes(status)) {
+          bump(before.created_at, before, status);
+          if (flow) {
+            bumpStep(at ?? before.created_at, flow.ruleId, flow.step, "reached");
+            bumpStep(at ?? before.created_at, flow.ruleId, flow.step, status === "expired" ? "too_late" : status);
+          }
+        }
       }),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
     // A comment can be answered for 7 days (`before`); a message, a story reply or a mention only inside the person's
@@ -977,6 +1073,9 @@ export function openStore(path, { box = PLAIN } = {}) {
           `DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id) AND (last_at < ? OR NOT EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = contacts.id))`,
         ).run(old, oldTagged).changes;
         q(`DELETE FROM contact_tags WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = contact_tags.contact_id)`).run();
+        // Finished runs are kept as long as conversations; runs whose person is gone go with them.
+        q(`DELETE FROM runs WHERE (status NOT IN ('sending', 'active', 'waiting') AND updated_at < ?) OR (contact_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = runs.contact_id))`).run(old);
+        q(`DELETE FROM flow_versions WHERE version < (SELECT r.flow_version FROM rules r WHERE r.id = flow_versions.rule_id) AND version NOT IN (SELECT version FROM runs WHERE runs.rule_id = flow_versions.rule_id AND status IN ('sending', 'active', 'waiting'))`).run();
       }
       // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
       if (deleted || stripped || notes || messages) checkpoint();
@@ -1043,6 +1142,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       const gone = tx(() => {
         q(`DELETE FROM messages WHERE account_id = ?`).run(String(id));
         q(`DELETE FROM contact_tags WHERE contact_id IN (SELECT id FROM contacts WHERE account_id = ?)`).run(String(id));
+        q(`DELETE FROM runs WHERE account_id = ?`).run(String(id));
         q(`DELETE FROM contacts WHERE account_id = ?`).run(String(id));
         return q(`DELETE FROM accounts WHERE id = ?`).run(String(id)).changes > 0;
       });
@@ -1065,7 +1165,8 @@ export function openStore(path, { box = PLAIN } = {}) {
     // `r` is one rule as parseRules() returns it.
     insertRule(r, now) {
       rulesVersion++;
-      return Number(
+      return tx(() => {
+        const id = Number(
         q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
@@ -1084,12 +1185,23 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
         ).lastInsertRowid,
-      );
+        );
+        // Its steps: a start and its message. A graph given with it (a copy) is that graph instead.
+        writeVersion(id, r.graph ?? graphFromVariants(dmOf(r)), null, now);
+        return id;
+      });
     },
+    // `r.dmVariants` edits the first message only while the steps are that one message (isSimple); otherwise the
+    // steps are edited on their own page and the message columns keep following them.
     updateRule(id, r, now) {
       rulesVersion++;
-      return (
-        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ? WHERE id = ?`).run(
+      const before = q(`SELECT flow_version, flow_draft FROM rules WHERE id = ?`).get(Number(id));
+      const published = before?.flow_version ? flowVersion(id, before.flow_version) : null;
+      const simple = isSimple(published) && (before.flow_draft == null || isSimple(parseGraph(before.flow_draft)));
+      if (published && !simple) r = { ...r, dmVariants: firstMessage(published)?.variants?.length ? firstMessage(published).variants : [{ text: "", weight: 1 }] };
+      return tx(() => {
+        const changed =
+          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1106,12 +1218,19 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
           Number(id),
-        ).changes > 0
-      );
+        ).changes > 0;
+        if (changed && simple && JSON.stringify(firstMessage(published).variants) !== JSON.stringify(dmOf(r).map((v) => ({ text: v.text, weight: v.weight ?? 1 })))) {
+          const g = structuredClone(published);
+          firstMessage(g).variants = dmOf(r).map((v) => ({ text: v.text, weight: v.weight ?? 1 }));
+          writeVersion(id, g, null, now);
+        }
+        return changed;
+      });
     },
     // Archived: out of the matching and of the main list, name and figures kept. Restored: back, switched off.
     archiveRule(id, now) {
       rulesVersion++;
+      q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ? WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting')`).run(now, Number(id));
       return q(`UPDATE rules SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL`).run(now, now, Number(id)).changes > 0;
     },
     restoreRule(id, now) {
@@ -1132,7 +1251,140 @@ export function openStore(path, { box = PLAIN } = {}) {
     deleteRule(id) {
       rulesVersion++;
       q(`DELETE FROM test_codes WHERE rule_id = ?`).run(Number(id));
+      q(`DELETE FROM runs WHERE rule_id = ?`).run(Number(id));
+      q(`DELETE FROM flow_versions WHERE rule_id = ?`).run(Number(id));
+      q(`DELETE FROM step_stats WHERE rule_id = ?`).run(Number(id));
+      for (const k of [...versions.keys()]) if (k.startsWith(`${id}:`)) versions.delete(k);
       return q(`DELETE FROM rules WHERE id = ?`).run(Number(id)).changes > 0;
+    },
+
+    // ---------- automation steps (see flows.js) ----------
+    // The published graph, the draft (or null) and the draft's revision.
+    flow(ruleId) {
+      const r = q(`SELECT flow_version, flow_draft, flow_rev FROM rules WHERE id = ?`).get(Number(ruleId));
+      if (!r) return null;
+      const graph = r.flow_version ? flowVersion(ruleId, r.flow_version) : null;
+      return { version: r.flow_version, graph, draft: parseGraph(r.flow_draft), rev: r.flow_rev };
+    },
+    flowVersion,
+    // A draft saved over the one with revision `baseRev`. Another tab that saved in between makes it a conflict:
+    // nothing is written.
+    saveDraft(ruleId, graph, baseRev, now) {
+      return tx(() => {
+        const r = q(`SELECT flow_rev FROM rules WHERE id = ?`).get(Number(ruleId));
+        if (!r) return { ok: false, gone: true };
+        if (baseRev != null && Number(baseRev) !== r.flow_rev) return { ok: false, conflict: true, rev: r.flow_rev };
+        q(`UPDATE rules SET flow_draft = ?, flow_rev = flow_rev + 1, updated_at = ? WHERE id = ?`).run(graphJson(graph), now, Number(ruleId));
+        return { ok: true, rev: r.flow_rev + 1 };
+      });
+    },
+    discardDraft(ruleId, baseRev = null) {
+      return tx(() => {
+        const r = q(`SELECT flow_rev FROM rules WHERE id = ?`).get(Number(ruleId));
+        if (!r) return { ok: false, gone: true };
+        if (baseRev != null && Number(baseRev) !== r.flow_rev) return { ok: false, conflict: true, rev: r.flow_rev };
+        q(`UPDATE rules SET flow_draft = NULL, flow_rev = flow_rev + 1 WHERE id = ?`).run(Number(ruleId));
+        return { ok: true, rev: r.flow_rev + 1 };
+      });
+    },
+    // The graph goes live as a new version. Runs in flight keep theirs.
+    publishFlow(ruleId, graph, { baseRev = null, username = null } = {}, now) {
+      rulesVersion++;
+      return tx(() => {
+        const r = q(`SELECT flow_rev FROM rules WHERE id = ?`).get(Number(ruleId));
+        if (!r) return { ok: false, gone: true };
+        if (baseRev != null && Number(baseRev) !== r.flow_rev) return { ok: false, conflict: true, rev: r.flow_rev };
+        const version = writeVersion(ruleId, graph, username, now);
+        q(`UPDATE rules SET updated_at = ? WHERE id = ?`).run(now, Number(ruleId));
+        return { ok: true, version, rev: r.flow_rev + 1 };
+      });
+    },
+    flowVersions: (ruleId) => q(`SELECT version, created_at, username FROM flow_versions WHERE rule_id = ? ORDER BY version`).all(Number(ruleId)),
+    // Each step's figures over the days: { step: { metric: n } }.
+    stepTotals({ ruleId, from = null, to = null }) {
+      const { sql, args } = statWhere({ from, to, ruleId });
+      const out = {};
+      for (const r of db.prepare(`SELECT step, metric, SUM(value) AS n FROM step_stats ${sql} GROUP BY step, metric`).all(...args)) (out[r.step] ??= {})[r.metric] = r.n;
+      return out;
+    },
+
+    // ---------- runs ----------
+    startRun(r) {
+      return Number(
+        q(`INSERT INTO runs (rule_id, version, account_id, contact_id, user_id, comment_id, trigger, step, status, due_at, started_at, updated_at, dry, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          Number(r.ruleId),
+          Number(r.version),
+          r.accountId ?? null,
+          r.contactId ?? null,
+          String(r.userId),
+          r.commentId ?? null,
+          r.trigger ?? null,
+          r.step ?? null,
+          r.status ?? "sending",
+          r.dueAt ?? null,
+          r.at,
+          r.at,
+          r.dry ? 1 : 0,
+          r.test ? 1 : 0,
+        ).lastInsertRowid,
+      );
+    },
+    run: (id) => runRow(q(`SELECT * FROM runs WHERE id = ?`).get(Number(id))),
+    runByComment: (commentId) => runRow(q(`SELECT * FROM runs WHERE comment_id = ? ORDER BY id DESC LIMIT 1`).get(String(commentId)) ?? null),
+    runs: (f = {}) => db.prepare(`SELECT * FROM runs ${f.ruleId != null ? "WHERE rule_id = ?" : ""} ORDER BY id`).all(...(f.ruleId != null ? [Number(f.ruleId)] : [])).map(runRow),
+    // The oldest run with a step due, leaving out the accounts that cannot send right now.
+    nextRunDue(now, blocked = []) {
+      const skip = blocked.length ? `AND (account_id IS NULL OR account_id NOT IN (${blocked.map(() => "?").join(",")}))` : "";
+      return runRow(db.prepare(`SELECT * FROM runs WHERE status IN ('active', 'waiting') AND due_at <= ? ${skip} ORDER BY due_at, id LIMIT 1`).get(now, ...blocked) ?? null);
+    },
+    // A run moves on, with the figures of the steps it went through and the tags it put on or took off, in one write.
+    // `fields`: any of step, status, due_at, contact_id, attempts, error, last_sent_at, taps, dry. `bumps`: [[step,
+    // metric]], not counted for a test run. `tags`: [{ action, name }].
+    moveRun(id, fields, { bumps = [], tags = [], now }) {
+      return tx(() => {
+        const run = q(`SELECT * FROM runs WHERE id = ?`).get(Number(id));
+        if (!run) return false;
+        const allowed = ["step", "status", "due_at", "contact_id", "attempts", "error", "last_sent_at", "taps", "sent_steps", "dry"];
+        const keys = Object.keys(fields).filter((k) => allowed.includes(k));
+        const values = keys.map((k) => (k === "taps" || k === "sent_steps" ? JSON.stringify(fields[k]) : fields[k]));
+        db.prepare(`UPDATE runs SET ${[...keys.map((k) => `${k} = ?`), "updated_at = ?"].join(", ")} WHERE id = ?`).run(...values, now, Number(id));
+        if (!run.test) for (const [step, metric] of bumps) bumpStep(now, run.rule_id, step, metric);
+        const contact = fields.contact_id ?? run.contact_id;
+        for (const t of tags) {
+          if (!contact) continue;
+          if (t.action === "remove") {
+            const tag = sameTag(t.name);
+            if (tag) q(`DELETE FROM contact_tags WHERE contact_id = ? AND tag_id = ?`).run(contact, tag.id);
+          } else this.addContactTag(contact, t.name, now);
+        }
+        return true;
+      });
+    },
+    // A message a step sent (or kept, in dry run): in the conversation, in the figures, and the run moved on, together.
+    runMessage(run, m, fields, { bumps = [], now }) {
+      return tx(() => {
+        const contact = q(`SELECT * FROM contacts WHERE id = ?`).get(Number(run.contact_id));
+        const id = contact
+          ? this.addMessage({ accountId: contact.account_id, userId: contact.user_id, mid: m.mid ?? null, direction: "out", kind: "text", text: m.text, at: now, source: "automation", ruleId: run.rule_id, rule: m.rule, trigger: run.trigger, status: m.status, test: Boolean(run.test) })
+          : null;
+        if (id != null) q(`UPDATE messages SET run_id = ?, sent_at = ? WHERE id = ?`).run(run.id, m.status === "sent" ? now : null, id);
+        // Its echo came in first: that row is this message.
+        else if (contact && m.mid) {
+          this.claimEcho(contact.account_id, m.mid, { ruleId: run.rule_id, rule: m.rule });
+          q(`UPDATE messages SET run_id = ?, sent_at = ?, status = 'sent' WHERE account_id = ? AND mid = ?`).run(run.id, now, contact.account_id, String(m.mid));
+        }
+        this.moveRun(run.id, fields, { bumps, now });
+        return id;
+      });
+    },
+    // Runs whose automation is gone or archived stop where they are.
+    stopRuns: (ruleId, now) => q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ? WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting')`).run(now, Number(ruleId)).changes,
+    // For a condition: whether a counted link sent in this run was opened, whether the person wrote back since.
+    linkClicked: (commentId) => Boolean(commentId && q(`SELECT 1 FROM links WHERE comment_id = ? AND clicks > 0 LIMIT 1`).get(String(commentId))),
+    repliedSince: (contactId, since) => Boolean(q(`SELECT 1 FROM messages WHERE contact_id = ? AND direction = 'in' AND kind != 'postback' AND at > ? LIMIT 1`).get(Number(contactId), since)),
+    contactHasTag: (contactId, name) => {
+      const tag = sameTag(name);
+      return Boolean(tag && q(`SELECT 1 FROM contact_tags WHERE contact_id = ? AND tag_id = ?`).get(Number(contactId), tag.id));
     },
 
     // ---------- outgoing notifications ----------

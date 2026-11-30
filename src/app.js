@@ -79,6 +79,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   const inbox = createInbox({ store, accounts, meta, config, log, now });
   const processor = createProcessor({ store, meta, accounts, getRules, notifier, inbox, config, log, now, random, sleep });
   inbox.setTrigger(processor.fromMessage);
+  inbox.setPostback(processor.onPostback);
   const testCodes = createTestCodes({ store, now });
   inbox.setTests(testCodes, processor.runTest);
   const media = createMediaList({ accounts, meta, log, now });

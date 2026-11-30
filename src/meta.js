@@ -33,6 +33,16 @@ export function classify(err) {
   return "fatal";
 }
 
+// A message as the send API takes it. `m`: a text, or { text, buttons: [{ title, url } | { title, payload }] }. With
+// buttons it is a button template (1 to 3 buttons, text up to 640 characters): a URL button opens a link, a
+// postback button sends its payload back by the messaging_postbacks webhook.
+// https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/messaging-api/button-template
+export function messageBody(m) {
+  if (typeof m === "string" || !m?.buttons?.length) return { text: typeof m === "string" ? m : m.text };
+  const buttons = m.buttons.map((b) => (b.url ? { type: "web_url", url: b.url, title: b.title } : { type: "postback", title: b.title, payload: b.payload }));
+  return { attachment: { type: "template", payload: { template_type: "button", text: m.text, buttons } } };
+}
+
 export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeoutMs = 15000 } = {}) {
   const FB = `https://graph.facebook.com/${version}`;
   const IG = `https://graph.instagram.com/${version}`;
@@ -58,7 +68,7 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       const body = await call(`${base(token)}${me(token, accountId)}/messages`, {
         method: "POST",
         headers: auth(token, true),
-        body: JSON.stringify({ recipient: { comment_id: commentId }, message: { text } }),
+        body: JSON.stringify({ recipient: { comment_id: commentId }, message: messageBody(text) }),
       });
       return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
     },
@@ -69,7 +79,7 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       const body = await call(`${base(token)}${me(token, accountId)}/messages`, {
         method: "POST",
         headers: auth(token, true),
-        body: JSON.stringify({ recipient: { id: String(recipientId) }, message: { text } }),
+        body: JSON.stringify({ recipient: { id: String(recipientId) }, message: messageBody(text) }),
       });
       return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
     },

@@ -244,6 +244,10 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       next_since: null,
       next_known: [],
       archived_at: null,
+      // Its steps: a start and this message, published as version 1.
+      flow_version: 1,
+      has_draft: false,
+      flow_rev: 1,
       track_clicks: false,
       enabled: true,
       updated_at: 0,

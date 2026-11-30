@@ -79,7 +79,7 @@ export function parseMessaging(payload, now = Date.now()) {
         // Without Meta's id, one made from what identifies the tap, so a second delivery is still the same one.
         const given = String(ev.postback.mid ?? "");
         const mid = MID.test(given) ? given : `pb-${createHash("sha256").update(JSON.stringify([from, to, ev.timestamp ?? null, ev.postback.title ?? null, ev.postback.payload ?? null])).digest("base64url").slice(0, 32)}`;
-        out.push({ type: "postback", accountId: to, userId: from, mid, kind: "postback", text: clip(ev.postback.title) ?? clip(ev.postback.payload), at });
+        out.push({ type: "postback", accountId: to, userId: from, mid, kind: "postback", text: clip(ev.postback.title) ?? clip(ev.postback.payload), payload: typeof ev.postback.payload === "string" ? ev.postback.payload.slice(0, 1000) : null, at });
       }
     }
   }

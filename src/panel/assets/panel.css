@@ -478,6 +478,48 @@ main { flex: 1 0 auto; }
 .composer textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
 .live a { margin-left: 4px; }
 
+/* ---------- an automation's steps ---------- */
+/* The drawing: cards with a band for their name, a line from each way out (a circle at the card's right edge) to the
+   step it leads to, with an arrow. A way out that leads nowhere is an open circle and says so in words. */
+.flow-editor, .flow-static { display: grid; gap: 16px; min-width: 0; }
+.flow-editor > *, .flow-static > * { min-width: 0; }
+.flow-diagram { overflow: auto; background: var(--surface); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 12px; max-height: 70vh; }
+.flow-svg { display: block; }
+.flow-card-box { fill: var(--card); stroke: var(--border); stroke-width: 2; }
+.flow-card-head { fill: var(--surface); stroke: var(--border); stroke-width: 2; }
+.flow-message .flow-card-head { fill: var(--warn-bg); }
+.flow-start .flow-card-head { fill: var(--primary-bg); }
+.flow-card-title { fill: var(--text); font: 800 14px var(--font-head); }
+.flow-start .flow-card-title { fill: var(--primary-fg); }
+.flow-card-text { fill: var(--text); font: 500 13px var(--font-body); }
+.flow-card-fig { fill: var(--ok-text); font: 700 12px var(--font-mono); }
+.flow-out { fill: var(--muted); font: 600 12px var(--font-mono); }
+.flow-port { fill: var(--text); stroke: var(--card); stroke-width: 2; }
+.flow-port-open { fill: var(--card); stroke: var(--text); }
+.flow-edge { fill: none; stroke: var(--text); stroke-width: 2; }
+.flow-arrow path { fill: var(--text); }
+.flow-card-bad .flow-card-box { stroke: var(--danger-fg); stroke-width: 4; stroke-dasharray: 8 4; }
+.flow-card-bad .flow-card-title { fill: var(--danger-fg); }
+/* The same steps in text. */
+.flow-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.flow-item { display: grid; gap: 4px; padding: 12px 14px; border: 2px solid var(--border); background: var(--surface); }
+.flow-item-bad { border-color: var(--danger-fg); border-style: dashed; }
+.flow-item-title { font-size: 1rem; }
+.flow-item-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-item-fig { font: 700 0.85rem/1.4 var(--font-mono); color: var(--ok-text); }
+.flow-outs { margin: 4px 0 0; padding-left: 1.2rem; color: var(--muted); font-size: 0.9rem; }
+.flow-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.flow-banner-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.flow-errors { margin: 0; padding-left: 1.2rem; display: grid; gap: 4px; }
+.flow-errors a { display: inline-flex; min-height: 44px; align-items: center; }
+/* The form editor: one card per step. */
+.flow-form { display: grid; gap: 24px; }
+.flow-step-bad { border-color: var(--danger-fg); box-shadow: 3px 3px 0 var(--danger-fg); }
+.flow-button, .flow-path { display: grid; gap: 12px; width: 100%; padding: 12px; border: 2px dashed var(--border); background: var(--card); }
+.flow-button-name { font-weight: 800; }
+.flow-wait { display: grid; grid-template-columns: repeat(2, minmax(0, 10rem)); gap: 12px; }
+.label-like { font-weight: 700; }
+
 /* ---------- contacts ---------- */
 /* Tags as chips: the name after a tag icon, and a 44 px button that takes it off. Never colour alone. */
 .tag-editor { display: grid; gap: 14px; justify-items: start; min-width: 0; }
@@ -735,4 +777,10 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .avatar { border: 2px solid CanvasText; }
   .nav-count, .badge-count { border-color: CanvasText; }
   .tag-chip, .tag-remove { border-color: CanvasText; }
+  .flow-card-box, .flow-card-head { fill: Canvas; stroke: CanvasText; }
+  .flow-card-title, .flow-card-text, .flow-out, .flow-card-fig { fill: CanvasText; }
+  .flow-edge { stroke: CanvasText; }
+  .flow-arrow path, .flow-port { fill: CanvasText; }
+  .flow-port-open { fill: Canvas; stroke: CanvasText; }
+  .flow-card-bad .flow-card-box { stroke: Highlight; }
 }
