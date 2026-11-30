@@ -268,18 +268,20 @@ test("links: /l/<code> redirects only to the stored destination, counts people o
   assert.equal((await open(`/l/${code}`, { method: "POST" })).status, 404);
 });
 
-test("links: each address opens at most 30 a minute; the next minute it may again", async (t) => {
+test("links: a valid code always redirects; each visitor counts at most 5 clicks a minute on one code", async (t) => {
   const app = makeApp({ rules: null });
   app.store.insertRule(COUNTED, app.clock.t);
   await deliver(app, commentPayload({ id: "c1", text: "GUIA" }));
   const code = app.fetch.messages()[0].body.message.text.match(/\/l\/([A-Za-z0-9_-]{22})/)[1];
   const base = await serve(t, app);
+  const open = (c) => fetch(`${base}/l/${c}`, { redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 Mobile" } });
   const statuses = [];
-  for (let i = 0; i < 32; i++) statuses.push((await fetch(`${base}/l/AAAAAAAAAAAAAAAAAAAAAA`, { redirect: "manual" })).status);
-  assert.deepEqual([statuses.filter((s) => s === 404).length, statuses.filter((s) => s === 429).length], [30, 2]);
-  assert.equal((await fetch(`${base}/l/${code}`, { redirect: "manual" })).status, 429);
+  for (let i = 0; i < 8; i++) statuses.push((await open(code)).status);
+  assert.deepEqual([...new Set(statuses)], [302]);
+  assert.equal(app.store.statTotals({}).clicks, 5);
   app.clock.t += 60_000;
-  assert.equal((await fetch(`${base}/l/${code}`, { redirect: "manual" })).status, 302);
+  await open(code);
+  assert.equal(app.store.statTotals({}).clicks, 6);
 });
 
 test("links: a link stops working after its days, is deleted by the clean-up, and its clicks stay counted", async (t) => {

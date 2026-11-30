@@ -334,6 +334,10 @@ export function openStore(path, { box = PLAIN } = {}) {
   // Tokens written before they were sealed. The file is then rewritten, so the old pages do not keep them.
   const open = db.prepare(`SELECT id, token FROM accounts WHERE token IS NOT NULL`).all().filter((a) => !box.isSealed(a.token));
   for (const a of open) db.prepare(`UPDATE accounts SET token = ? WHERE id = ?`).run(box.seal(a.token), a.id);
+  // The write-ahead log reset, after deleting something that must not linger in it.
+  const checkpoint = () => {
+    if (path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  };
   // Rewrites the whole file, so nothing an older version wrote unsealed stays in a free page or in the log.
   const compact = () => {
     if (path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
@@ -505,11 +509,15 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Something new since: the newest message id, and how many open conversations have something unread.
     inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n }),
     // A contact and every message of theirs go together.
-    deleteContact: (id) =>
-      tx(() => {
+    deleteContact(id) {
+      const gone = tx(() => {
         q(`DELETE FROM messages WHERE contact_id = ?`).run(Number(id));
         return q(`DELETE FROM contacts WHERE id = ?`).run(Number(id)).changes > 0;
-      }),
+      });
+      // secure_delete has zeroed the pages; the write-ahead log still has them until it is reset.
+      if (gone) checkpoint();
+      return gone;
+    },
     // Usernames are asked for later, a few at a time, at most once a day per contact.
     contactsWithoutUsername: (before, limit = 5) => q(`SELECT * FROM contacts WHERE username IS NULL AND simulated = 0 AND (username_at IS NULL OR username_at < ?) ORDER BY last_at DESC LIMIT ?`).all(before, limit),
     setContactUsername: (id, username, at) => q(`UPDATE contacts SET username = COALESCE(?, username), username_at = ? WHERE id = ?`).run(username, at, Number(id)),
@@ -518,16 +526,23 @@ export function openStore(path, { box = PLAIN } = {}) {
       const skip = blocked.length ? `AND account_id NOT IN (${blocked.map(() => "?").join(",")})` : "";
       return messageRow(db.prepare(`SELECT * FROM messages WHERE status = 'queued' AND retry_at <= ? ${skip} ORDER BY at, id LIMIT 1`).get(now, ...blocked) ?? null);
     },
-    // What came of a queued reply. Only a change from "queued" counts.
+    // What came of a queued reply. Only a change from "queued" counts. Meta may send its echo of the message before
+    // the answer to the send arrives: that echo row, with the same Meta id, is the same message, and gives way to
+    // this one (the reply as the panel user typed it), already counted.
     replyDone(id, status, { mid = null, error = null, at = null } = {}) {
       return tx(() => {
         const before = q(`SELECT * FROM messages WHERE id = ?`).get(Number(id));
         if (!before || before.status !== "queued") return false;
+        const echo = mid ? q(`SELECT id FROM messages WHERE account_id = ? AND mid = ? AND id != ?`).get(before.account_id, String(mid), Number(id)) : null;
+        if (echo) q(`DELETE FROM messages WHERE id = ?`).run(echo.id);
         q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ? WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
-        if (status === "sent" || status === "dry_run") bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
+        if ((status === "sent" || status === "dry_run") && !echo) bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
         return true;
       });
     },
+    // An automated private reply whose echo arrived first: the echo row becomes the automation's message.
+    claimEcho: (accountId, mid, { ruleId = 0, rule = "" } = {}) =>
+      q(`UPDATE messages SET source = 'automation', rule_id = ?, rule = ? WHERE account_id = ? AND mid = ? AND direction = 'out'`).run(ruleId, rule, String(accountId), String(mid)).changes > 0,
     replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ? WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
     queuedReplies: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
@@ -681,13 +696,14 @@ export function openStore(path, { box = PLAIN } = {}) {
       // The figures stay. Who commented is kept PEOPLE_DAYS, and a counted link until it expires.
       q(`DELETE FROM daily_people WHERE day < ?`).run(dayOf(now - PEOPLE_DAYS * DAY));
       q(`DELETE FROM links WHERE expires_at <= ?`).run(now);
+      let messages = 0;
       if (conversationDays) {
         const old = now - conversationDays * DAY;
-        q(`DELETE FROM messages WHERE at < ? AND (status IS NULL OR status != 'queued')`).run(old);
-        q(`DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id)`).run(old);
+        messages = q(`DELETE FROM messages WHERE at < ? AND (status IS NULL OR status != 'queued')`).run(old).changes;
+        messages += q(`DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id)`).run(old).changes;
       }
       // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
-      if ((deleted || stripped || notes) && path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      if (deleted || stripped || notes || messages) checkpoint();
       return { deleted, stripped };
     },
     // How many entries the log stops showing when its retention goes from `from` days to `to`.
@@ -735,7 +751,16 @@ export function openStore(path, { box = PLAIN } = {}) {
       q(`UPDATE rules SET account_id = ? WHERE account_id = ?`).run(String(to), String(from));
       rulesVersion++;
     },
-    deleteAccount: (id) => q(`DELETE FROM accounts WHERE id = ?`).run(String(id)).changes > 0,
+    // The account, and every conversation with it, together.
+    deleteAccount(id) {
+      const gone = tx(() => {
+        q(`DELETE FROM messages WHERE account_id = ?`).run(String(id));
+        q(`DELETE FROM contacts WHERE account_id = ?`).run(String(id));
+        return q(`DELETE FROM accounts WHERE id = ?`).run(String(id)).changes > 0;
+      });
+      if (gone) checkpoint();
+      return gone;
+    },
     adoptComments: (accountId) => q(`UPDATE comments SET account_id = ? WHERE account_id IS NULL`).run(String(accountId)).changes,
 
     // ---------- rules ----------

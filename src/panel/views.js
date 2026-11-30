@@ -1089,7 +1089,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.dmSubmit}</button>
 const contactName = (c) => (c.username ? `@${c.username}` : fill(t.inbox.unknown, { id: String(c.user_id).slice(-4) }));
 // What a message says: its text, or what it holds when it is not text. Media is never shown from Meta's servers.
 const messageBody = (m) => {
-  const what = t.inbox.kinds[m.kind] ?? t.inbox.kinds.other;
+  const what = Object.hasOwn(t.inbox.kinds, m.kind) ? t.inbox.kinds[m.kind] : t.inbox.kinds.other;
   if (m.kind === "text" || m.kind === "postback") return m.text ?? what;
   return m.text ? `${what} · ${m.text}` : what;
 };
@@ -1183,7 +1183,7 @@ export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, me
   const bubble = (m) => html`<li class="msg msg-${m.direction === "in" ? "in" : "out"}${m.kind === "deleted" ? " msg-deleted" : ""}${m.id === newest ? " msg-latest" : ""}">
 <p class="msg-who">${m.direction === "in" ? icon("account", 18) : icon("signOut", 18)}<span>${author(m, c, me)}</span></p>
 <p class="bubble${m.kind !== "text" && m.kind !== "postback" ? " bubble-note" : ""}">${messageBody(m)}</p>
-<p class="msg-meta">${when(m.at)}${m.direction === "out" ? html` ${replyBadge(m)}` : ""}${m.status === "failed" && m.error ? html` <span class="err">${i.errors[m.error] ?? m.error}</span>` : ""}</p>
+<p class="msg-meta">${when(m.at)}${m.direction === "out" ? html` ${replyBadge(m)}` : ""}${m.status === "failed" && m.error ? html` <span class="err">${Object.hasOwn(i.errors, m.error) ? i.errors[m.error] : m.error}</span>` : ""}</p>
 </li>`;
   const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="card form composer" aria-labelledby="h-reply">
 <h2 id="h-reply" class="with-icon">${titled("edit", i.reply)}</h2>

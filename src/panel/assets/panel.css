@@ -324,7 +324,7 @@ main { flex: 1 0 auto; }
 .back-link a, .convos-side > p a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 700; }
 @media (min-width: 1180px) {
   .inbox-split { grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); }
-  .convos-side { display: grid; gap: 10px; position: sticky; top: 16px; }
+  .convos-side { display: grid; gap: 10px; }
   .back-link { display: none; }
 }
 /* A conversation: who wrote each message is written above it, and theirs sit at the left, the account's at the

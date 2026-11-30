@@ -80,7 +80,9 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   // person writes later. Meta's answer names the person; without it, the commenter's id is used.
   function recordAutomationDm(job, sent, text) {
     try {
-      store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", status: "sent" });
+      const id = store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", status: "sent" });
+      // Its echo came in first: that row is this message.
+      if (id === null && sent.messageId) store.claimEcho(job.account_id, sent.messageId, { ruleId: job.rule_id ?? 0, rule: job.rule ?? "" });
     } catch (err) {
       log("dm_out", { level: "warn", comment_id: job.comment_id, decision: "not_recorded", error: String(err.message ?? err) });
     }

@@ -1,6 +1,7 @@
 import { createServer as httpServer } from "node:http";
 import { t, fill, strings } from "./panel/strings/index.js";
 import { CODE, destination, isRobot } from "./links.js";
+import { addressKey } from "./panel/auth.js";
 
 export { makeState, validState } from "./connect.js";
 
@@ -68,21 +69,22 @@ export function createServer({ config, processor, inbox = null, store, accounts,
   }
 
   // A counted link: /l/<code>. Public, outside the panel and its sessions. The destination is the one stored for the
-  // code, never anything in the request. Each address may open LINK_LIMIT links a minute; more is refused for the
-  // rest of that minute, so a flood cannot inflate the figures or load the database.
-  const LINK_LIMIT = 30;
-  const opened = new Map();
-  let minute = 0;
-  const tooMany = (req) => {
-    const m = Math.floor(now() / 60_000);
-    if (m !== minute || opened.size > 10_000) {
-      opened.clear();
-      minute = m;
-    }
-    const who = (config.trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop().trim() : "") || req.socket?.remoteAddress || "unknown";
-    const n = (opened.get(who) ?? 0) + 1;
-    opened.set(who, n);
-    return n > LINK_LIMIT;
+  // code, never anything in the request. A valid code always redirects: the limit only decides what is counted, so
+  // nobody can stop real links from working. Each visitor (a whole /64 for IPv6) counts at most LINK_COUNTS clicks a
+  // minute on one code; the table of who opened what is bounded and gives up its oldest entries first.
+  const LINK_COUNTS = 5;
+  const MAX_KEYS = 10_000;
+  const counted = new Map();
+  const visitorOf = (req) => panel?.auth?.visitor?.(req) ?? req.socket?.remoteAddress ?? "unknown";
+  const mayCount = (req, code) => {
+    const minute = Math.floor(now() / 60_000);
+    const key = `${addressKey(visitorOf(req))}|${code}`;
+    const seen = counted.get(key);
+    const n = seen && seen.minute === minute ? seen.n + 1 : 1;
+    counted.delete(key); // back to the end: the oldest entries are the first ones
+    counted.set(key, { minute, n });
+    while (counted.size > MAX_KEYS) counted.delete(counted.keys().next().value);
+    return n <= LINK_COUNTS;
   };
   const LINK_HEADERS = { "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex" };
   function openLink(req, res, code) {
@@ -91,10 +93,13 @@ export function createServer({ config, processor, inbox = null, store, accounts,
       res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", ...LINK_HEADERS, ...extra });
       res.end(req.method === "HEAD" ? undefined : text);
     };
-    if (tooMany(req)) return plain(429, words.busy, { "Retry-After": "60" });
-    // Only a GET by a person counts: a HEAD or a link preview is sent on without a click.
-    const count = req.method === "GET" && !isRobot(req.headers["user-agent"]);
-    const url = CODE.test(code) ? destination(store.openLink(code, now(), { count }) ?? "") : null;
+    // A malformed code costs nothing: no lookup, no entry in the table.
+    if (!CODE.test(code)) return plain(404, words.gone);
+    const known = store.link(code);
+    if (!known || known.expires_at <= now()) return plain(404, words.gone);
+    // Only a GET by a person counts, within the limit: a HEAD or a link preview is sent on without a click.
+    const count = req.method === "GET" && !isRobot(req.headers["user-agent"]) && mayCount(req, code);
+    const url = destination(store.openLink(code, now(), { count }) ?? "");
     if (!url) return plain(404, words.gone);
     res.writeHead(302, { Location: url, ...LINK_HEADERS });
     res.end();
