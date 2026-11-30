@@ -2,7 +2,7 @@
 
 Someone comments a keyword on a post or reel of your professional Instagram account and gets one private message with your link. ReplyBits is a small service you host yourself: one Node 26 process, no dependencies, SQLite, the official Instagram API, and a web panel.
 
-<p align="center"><img src="docs/screenshots/02-summary.jpg" alt="The panel's summary page" width="720"></p>
+<p align="center"><img src="docs/screenshots/01-summary.png" alt="The panel's summary page: figures for the last 30 days" width="720"></p>
 
 ## What it does
 
@@ -20,6 +20,20 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Careful sending.** Each comment is stored before Meta gets its `200`, so a redelivered webhook never sends twice. A queue in SQLite retries with backoff, respects Instagram's limits and survives restarts. Tokens never reach the logs.
 
 It never answers the account's own comments.
+
+## Screenshots
+
+The panel in Spanish, its default language, with made-up data. English is one setting away.
+
+| | |
+|---|---|
+| <img src="docs/screenshots/02-inbox.png" alt="The inbox: the list of conversations, newest first" width="420"><br>**Inbox.** Every conversation, newest first, updated live. | <img src="docs/screenshots/03-thread.png" alt="A conversation as a chat, with the list beside it and the reply box" width="420"><br>**A conversation.** A chat, with the reply window and the composer. |
+| <img src="docs/screenshots/04-automations.png" alt="The list of automations with their runs and click rate" width="420"><br>**Automations.** What sets each one off, its runs and clicks. | <img src="docs/screenshots/05-canvas.png" alt="The canvas editor with step cards joined by arrows and the selected step's fields" width="420"><br>**Canvas.** Steps as cards, joined by arrows, fields at the side. |
+| <img src="docs/screenshots/06-flow-view.png" alt="The published steps drawn with each step's figures" width="420"><br>**Published steps.** Each step with its figures for the period. | <img src="docs/screenshots/07-contacts.png" alt="The contacts list with tags and filters" width="420"><br>**Contacts.** Everyone who wrote or was written to, with tags. |
+| <img src="docs/screenshots/08-account-notifications.png" alt="My account: browser notifications turned on, with the list of browsers" width="420"><br>**Browser notifications.** Turned on per browser in My account. | <img src="docs/screenshots/09-settings.png" alt="Settings: dry run and behaviour" width="420"><br>**Settings.** Dry run, limits, apps, notifications, users, history. |
+| <img src="docs/screenshots/12-summary-dark.png" alt="The summary in the dark theme" width="420"><br>**Dark theme.** The summary. | <img src="docs/screenshots/13-thread-dark.png" alt="A conversation in the dark theme" width="420"><br>**Dark theme.** A conversation. |
+
+<p align="center"><img src="docs/screenshots/10-phone-inbox.png" alt="The inbox on a phone" width="240"> <img src="docs/screenshots/11-phone-thread.png" alt="A conversation on a phone, with the composer" width="240"><br><b>On a phone.</b> The inbox and a conversation.</p>
 
 ## Quick start
 
