@@ -346,6 +346,8 @@ const ADDED = {
   // push_preview: 1 when the user's browser notifications may show who wrote and the start of the message.
   users: { must_change_until: "INTEGER", theme: "TEXT", lang: "TEXT", push_preview: "INTEGER NOT NULL DEFAULT 0" },
   recovery_codes: { user_id: "INTEGER" },
+  // The session (its id_hash) that registered the browser, so ending that session, or every other one, takes it along.
+  push_subscriptions: { session_hash: "TEXT" },
   events: { user_id: "INTEGER", username: "TEXT" },
 };
 // The single owner of older versions, kept under these settings until it becomes the first user.
@@ -1677,17 +1679,24 @@ export function openStore(path, { box = PLAIN } = {}) {
     // ---------- browser notifications ----------
     // A browser's subscription for a user. The same address again (the same browser asking twice, or another user
     // signing in on it) moves it to this user with the new keys. Returns its id, or null past `max` for the user.
-    addPushSubscription({ userId, endpoint, p256dh, auth, label }, now, max) {
+    addPushSubscription({ userId, endpoint, p256dh, auth, label, sessionHash = null }, now, max) {
       return tx(() => {
         const hash = sha256(endpoint);
         const had = q(`SELECT id FROM push_subscriptions WHERE endpoint_hash = ?`).get(hash);
         if (had) {
-          q(`UPDATE push_subscriptions SET user_id = ?, p256dh = ?, auth = ?, label = ?, created_at = ? WHERE id = ?`).run(Number(userId), box.seal(p256dh), box.seal(auth), label ?? null, now, had.id);
+          q(`UPDATE push_subscriptions SET user_id = ?, p256dh = ?, auth = ?, label = ?, created_at = ?, session_hash = ? WHERE id = ?`).run(Number(userId), box.seal(p256dh), box.seal(auth), label ?? null, now, sessionHash, had.id);
           return had.id;
         }
         if (q(`SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?`).get(Number(userId)).n >= max) return null;
-        return Number(q(`INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(Number(userId), hash, box.seal(endpoint), box.seal(p256dh), box.seal(auth), label ?? null, now).lastInsertRowid);
+        return Number(q(`INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, p256dh, auth, label, created_at, session_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(Number(userId), hash, box.seal(endpoint), box.seal(p256dh), box.seal(auth), label ?? null, now, sessionHash).lastInsertRowid);
       });
+    },
+    // A user's browsers stop getting notifications: all of them; all but those this session registered (`keep`); or
+    // only those (`only`). A browser registered before sessions were kept with it counts as another session's.
+    revokePush(userId, { keep = null, only = null } = {}) {
+      if (only) return q(`DELETE FROM push_subscriptions WHERE user_id = ? AND session_hash = ?`).run(Number(userId), String(only)).changes;
+      if (keep) return q(`DELETE FROM push_subscriptions WHERE user_id = ? AND (session_hash IS NULL OR session_hash != ?)`).run(Number(userId), String(keep)).changes;
+      return q(`DELETE FROM push_subscriptions WHERE user_id = ?`).run(Number(userId)).changes;
     },
     // A user's subscriptions as their page lists them: never the address or the keys.
     pushSubscriptionsOf: (userId) => q(`SELECT id, label, created_at, last_ok_at FROM push_subscriptions WHERE user_id = ? ORDER BY id`).all(Number(userId)),

@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
+import { createDecipheriv, createHash, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ACCOUNT, stubFetch } from "./helpers.js";
-import { panel } from "./panel-helper.js";
+import { panel, PASSWORD } from "./panel-helper.js";
 import { encrypt, newVapidKey, validKeys, vapidJwt, vapidPublicKey } from "../src/webpush.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -418,4 +418,102 @@ test("push: a name that turns private after it was taken is not contacted, and i
   await p.post("/panel/account/push/test");
   await p.app.push.settled();
   assert.deepEqual(sent.map((x) => x.to), [{ address: "203.0.113.8", family: 4 }]);
+});
+
+// ---------- browser notifications end with the sessions that turned them on ----------
+async function twoBrowsers(t) {
+  const base = stubFetch();
+  const sent = [];
+  const fetch = async (url, init) => {
+    if (String(url).startsWith("https://push.example.test/")) {
+      sent.push(String(url));
+      return new Response(null, { status: 201 });
+    }
+    return base(url, init);
+  };
+  const p = await panel(t, { fetch });
+  await p.login(PASSWORD, {}, { twoStep: false });
+  // Somebody else signed in as the same user (a stolen cookie, a laptop left open).
+  const other = p.as("admin");
+  await other.login(PASSWORD, {}, { twoStep: false });
+  const id = p.app.store.userByName("admin").id;
+  const endpoints = () => p.app.store.pushTargets(id).map((x) => x.endpoint.split("/").pop()).sort();
+  const message = async (mid) => {
+    sent.length = 0;
+    ingest(p.app, dm(mid, "secreto", p.app.clock.t));
+    p.app.live.check();
+    await p.app.push.settled();
+    return sent.map((u) => u.split("/").pop()).sort();
+  };
+  return { p, other, id, endpoints, message };
+}
+
+test("push: changing one's password or closing the other sessions stops the other browsers' notifications", async (t) => {
+  const { p, other, id, endpoints, message } = await twoBrowsers(t);
+  assert.equal((await subscribe(other, browserKeys(), "https://push.example.test/send/other")).status, 200);
+  assert.equal((await subscribe(p, browserKeys(), "https://push.example.test/send/mine")).status, 200);
+  // A browser registered before sessions were kept with it: nobody can say whose it is.
+  p.app.store.addPushSubscription({ userId: id, endpoint: "https://push.example.test/send/older", ...browserKeys(), label: null }, p.app.clock.t, 10);
+  assert.deepEqual(await message("m1"), ["mine", "older", "other"]);
+  assert.equal((await p.post("/panel/account/sessions/others")).location, "/panel/account?m=security.others");
+  assert.deepEqual(endpoints(), ["mine"]);
+  assert.deepEqual(await message("m2"), ["mine"]);
+  // Back in with the old password, then the owner changes it.
+  await other.login(PASSWORD, {}, { twoStep: false });
+  await subscribe(other, browserKeys(), "https://push.example.test/send/other");
+  const changed = await p.post("/panel/account/password", { current: PASSWORD, new: "a-brand-new-password-1", confirm: "a-brand-new-password-1" });
+  assert.equal(changed.location, "/panel/account?m=security.password");
+  assert.deepEqual(endpoints(), ["mine"]);
+  assert.deepEqual(await message("m3"), ["mine"]);
+  // Mi cuenta says so.
+  assert.match((await p.request("/panel/account")).text, /Cambiar tu contraseña o cerrar tus demás sesiones quita los avisos de los demás navegadores/);
+});
+
+test("push: signing out, or closing one session, stops that browser's notifications only", async (t) => {
+  const { p, other, id, endpoints, message } = await twoBrowsers(t);
+  await subscribe(other, browserKeys(), "https://push.example.test/send/other");
+  await subscribe(p, browserKeys(), "https://push.example.test/send/mine");
+  assert.deepEqual(endpoints(), ["mine", "other"]);
+  // The other browser's session, by its row in Mi cuenta.
+  const hashes = p.app.panel.auth.sessions(id).map((s) => s.idHash);
+  assert.equal(hashes.length, 2);
+  const myHash = createHash("sha256").update(p.cookie().split("=")[1]).digest("hex");
+  const key = hashes.find((h) => h !== myHash).slice(0, 16);
+  assert.match((await p.request("/panel/account")).text, new RegExp(`/panel/account/sessions/${key}/delete`));
+  assert.equal((await p.post(`/panel/account/sessions/${key}/delete`)).location, "/panel/account?m=security.session");
+  assert.deepEqual(endpoints(), ["mine"]);
+  assert.deepEqual(await message("m1"), ["mine"]);
+  // Signing out takes this browser's along.
+  const out = await p.post("/panel/logout");
+  assert.equal(out.headers.get("clear-site-data"), '"storage", "cache"');
+  assert.deepEqual(endpoints(), []);
+  assert.deepEqual(await message("m2"), []);
+});
+
+test("push: an administrator's reset of a password or a second step, disabling, deleting and PANEL_PASSWORD stop every browser of that user", async (t) => {
+  const base = stubFetch();
+  const p = await panel(t, { fetch: async (url, init) => (String(url).startsWith("https://push.example.test/") ? new Response(null, { status: 201 }) : base(url, init)) });
+  await p.login(PASSWORD, {}, { twoStep: false });
+  const add = (userId, name) => p.app.store.addPushSubscription({ userId, endpoint: `https://push.example.test/send/${name}`, ...browserKeys(), label: null, sessionHash: "x".repeat(64) }, p.app.clock.t, 10);
+  const count = (userId) => p.app.store.pushSubscriptionsOf(userId).length;
+  const eva = p.addUser("eva", "editor");
+  const act = (action, form = {}) => p.post(`/panel/settings/users/${eva}/${action}`, { me_password: PASSWORD, ...form });
+  for (const [action, form] of [["password", { new: "another-password-1", confirm: "another-password-1" }], ["two-step", {}], ["disable", {}], ["delete", {}]]) {
+    add(eva, `eva-${action}`);
+    assert.equal(count(eva), 1, action);
+    const res = await act(action, form);
+    assert.equal(res.status, 303, action);
+    assert.equal(count(eva), 0, action);
+    if (action === "disable") await act("enable");
+  }
+  // From the command line and the environment, through the same functions.
+  const ana = p.addUser("ana", "admin");
+  add(ana, "ana-1");
+  p.app.panel.auth.totp.reset(ana);
+  assert.equal(count(ana), 0);
+  const admin = p.app.store.userByName("admin").id;
+  add(admin, "admin-1");
+  const { createAuth } = await import("../src/panel/auth.js");
+  createAuth({ config: { ...p.app.config, panelPassword: "a-new-env-password-1" }, store: p.app.store, box: p.app.box, log: p.app.log, now: () => p.app.clock.t });
+  assert.equal(count(admin), 0);
 });

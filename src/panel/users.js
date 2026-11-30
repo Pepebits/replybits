@@ -3,7 +3,7 @@ import { FIRST_PASSWORD_MS, ROLES, USERNAME, cleanUsername } from "./auth.js";
 // Changes to panel users. Each one runs in a transaction that also checks the rule that matters most: there is
 // always at least one active administrator. A change that would break it is undone and refused ("last_admin").
 // Changing someone's role, disabling or deleting them ends their sessions in the same transaction, so it applies
-// from their next request.
+// from their next request. Disabling, deleting or resetting the password also stops their browser notifications.
 export function createUsers({ store, now = Date.now }) {
   class Refused extends Error {}
   const guarded = (work) => {
@@ -39,7 +39,10 @@ export function createUsers({ store, now = Date.now }) {
     setDisabled(id, disabled) {
       return guarded(() => {
         if (!store.updateUser(id, { disabled: disabled ? 1 : 0 }, now())) throw new Refused("missing");
-        if (disabled) store.deleteUserSessions(id);
+        if (disabled) {
+          store.deleteUserSessions(id);
+          store.revokePush(id);
+        }
         return { ok: true };
       });
     },
@@ -54,6 +57,7 @@ export function createUsers({ store, now = Date.now }) {
       return store.tx(() => {
         if (!store.updateUser(id, { password: hash, must_change: 1, must_change_until: now() + FIRST_PASSWORD_MS }, now())) return { ok: false, reason: "missing" };
         store.deleteUserSessions(id);
+        store.revokePush(id);
         return { ok: true };
       });
     },

@@ -152,12 +152,13 @@ export function createPush({ store, config, log, post = pinnedPost, resolve = sy
   // A browser said yes. { ok, id } or { error }: "endpoint", "keys", "full". An address that is refused for any reason
   // (its form, its domain, what its name resolves to, a name that does not resolve) gets the same "endpoint".
   // `still`: asked after the name is resolved, before anything is written (the session may have ended meanwhile).
-  async function subscribe(userId, { endpoint, p256dh, auth, label }, { still = () => true } = {}) {
+  // `sessionHash`: the session that asked, which takes the browser along when it ends (see revokePush in store.js).
+  async function subscribe(userId, { endpoint, p256dh, auth, label, sessionHash = null }, { still = () => true } = {}) {
     if (!validKeys(p256dh, auth)) return { error: "keys" };
     const to = await checkEndpoint(endpoint, { hosts: hosts(), resolve });
     if (!still()) return { error: "gone" };
     if (!to) return { error: "endpoint" };
-    const id = store.addPushSubscription({ userId, endpoint, p256dh, auth, label: String(label ?? "").slice(0, 80) || null }, now(), MAX_PER_USER);
+    const id = store.addPushSubscription({ userId, endpoint, p256dh, auth, label: String(label ?? "").slice(0, 80) || null, sessionHash }, now(), MAX_PER_USER);
     return id === null ? { error: "full" } : { ok: true, id };
   }
 

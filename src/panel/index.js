@@ -1280,7 +1280,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // A browser said yes: its subscription (from PushManager), for this user. The page's script sends it and reads JSON.
     if (path === "/account/push" && form) {
       if (!push) return sendJson(res, 404, { ok: false });
-      const out = await push.subscribe(me.id, { endpoint: form.get("endpoint"), p256dh: form.get("p256dh"), auth: form.get("auth"), label: deviceLabel(req.headers["user-agent"]) }, { still: () => stillAllowed(session, req.method, path) });
+      const out = await push.subscribe(me.id, { endpoint: form.get("endpoint"), p256dh: form.get("p256dh"), auth: form.get("auth"), label: deviceLabel(req.headers["user-agent"]), sessionHash: session.idHash }, { still: () => stillAllowed(session, req.method, path) });
       if (out.error === "gone") return sendJson(res, 403, { ok: false });
       if (out.error) return sendJson(res, 422, { ok: false, error: t.push.err[out.error] });
       record(req, "push.subscribed");
