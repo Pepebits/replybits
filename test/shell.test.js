@@ -312,3 +312,46 @@ test("migration: a database from before themes and languages gets both columns, 
   assert.deepEqual([again.user(id).theme, again.user(id).lang], ["dark", "en"]);
   again.close();
 });
+
+test("preferences: the page's script saves the theme alone and gets JSON; same checks, same cookies, token required", async (t) => {
+  const p = await panel(t);
+  await p.login();
+  await p.post("/panel/account/preferences", { lang: "en", theme: "auto" });
+  const page = (await p.request("/panel/account")).text;
+  assert.match(page, /<form method="post" action="\/panel\/account\/preferences" class="form" data-live-theme data-saved="Theme saved." data-failed="[^"]+">/);
+  assert.match(page, /<p id="theme-hint" class="hint" hidden>/);
+  const json = { Accept: "application/json" };
+  const send = (form, headers = json) => p.request("/panel/account/preferences", { method: "POST", form, headers });
+  const csrf = p.field(page, "csrf");
+
+  // The theme changes, the language stays the one saved, whatever the select said.
+  const ok = await send({ csrf, theme: "dark", only: "theme", lang: "es" });
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers.get("content-type"), /^application\/json/);
+  assert.deepEqual(JSON.parse(ok.text), { ok: true, theme: "dark" });
+  assert.deepEqual(ok.headers.getSetCookie().map((c) => c.split(";")[0]).sort(), ["replybits-lang=en", "replybits-theme=dark"]);
+  assert.ok(ok.headers.get("content-security-policy").includes("require-trusted-types-for"));
+  const u = p.app.store.userByName("admin");
+  assert.deepEqual([u.theme, u.lang], ["dark", "en"]);
+
+  // A value that is not a theme is refused, as JSON, and changes nothing.
+  const bad = await send({ csrf, theme: "neon", only: "theme" });
+  assert.equal(bad.status, 422);
+  assert.deepEqual(JSON.parse(bad.text), { ok: false });
+  assert.equal(p.app.store.userByName("admin").theme, "dark");
+
+  // Without the session's token, or from another site, nothing changes.
+  assert.equal((await send({ theme: "light", only: "theme" })).status, 403);
+  assert.equal((await send({ csrf: "x".repeat(43), theme: "light", only: "theme" })).status, 403);
+  assert.equal((await send({ csrf, theme: "light", only: "theme" }, { ...json, "Sec-Fetch-Site": "cross-site" })).status, 403);
+  assert.equal(p.app.store.userByName("admin").theme, "dark");
+
+  // Back to automatic: the theme cookie is deleted, the language's stays.
+  const auto = await send({ csrf, theme: "auto", only: "theme" });
+  assert.deepEqual(JSON.parse(auto.text), { ok: true, theme: "auto" });
+  assert.equal(p.app.store.userByName("admin").theme, null);
+  assert.ok(auto.headers.getSetCookie().some((c) => /^replybits-theme=;.*Max-Age=0/.test(c)));
+
+  // A plain form post still answers with the redirect.
+  assert.equal((await p.post("/panel/account/preferences", { lang: "en", theme: "light" })).location, "/panel/account?m=account.saved");
+});

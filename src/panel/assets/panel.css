@@ -62,6 +62,11 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
   --pad: clamp(1rem, 3vw, 1.75rem);
   --measure: 44rem;         /* the width of a form field, on every page */
+  --column: 80rem;          /* the page's one column: title row, content and signature share it */
+  /* Padding that keeps a full-width strip's contents in that column, centred, never closer to the edge than --pad. */
+  --gutter: max(var(--pad), calc((100% - var(--column)) / 2));
+  /* A card that holds a form is as wide as its fields: the measure, its padding and its borders. */
+  --form-card: calc(var(--measure) + 36px);
   accent-color: var(--accent);
 }
 /* A pinned theme also pins the browser's own controls and scrollbars. */
@@ -229,21 +234,22 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 main { flex: 1 0 auto; }
-.topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 20px var(--pad); background: var(--card); border-bottom: 2px solid var(--border); }
+.topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 20px var(--gutter); background: var(--card); border-bottom: 2px solid var(--border); }
 .topbar .meta { display: flex; flex-wrap: wrap; gap: 10px; }
 .topbar h1 { margin-right: auto; }
 /* What governs the whole page (the period of its figures) sits in its title row. */
 .topbar-actions { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 .topbar-actions .tabs { min-width: 0; }
 .topbar-actions .tabs ul { margin: -8px; padding: 8px; }
-/* Every card and table spans the same column; forms keep their fields to --measure inside it. */
-.content { padding: 24px var(--pad) 48px; display: grid; gap: 32px; align-content: start; max-width: 80rem; container: page / inline-size; }
+/* Every card and table spans the same column as the title row, centred on a wide screen. A card that is a form is
+   as wide as its fields (.card-measure), at the column's start. */
+.content { padding: 24px var(--gutter) 48px; display: grid; gap: 32px; align-content: start; container: page / inline-size; }
 .content > section { display: grid; gap: 14px; }
 .content > * { min-width: 0; }   /* a wide table scrolls in its own box, never the page */
 /* The Pepebits signature. On a desk tall enough it stays at the foot of the window, so it is always in sight. */
 .foot {
   margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 20px;
-  padding: 10px var(--pad); background: var(--surface); border-top: 2px solid var(--border);
+  padding: 10px var(--gutter); background: var(--surface); border-top: 2px solid var(--border);
   font: 600 0.75rem/1.4 var(--font-mono); color: var(--muted);
 }
 .signature { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; color: var(--muted); text-decoration: none; }
@@ -262,7 +268,7 @@ main { flex: 1 0 auto; }
 .narrow .side { position: static; height: auto; flex-direction: row; border-right: 0; border-bottom: 2px solid var(--border); padding: 12px var(--pad); }
 .narrow .side-top { border: 0; padding: 0; }
 .narrow .brand { padding: 0; }
-.narrow .topbar, .narrow .content { width: 100%; max-width: 30rem; margin-inline: auto; }
+.narrow .topbar, .narrow .content { width: 100%; max-width: 30rem; margin-inline: auto; padding-inline: var(--pad); }
 .narrow .topbar { background: none; border: 0; padding-top: 3.5rem; padding-bottom: 0; }
 
 /* On a phone the menu wraps onto two rows: every section in sight, no sideways scroll. */
@@ -305,6 +311,7 @@ main { flex: 1 0 auto; }
 
 /* ---------- cards, notices, figures ---------- */
 .card { background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 16px; display: grid; gap: 14px; align-content: start; min-width: 0; }
+.card-measure { width: 100%; max-width: var(--form-card); }
 .card > h2 { margin: -16px -16px 2px; padding: 12px 16px; background: var(--surface); border-bottom: 2px solid var(--border); }
 .notice { padding: 12px 14px; border: 2px solid var(--border); font-weight: 600; max-width: none; }
 .notice-ok { background: var(--ok-bg); }

@@ -229,6 +229,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...SECURITY, ...headers });
     res.end(body);
   };
+  const sendJson = (res, status, body, headers = {}) => {
+    res.writeHead(status, { ...SECURITY, "Content-Type": "application/json; charset=utf-8", ...headers });
+    res.end(JSON.stringify(body));
+  };
   const redirect = (res, to, headers = {}) => {
     res.writeHead(303, { Location: to, ...SECURITY, ...headers });
     res.end();
@@ -701,12 +705,21 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // ---------- my account ----------
     if (path === "/account" && get) return showAccount(res, session, { flash: flashOf(url) });
     // Language and theme: kept for the user, and copied to cookies for the sign-in page.
+    // The page's script sends the theme alone (`only=theme`) as soon as one is picked, and asks for JSON: the answer is
+    // then a small object instead of a page. Same checks, same cookies.
     if (path === "/account/preferences" && form) {
+      const json = /\bapplication\/json\b/.test(String(req.headers.accept ?? ""));
+      const themeOnly = form.get("only") === "theme";
       const theme = String(form.get("theme") ?? "auto");
-      const lang = String(form.get("lang") ?? "");
-      if (!THEMES.includes(theme) || (lang && !validLang(lang))) return showAccount(res, session, { error: t.settings.err.invalid }, 422);
+      const lang = themeOnly ? (validLang(me.lang) ?? "") : String(form.get("lang") ?? "");
+      if (!THEMES.includes(theme) || (lang && !validLang(lang))) {
+        if (json) return sendJson(res, 422, { ok: false });
+        return showAccount(res, session, { error: t.settings.err.invalid }, 422);
+      }
       store.updateUser(me.id, { theme: theme === "auto" ? null : theme, lang: lang || null }, now());
-      return redirect(res, `${BASE}/account?m=account.saved`, { "Set-Cookie": userPrefCookies(req, { theme, lang }) });
+      const cookies = userPrefCookies(req, { theme, lang });
+      if (json) return sendJson(res, 200, { ok: true, theme }, { "Set-Cookie": cookies });
+      return redirect(res, `${BASE}/account?m=account.saved`, { "Set-Cookie": cookies });
     }
     // The menu folded to its icons or open: only a cookie, then back to the page the button was on.
     if (path === "/account/sidebar" && form) {

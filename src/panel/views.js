@@ -913,7 +913,7 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
           })
         : html`<p class="empty">${t.accounts.none}</p>`
     }
-<section id="connect" aria-labelledby="h-connect" class="card">
+<section id="connect" aria-labelledby="h-connect" class="card card-measure">
 <h2 id="h-connect">${t.accounts.connectTitle}</h2>
 ${
   !links.length
@@ -993,7 +993,7 @@ ${askDialog(asks.deleteRule(r), csrf)}`,
     : html`<p class="empty">${t.rules.none}</p>`
 }
 ${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => `${BASE}/automations${k > 1 || sort !== "name" ? `?${new URLSearchParams({ ...(sort !== "name" ? { sort } : {}), ...(k > 1 ? { page: k } : {}) })}` : ""}` })}
-<section aria-labelledby="h-import" class="card">
+<section aria-labelledby="h-import" class="card card-measure">
 <h2 id="h-import">${t.rules.importTitle}</h2>
 <p>${t.rules.importBody}</p>
 <form method="post" action="${BASE}/automations/import" class="form">
@@ -1028,7 +1028,7 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     actions: !isNew && f ? periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`) : "",
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
     body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
-<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
+<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}
 <div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
@@ -1138,7 +1138,7 @@ ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.leng
     dryRun,
     me,
     body: html`<p>${s.intro}</p>
-<form method="post" action="${BASE}/simulator" class="card form">
+<form method="post" action="${BASE}/simulator" class="card card-measure form">
 ${csrfField(csrf)}
 <div class="field">
 <label for="text">${s.text} <span aria-hidden="true">*</span></label>
@@ -1164,7 +1164,7 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.accou
 ${foot(html`<button type="submit" class="btn btn-primary">${s.submit}</button>`)}
 </form>
 ${outcome()}
-<section aria-labelledby="h-sim-dm" class="card">
+<section aria-labelledby="h-sim-dm" class="card card-measure">
 <h2 id="h-sim-dm" class="with-icon">${titled("inbox", s.dmTitle)}</h2>
 <p>${s.dmIntro}</p>
 ${
@@ -1379,7 +1379,7 @@ export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, va
     me,
     flash,
     error,
-    body: html`${proxyWarning ? html`<p class="notice notice-error" role="alert">${s.proxyWarning}</p>` : ""}<section id="dry-run" class="card">
+    body: html`${proxyWarning ? html`<p class="notice notice-error" role="alert">${s.proxyWarning}</p>` : ""}<section id="dry-run" class="card card-measure">
 <h2 class="with-icon">${titled("simulator", s.behaviour.dryRun, html` ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${dryOn ? s.behaviour.dryRunOn : s.behaviour.dryRunOff}</p>
 ${foot(
@@ -1390,7 +1390,7 @@ ${foot(
 ${dryOn ? askDialog(dryAsk, csrf) : ""}
 </section>
 
-<section id="behaviour" class="card">
+<section id="behaviour" class="card card-measure">
 <h2 class="with-icon">${titled("behaviour", s.behaviour.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
@@ -1399,7 +1399,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>
 
-<section id="language" class="card">
+<section id="language" class="card card-measure">
 <h2 class="with-icon">${titled("globe", s.language.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
@@ -1412,7 +1412,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>
 
-<section class="card" aria-labelledby="h-key">
+<section class="card card-measure" aria-labelledby="h-key">
 <h2 id="h-key" class="with-icon">${titled("lock", s.key.title)}</h2>
 <p${keySource === "file" ? raw(' class="notice notice-warn"') : ""}>${s.key[keySource] ?? s.key.env}</p>
 <p class="hint">${s.envOnly}</p>
@@ -1463,7 +1463,7 @@ export function settingsNotifyPage({ csrf, dryRun, me = null, values, reporting,
     me,
     flash,
     error,
-    body: html`<section id="notify" class="card">
+    body: html`<section id="notify" class="card card-measure">
 <h2 class="with-icon">${titled("bell", s.notify.title)}</h2>
 <p>${s.notify.intro}</p>
 <form method="post" action="${BASE}/settings/notify" class="form">
@@ -1477,7 +1477,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 ${[clear.notifyWebhookSecret, clear.telegramBotToken].filter(Boolean).map((a) => askDialog(a, csrf))}
 </section>
 
-<section id="errors" class="card">
+<section id="errors" class="card card-measure">
 <h2 class="with-icon">${titled("alert", s.errors.title, html` ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${s.errors.intro}</p>
 <form id="errors-form" method="post" action="${BASE}/settings/errors" class="form">
@@ -1500,7 +1500,7 @@ export function settingsLogPage({ csrf, dryRun, me = null, values, errors = {}, 
     me,
     flash,
     error,
-    body: html`<section id="retention" class="card">
+    body: html`<section id="retention" class="card card-measure">
 <h2 class="with-icon">${titled("log", s.tabs.log)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
@@ -1556,7 +1556,7 @@ export function appFormPage({ csrf, dryRun, me = null, app, errors = {}, isNew, 
     dryRun,
     me,
     error: Object.keys(errors).length ? t.settings.notSaved : null,
-    body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card form">
+    body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card card-measure form">
 ${csrfField(csrf)}
 ${input({ id: "name", label: a.name, value: app.name, hint: a.nameHint, error: errors.name, extra: ' maxlength="60" autocomplete="off"', required: true })}
 ${input({ id: "app_id", label: a.appId, value: app.appId, hint: a.appIdHint, error: errors.appId, extra: ` inputmode="numeric" pattern="[0-9]+"${NO_FILL}`, required: true })}
@@ -1579,9 +1579,9 @@ function preferences(csrf, prefs, defaultLang) {
   const themeChoice = (value) => html`<label class="check"><input type="radio" name="theme" value="${value}"${attr("checked", (prefs.theme ?? "auto") === value)}><span>${s.themes[value]}${
     value === "auto" ? html` <span class="muted now-light">(${s.themeNow.light})</span><span class="muted now-dark">(${s.themeNow.dark})</span>` : ""
   }</span></label>`;
-  return html`<section id="preferences" class="card">
+  return html`<section id="preferences" class="card card-measure">
 <h2 class="with-icon">${titled("contrast", s.prefsTitle)}</h2>
-<form method="post" action="${BASE}/account/preferences" class="form">
+<form method="post" action="${BASE}/account/preferences" class="form" data-live-theme data-saved="${s.themeSaved}" data-failed="${s.themeFailed}">
 ${csrfField(csrf)}
 <div class="field">
 <label for="pref-lang">${s.language}</label>
@@ -1593,7 +1593,9 @@ ${Object.entries(t.langNames).map(([code, name]) => html`<option value="${code}"
 <fieldset class="choices">
 <legend>${s.theme}</legend>
 ${THEMES.map(themeChoice)}
+<p id="theme-hint" class="hint" hidden>${s.themeHint}</p>
 </fieldset>
+<p class="sr-only" role="status" data-theme-status></p>
 ${foot(html`<button type="submit" class="btn btn-primary">${s.prefsSubmit}</button>`)}
 </form>
 </section>`;
@@ -1622,7 +1624,7 @@ ${askDialog(asks.closeSession(x.key, x.key === currentKey), csrf)}`, ACTIONS),
     error,
     body: html`${preferences(csrf, prefs, defaultLang)}
 
-<section id="password" class="card">
+<section id="password" class="card card-measure">
 <h2 class="with-icon">${titled("key", s.passwordTitle)}</h2>
 <form method="post" action="${BASE}/account/password" class="form">
 ${csrfField(csrf)}
@@ -1633,7 +1635,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.passwordSubmit}</b
 </form>
 </section>
 
-<section id="two-step" class="group" aria-labelledby="h-two">
+<section id="two-step" class="group card-measure" aria-labelledby="h-two">
 <div class="card">
 <h2 id="h-two" class="with-icon">${titled("shield", s.twoTitle, html` ${twoStep ? badge("on", s.twoOn) : badge("failed", s.twoOff)}`)}</h2>
 ${
@@ -1711,7 +1713,7 @@ export function usersPage({ csrf, dryRun, me = null, meTotp = false, users, page
     body: html`<p>${u.intro}</p>
 ${dataTable({ id: "cap-users", caption: u.title, cols: [u.username, u.role, u.twoStep, u.state, u.lastLogin, u.sessions, u.actions], rows })}
 ${pager({ label: u.pages, page: n, pages, total, per, href: (k) => `${BASE}/settings/users${k > 1 ? `?page=${k}` : ""}` })}
-<section id="add" class="card">
+<section id="add" class="card card-measure">
 <h2 class="with-icon">${titled("users", u.addTitle)}</h2>
 <p>${u.addIntro}</p>
 <form method="post" action="${BASE}/settings/users" class="form">
@@ -1750,7 +1752,7 @@ export function userPage({ csrf, dryRun, me = null, user: x, meTotp = false, ses
     me,
     flash,
     error,
-    body: html`<section class="card">
+    body: html`<section class="card card-measure">
 <h2 class="with-icon">${titled("users", x.username, html` ${roleBadge(x.role)}${x.disabled ? html` ${badge("failed", u.disabled)}` : ""}`)}</h2>
 <dl class="facts">
 <div><dt>${u.lastLogin}</dt><dd>${when(x.last_login)}</dd></div>
@@ -1760,7 +1762,7 @@ export function userPage({ csrf, dryRun, me = null, user: x, meTotp = false, ses
 ${self ? html`<p class="notice notice-warn">${u.youNote}</p>` : ""}
 </section>
 
-<section id="role" class="card">
+<section id="role" class="card card-measure">
 <h2 class="with-icon">${titled("shield", u.roleTitle)}</h2>
 <p>${u.roleText[x.role]}</p>
 ${foot(askTrigger(role, { label: u.roleOpen, cls: "btn" }))}
@@ -1769,8 +1771,8 @@ ${askDialog(role, csrf)}
 ${
   self
     ? ""
-    : html`<div class="group-grid">
-<section id="password" class="card">
+    : html`<div class="group-grid card-measure">
+<section id="password" class="card card-measure">
 <h2 class="with-icon">${titled("key", u.passwordTitle)}</h2>
 <p>${u.passwordIntro}</p>
 ${x.must_change ? html`<p class="notice notice-warn">${x.must_change_until != null && x.must_change_until < now ? u.firstExpired : raw(fill(esc(u.firstPending), { when: when(x.must_change_until) }))}</p>` : ""}
@@ -1784,14 +1786,14 @@ ${x.totp_secret ? html`${foot(askTrigger(two, { label: u.twoStepOpen }))}${askDi
 </section>
 </div>`
 }
-<section id="state" class="card">
+<section id="state" class="card card-measure">
 <h2 class="with-icon">${titled("lock", u.stateTitle)}</h2>
 <p>${x.disabled ? u.stateOffText : u.stateOnText}</p>
 ${foot(x.disabled ? askTrigger(ena, { label: u.enableOpen, cls: "btn btn-primary" }) : askTrigger(dis, { label: u.disableOpen }))}
 ${askDialog(x.disabled ? ena : dis, csrf)}
 </section>
 
-<section id="delete" class="card card-danger">
+<section id="delete" class="card card-danger card-measure">
 <h2 class="with-icon">${titled("danger", u.deleteTitle)}</h2>
 <p>${u.deleteIntro}</p>
 ${foot(askTrigger(del, { label: u.deleteOpen }))}
