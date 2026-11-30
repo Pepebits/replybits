@@ -50,6 +50,14 @@ export const statTrigger = (trigger) => STAT_TRIGGER[TRIGGERS.includes(trigger) 
 // Whether a trigger matches words: a story mention never does, a story reply may match any reply.
 export const needsKeywords = (trigger, anyReply = false) => trigger === "comment" || trigger === "dm" || (trigger === "story_reply" && !anyReply);
 
+// Which posts a comment automation answers on: every post, these posts (a list of ids), or the next post published
+// after it was saved (it waits, then binds to the first post it sees and becomes "these").
+export const MEDIA_MODES = ["all", "these", "next"];
+export const MAX_POSTS = 50;
+// What the panel takes as a post id: Instagram's are digits. A stored id is never refused here, so an automation for
+// one post never turns into one for every post.
+export const POST_ID = /^[\w-]{1,64}$/;
+
 // `keepDisabled` is for storing and importing: rules that are switched off stay in the list, marked.
 export function parseRules(input, { keepDisabled = false } = {}) {
   const list = Array.isArray(input) ? input : input?.rules;
@@ -71,8 +79,14 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       const dmVariants = variants(r.dm_variants ?? r.dm_text, `rule "${name}": "dm_text"`);
       if (!dmVariants.length) throw new Error(`rule "${name}": "dm_text" is required`);
       if (dmVariants.some((v) => v.text.length > MAX_TEXT)) throw new Error(`rule "${name}": "dm_text" is over ${MAX_TEXT} characters`);
-      // A post and a public reply only mean something under a comment.
-      const media = trigger !== "comment" || r.media_id == null || r.media_id === "" || r.media_id === "all" ? null : String(r.media_id);
+      // A post and a public reply only mean something under a comment. `media_ids` (a list) and `media_mode` are the
+      // stored form; `media_id` (one id, or "all") is the rules file's.
+      const listed = Array.isArray(r.media_ids) ? r.media_ids : r.media_id == null || r.media_id === "" || r.media_id === "all" ? [] : [r.media_id];
+      const mediaIds = trigger === "comment" ? [...new Set(listed.map((m) => String(m ?? "").trim()).filter(Boolean))] : [];
+      const wantedMode = r.media_mode == null || r.media_mode === "" ? (mediaIds.length ? "these" : "all") : String(r.media_mode);
+      if (!MEDIA_MODES.includes(wantedMode)) throw new Error(`rule "${name}": "media_mode" must be one of ${MEDIA_MODES.join(", ")}`);
+      const mediaMode = trigger !== "comment" ? "all" : wantedMode === "these" && !mediaIds.length ? "all" : wantedMode;
+      const media = mediaMode === "these" ? mediaIds[0] : null;
       const publicVariants = trigger !== "comment" ? [] : variants(r.public_variants ?? r.public_reply, `rule "${name}": "public_reply"`);
       const cooldown = Number(r.cooldown_days ?? 0);
       if (!Number.isFinite(cooldown) || cooldown < 0) throw new Error(`rule "${name}": "cooldown_days" must be 0 or more`);
@@ -85,6 +99,10 @@ export function parseRules(input, { keepDisabled = false } = {}) {
         anyReply,
         keywords,
         mediaId: media,
+        mediaIds: mediaMode === "these" ? mediaIds : [],
+        mediaMode,
+        nextSince: mediaMode === "next" ? Number(r.next_since ?? r.nextSince ?? 0) : null,
+        nextKnown: mediaMode === "next" ? (Array.isArray(r.next_known) ? r.next_known : (r.nextKnown ?? [])).map(String) : [],
         accountId: account,
         dmVariants,
         dmText: dmVariants[0].text,
@@ -101,12 +119,13 @@ export function parseRules(input, { keepDisabled = false } = {}) {
 // Only the rules of the event's trigger and account (or of every account) can match. A rule for one post wins over a
 // rule for every post, and inside each of those a rule for one account wins over a rule for all. Then the oldest
 // first. `first`: a direct message from someone who never wrote before; a "first message only" rule needs it, and
-// wins over the others when it matches.
+// wins over the others when it matches. A rule waiting for the next post matches nothing until it is bound to one.
 export function findRule(rules, { text, mediaId, accountId = null, trigger = "comment", first = false }) {
   const words = (r) => (r.trigger === "story_mention" || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text)));
-  const mine = rules.filter((r) => r.enabled !== false && (r.trigger ?? "comment") === trigger && (r.accountId == null || r.accountId === accountId) && (!r.firstOnly || first) && words(r));
-  const post = (r) => r.mediaId != null && r.mediaId === mediaId;
-  const all = (r) => r.mediaId == null;
+  const mine = rules.filter((r) => r.enabled !== false && (r.trigger ?? "comment") === trigger && (r.accountId == null || r.accountId === accountId) && (!r.firstOnly || first) && r.mediaMode !== "next" && words(r));
+  const ids = (r) => r.mediaIds ?? (r.mediaId != null ? [r.mediaId] : []);
+  const post = (r) => mediaId != null && ids(r).includes(mediaId);
+  const all = (r) => !ids(r).length;
   const own = (r) => r.accountId != null;
   const ordered = [...mine.filter((r) => r.firstOnly), ...mine.filter((r) => !r.firstOnly)];
   return ordered.find((r) => post(r) && own(r)) ?? ordered.find(post) ?? ordered.find((r) => all(r) && own(r)) ?? ordered.find(all) ?? null;

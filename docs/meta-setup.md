@@ -46,7 +46,7 @@ In the app dashboard: **Use cases → Customize** (on the Instagram use case) **
 
 1. **Create new configuration → Create from template.**
 2. Assets: keep **Instagram accounts**. Remove **Pages** and **Ad accounts**.
-3. Permissions: `business_management`, `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`.
+3. Permissions: `business_management`, `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`. `instagram_basic` also lets the automation form list the account's latest posts (`GET /<account>/media`); if Meta refuses that list, the form asks for post ids instead.
 4. Save, and copy the **Configuration ID** to `META_LOGIN_CONFIG_ID`, or to the **Id de la configuración de inicio de sesión** field of the app in the panel.
 5. Under **Register a new redirect URL** add `https://YOUR-DOMAIN/auth/callback` and save.
 

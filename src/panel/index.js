@@ -8,7 +8,7 @@ import { THEMES, inboxPage, threadPage, accountPage, accountsPage, appFormPage, 
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
-import { MAX_WEIGHT, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
+import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
@@ -182,7 +182,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
   const users = createUsers({ store, now });
   // The installation's language: Ajustes → General, for anyone who did not pick one.
@@ -407,7 +407,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
       keywords: trigger === "story_mention" ? [] : lines(form.get("keywords")),
-      media_id: comment ? String(form.get("media_id") ?? "").trim() || null : null,
+      // Which posts: every one, the ones ticked in the list plus any id typed, or the next one published.
+      media_mode: comment && MEDIA_MODES.includes(String(form.get("media_mode") ?? "")) ? String(form.get("media_mode")) : "all",
+      media_ids: comment ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
       dm_variants: variants("dm_text", "dm_weight"),
       public_variants: comment ? variants("public_reply", "public_weight") : [],
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
@@ -428,9 +430,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
+    if (raw.media_mode === "these") {
+      if (!raw.media_ids.length) errors.posts = t.rules.err.posts;
+      else if (raw.media_ids.some((id) => !POST_ID.test(id))) errors.posts = t.rules.err.postId;
+      else if (raw.media_ids.length > MAX_POSTS) errors.posts = fill(t.rules.err.tooManyPosts, { n: MAX_POSTS });
+    }
+    if (raw.media_mode !== "these") raw.media_ids = [];
+    // Waiting for the next post: since when, and what the accounts already had then. Kept while it keeps waiting.
+    const before = currentId === null ? null : store.rule(currentId);
+    const waiting = before?.media_mode === "next" && raw.media_mode === "next";
+    const nextSince = raw.media_mode === "next" ? (waiting ? before.next_since : now()) : null;
+    const nextKnown = raw.media_mode === "next" ? (waiting ? before.next_known : (media?.knownIds(accounts.list().map((a) => a.id)) ?? [])) : [];
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaId: raw.media_id, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
+    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
     return { raw, rule, errors };
   }
 
@@ -447,6 +460,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       threadPage({ ...view(session), contact, messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), windowLeft: inbox.windowLeft(contact), latest: store.inboxState().latest, ...extra }),
     );
   };
+  // The latest posts of every connected account, for the form's list. Never makes the page wait more than a moment:
+  // an account whose list did not come in time has null, and the form offers the id field instead.
+  const postsFor = async () => (media ? media.forAccounts(accounts.list().map((a) => a.id)) : []);
   const ruleExtras = (rule = null, url = null) => {
     const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
     if (!rule) return extras;
@@ -527,12 +543,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
     if (path === "/automations/new" && get) {
-      const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
-      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true }));
+      const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_mode: "all", media_ids: [], dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
+      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true , posts: await postsFor() }));
     }
     if (path === "/automations" && form) {
       const { raw, rule, errors } = readRule(form);
-      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(), rule: raw, accounts: accountRows(), errors, isNew: true }));
+      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(), rule: raw, accounts: accountRows(), errors, isNew: true , posts: await postsFor() }));
       const id = store.insertRule(rule, now());
       record(req, "rules.created", { name: rule.name });
       log("panel", { decision: "rule_created", rule: rule.name, id });
@@ -552,9 +568,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if ((m = path.match(/^\/automations\/(\d+)$/))) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
-      if (get) return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(current, url), rule: current, accounts: accountRows(), isNew: false, flash: flashOf(url) }));
+      if (get) return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(current, url), rule: current, accounts: accountRows(), isNew: false, flash: flashOf(url) , posts: await postsFor() }));
       const { raw, rule, errors } = readRule(form, current.id);
-      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(current), rule: { ...raw, id: current.id }, accounts: accountRows(), errors, isNew: false }));
+      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(current), rule: { ...raw, id: current.id }, accounts: accountRows(), errors, isNew: false , posts: await postsFor() }));
       store.updateRule(current.id, rule, now());
       record(req, "rules.changed", { name: rule.name });
       log("panel", { decision: "rule_updated", rule: rule.name, id: current.id });

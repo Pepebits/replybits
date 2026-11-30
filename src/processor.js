@@ -85,6 +85,20 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return true;
   }
 
+  // Automations waiting for the next post: the first comment on a post the service had not seen when they started
+  // waiting (not among the account's posts then, no comment on it before) binds every one of them to that post. Any
+  // comment binds, keyword or not: it only says the post is new.
+  function bindNext(c) {
+    if (!c.mediaId) return;
+    for (const r of getRules()) {
+      if (r.mediaMode !== "next" || r.trigger !== "comment" || r.id == null || (r.accountId != null && r.accountId !== c.accountId)) continue;
+      if (r.nextKnown.includes(c.mediaId) || store.mediaSeenBefore(c.mediaId, r.nextSince ?? 0)) continue;
+      if (!store.bindNextPost(r.id, c.mediaId, now())) continue;
+      store.addEvent("rules.bound", { name: r.name }, null, now());
+      log("rule_bound", { account_id: c.accountId, rule: r.name, media_id: c.mediaId });
+    }
+  }
+
   // Webhook payload in, one decision per comment. Nothing is sent here: matched comments are queued in SQLite.
   // `appId` is the Meta app whose secret signed the delivery, when the caller knows it.
   function ingest(payload, { appId = null } = {}) {
@@ -98,6 +112,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         log("comment", { ...base, level: "warn", decision: "reject", reason: "signed_by_another_app" });
         continue;
       }
+      if (account && !c.own) bindNext(c);
       const d = decide(c);
       if (!d.status) {
         log("comment", { ...base, decision: d.decision, reason: d.reason });

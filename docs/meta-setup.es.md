@@ -46,7 +46,7 @@ En el panel de la app: **Use cases → Customize** (en el caso de uso de Instagr
 
 1. **Create new configuration → Create from template.**
 2. Activos: deja **Instagram accounts**. Quita **Pages** y **Ad accounts**.
-3. Permisos: `business_management`, `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`.
+3. Permisos: `business_management`, `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`. `instagram_basic` sirve también para que el formulario de una automatización liste las últimas publicaciones de la cuenta (`GET /<cuenta>/media`); si Meta rechaza esa lista, el formulario pide los ids de las publicaciones.
 4. Guarda y copia el **Configuration ID** a `META_LOGIN_CONFIG_ID`, o al campo **Id de la configuración de inicio de sesión** de la app en el panel.
 5. En **Register a new redirect URL** añade `https://TU-DOMINIO/auth/callback` y guarda.
 
