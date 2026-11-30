@@ -417,6 +417,135 @@
     connect();
   }
 
+  // Browser notifications: Mi cuenta's switch for this browser, and the inbox's offer. The browser is asked for its
+  // permission only when the button is pressed, never on its own. The page knows its own browser is on the list by the
+  // hash of its push address (data-mine); one that was removed from the list counts as off here.
+  const pushBoxes = [...document.querySelectorAll("[data-push]")];
+  if (pushBoxes.length) {
+    const SW = "/panel/sw.js";
+    const can = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    // The one script address this page gives the browser goes through a Trusted Types policy that allows only it.
+    let policy = null;
+    const scriptUrl = () => {
+      if (!window.trustedTypes) return SW;
+      policy ??= window.trustedTypes.createPolicy("replybits-sw", {
+        createScriptURL: (v) => {
+          if (v !== SW) throw new TypeError("not the panel's service worker");
+          return v;
+        },
+      });
+      return policy.createScriptURL(SW);
+    };
+    let registration = null;
+    const register = async () => (registration ??= await navigator.serviceWorker.register(scriptUrl(), { scope: "/panel/" }));
+    const keyBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+    const hex = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const post = (url, box, fields) => fetch(url, { method: "POST", body: new URLSearchParams({ csrf: box.dataset.csrf, ...fields }), credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+    const LATER = "replybits-push-later";
+    const dismissed = () => {
+      try {
+        return localStorage.getItem(LATER) === "1";
+      } catch {
+        return false;
+      }
+    };
+    // This browser's subscription when the server still keeps it for this user, else null.
+    // Nothing is registered until a browser says yes: a page only looks.
+    const mine = async (box) => {
+      const reg = registration ?? (await navigator.serviceWorker.getRegistration("/panel/"));
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (!sub) return null;
+      const kept = (box.dataset.mine ?? "").split(" ").filter(Boolean);
+      return kept.includes(await hex(sub.endpoint)) ? sub : null;
+    };
+    for (const box of pushBoxes) {
+      const status = box.querySelector("[data-push-status]");
+      const on = box.querySelector("[data-push-on]");
+      const off = box.querySelector("[data-push-off]");
+      const later = box.querySelector("[data-push-later]");
+      const offer = "offer" in box.dataset;
+      const say = (text) => {
+        if (status) status.textContent = text ?? "";
+      };
+      const draw = async () => {
+        if (!can) {
+          if (offer) return;
+          box.hidden = false;
+          return say(window.isSecureContext ? box.dataset.unsupported : box.dataset.insecure);
+        }
+        let sub = null;
+        try {
+          sub = await mine(box);
+        } catch {
+          sub = null;
+        }
+        const denied = Notification.permission === "denied";
+        if (offer) {
+          box.hidden = Boolean(sub) || denied || dismissed();
+          return;
+        }
+        box.hidden = false;
+        on.hidden = Boolean(sub) || denied;
+        if (off) off.hidden = !sub;
+        say(denied ? box.dataset.denied : sub ? box.dataset.onText : box.dataset.offText);
+      };
+      on?.addEventListener("click", async () => {
+        on.disabled = true;
+        try {
+          const permission = await Notification.requestPermission();
+          if (permission !== "granted") return void (await draw());
+          const reg = await register();
+          await navigator.serviceWorker.ready;
+          const key = keyBytes(box.dataset.key);
+          let sub = await reg.pushManager.getSubscription();
+          // A subscription made for another key of the server cannot be reused.
+          const same = sub?.options?.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey).every((b, i) => b === key[i]) : Boolean(sub);
+          if (sub && !same) {
+            await sub.unsubscribe();
+            sub = null;
+          }
+          sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+          const keys = sub.toJSON().keys ?? {};
+          const res = await post("/panel/account/push", box, { endpoint: sub.endpoint, p256dh: keys.p256dh ?? "", auth: keys.auth ?? "" });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || body.ok !== true) throw new Error(typeof body.error === "string" ? body.error : "");
+          if ("reload" in box.dataset) return location.reload();
+          box.dataset.mine = `${box.dataset.mine ?? ""} ${await hex(sub.endpoint)}`.trim();
+          await draw();
+        } catch (e) {
+          say((e instanceof Error && e.message && !/^[A-Z]\w+Error\b/.test(e.name ?? "") ? e.message : "") || box.dataset.failed);
+        } finally {
+          on.disabled = false;
+        }
+      });
+      off?.addEventListener("click", async () => {
+        off.disabled = true;
+        try {
+          const reg = registration ?? (await navigator.serviceWorker.getRegistration("/panel/"));
+          const sub = reg ? await reg.pushManager.getSubscription() : null;
+          if (sub) {
+            const endpoint = sub.endpoint;
+            await sub.unsubscribe();
+            await post("/panel/account/push/remove", box, { endpoint });
+          }
+          location.reload();
+        } catch {
+          say(box.dataset.failed);
+          off.disabled = false;
+        }
+      });
+      later?.addEventListener("click", () => {
+        try {
+          localStorage.setItem(LATER, "1");
+        } catch {
+          // nowhere to remember it: the offer comes back next time
+        }
+        box.hidden = true;
+      });
+      draw();
+    }
+  }
+
   // The chart's days: without this script each one is a stop for the Tab key; with it they are one stop, and the
   // arrow keys (Home, End too) move from day to day. Each shows its numbers on focus, by CSS.
   for (const days of document.querySelectorAll("[data-chart-days]")) {

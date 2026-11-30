@@ -282,6 +282,21 @@ CREATE TABLE IF NOT EXISTS events (
   args TEXT NOT NULL DEFAULT '{}',
   ip   TEXT
 );
+-- Browser notifications: one row per panel user and browser that said yes. The push service's address and the
+-- browser's keys are sealed; endpoint_hash finds a row by its address. label: the browser, as a person reads it.
+-- last_ok_at: the last message the push service took.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL,
+  endpoint_hash TEXT NOT NULL UNIQUE,
+  endpoint      TEXT NOT NULL,
+  p256dh        TEXT NOT NULL,
+  auth          TEXT NOT NULL,
+  label         TEXT,
+  created_at    INTEGER NOT NULL,
+  last_ok_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions (user_id);
 `;
 
 // Columns added after the first release. An older database gets them on start.
@@ -328,7 +343,8 @@ const ADDED = {
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
   sessions: { user_id: "INTEGER" },
   // theme: light | dark | auto, NULL meaning auto. lang: a panel language, NULL meaning the installation's.
-  users: { must_change_until: "INTEGER", theme: "TEXT", lang: "TEXT" },
+  // push_preview: 1 when the user's browser notifications may show who wrote and the start of the message.
+  users: { must_change_until: "INTEGER", theme: "TEXT", lang: "TEXT", push_preview: "INTEGER NOT NULL DEFAULT 0" },
   recovery_codes: { user_id: "INTEGER" },
   events: { user_id: "INTEGER", username: "TEXT" },
 };
@@ -336,6 +352,7 @@ const ADDED = {
 const OWNER_KEYS = ["panel_pw", "totp_secret", "totp_pending", "totp_last_step"];
 
 const DAY = 24 * 60 * 60 * 1000;
+const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
 // A comment row stays at least this long, whatever the log's retention: Meta can deliver a webhook again, and the
 // row is what tells a second delivery from a new comment. Past the 7 days in which a private reply is allowed, a late
 // delivery could not be answered anyway; one more day covers clocks and time zones.
@@ -495,8 +512,8 @@ export function openStore(path, { box = PLAIN } = {}) {
   const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
 
   // History kinds anybody can write many of. See pruneEvents.
-  const NOISY = "kind LIKE 'rules.%' OR kind LIKE 'auth.locked%' OR kind IN ('auth.login', 'auth.recovery_used', 'auth.session_closed', 'auth.sessions_closed', 'inbox.reply')";
-  const isNoisy = (kind) => /^rules\./.test(kind) || /^auth\.locked/.test(kind) || ["auth.login", "auth.recovery_used", "auth.session_closed", "auth.sessions_closed", "inbox.reply"].includes(kind);
+  const NOISY = "kind LIKE 'rules.%' OR kind LIKE 'push.%' OR kind LIKE 'auth.locked%' OR kind IN ('auth.login', 'auth.recovery_used', 'auth.session_closed', 'auth.sessions_closed', 'inbox.reply')";
+  const isNoisy = (kind) => /^(rules|push)\./.test(kind) || /^auth\.locked/.test(kind) || ["auth.login", "auth.recovery_used", "auth.session_closed", "auth.sessions_closed", "inbox.reply"].includes(kind);
   let noisyWritten = 0;
   const pruneNoisy = (max) => db.prepare(`DELETE FROM events WHERE (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
 
@@ -1640,7 +1657,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       ),
     // Only these columns can be changed, one call at a time.
     updateUser(id, fields, now) {
-      const allowed = ["password", "role", "disabled", "must_change", "must_change_until", "totp_secret", "totp_pending", "totp_last_step", "last_login", "theme", "lang"];
+      const allowed = ["password", "role", "disabled", "must_change", "must_change_until", "totp_secret", "totp_pending", "totp_last_step", "last_login", "theme", "lang", "push_preview"];
       const keys = Object.keys(fields).filter((k) => allowed.includes(k));
       if (!keys.length) return false;
       return db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => fields[k]), now, Number(id)).changes > 0;
@@ -1651,10 +1668,47 @@ export function openStore(path, { box = PLAIN } = {}) {
         q(`DELETE FROM sessions WHERE user_id = ?`).run(Number(id));
         q(`DELETE FROM recovery_codes WHERE user_id = ?`).run(Number(id));
         q(`DELETE FROM known_addresses WHERE user_id = ?`).run(Number(id));
+        q(`DELETE FROM push_subscriptions WHERE user_id = ?`).run(Number(id));
         return q(`DELETE FROM users WHERE id = ?`).run(Number(id)).changes > 0;
       }),
     sessionCount: (userId) => q(`SELECT COUNT(*) AS n FROM sessions WHERE stage = 'full' AND user_id = ?`).get(userId).n,
     tx,
+
+    // ---------- browser notifications ----------
+    // A browser's subscription for a user. The same address again (the same browser asking twice, or another user
+    // signing in on it) moves it to this user with the new keys. Returns its id, or null past `max` for the user.
+    addPushSubscription({ userId, endpoint, p256dh, auth, label }, now, max) {
+      return tx(() => {
+        const hash = sha256(endpoint);
+        const had = q(`SELECT id FROM push_subscriptions WHERE endpoint_hash = ?`).get(hash);
+        if (had) {
+          q(`UPDATE push_subscriptions SET user_id = ?, p256dh = ?, auth = ?, label = ?, created_at = ? WHERE id = ?`).run(Number(userId), box.seal(p256dh), box.seal(auth), label ?? null, now, had.id);
+          return had.id;
+        }
+        if (q(`SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?`).get(Number(userId)).n >= max) return null;
+        return Number(q(`INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(Number(userId), hash, box.seal(endpoint), box.seal(p256dh), box.seal(auth), label ?? null, now).lastInsertRowid);
+      });
+    },
+    // A user's subscriptions as their page lists them: never the address or the keys.
+    pushSubscriptionsOf: (userId) => q(`SELECT id, label, created_at, last_ok_at FROM push_subscriptions WHERE user_id = ? ORDER BY id`).all(Number(userId)),
+    // The hashes of a user's subscription addresses: a browser's page script tells by it whether its own is still kept.
+    pushHashesOf: (userId) => q(`SELECT endpoint_hash FROM push_subscriptions WHERE user_id = ?`).all(Number(userId)).map((r) => r.endpoint_hash),
+    // Every subscription of a user, opened, for sending.
+    pushTargets: (userId) =>
+      q(`SELECT * FROM push_subscriptions WHERE user_id = ?`)
+        .all(Number(userId))
+        .map((r) => ({ id: r.id, userId: r.user_id, endpoint: box.tryOpen(r.endpoint), p256dh: box.tryOpen(r.p256dh), auth: box.tryOpen(r.auth) }))
+        .filter((r) => r.endpoint && r.p256dh && r.auth),
+    // The users with at least one subscription.
+    pushUsers: () => q(`SELECT DISTINCT user_id FROM push_subscriptions`).all().map((r) => r.user_id),
+    hasPushSubscriptions: () => Boolean(q(`SELECT 1 FROM push_subscriptions LIMIT 1`).get()),
+    pushDelivered: (id, now) => q(`UPDATE push_subscriptions SET last_ok_at = ? WHERE id = ?`).run(now, Number(id)),
+    // Removed by its id, only the user's own (`userId`), or by its address (the browser said no more, or the push service
+    // said it is gone).
+    removePushSubscription: (id, userId) => q(`DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?`).run(Number(id), Number(userId)).changes > 0,
+    removePushEndpoint: (endpoint, userId = null) =>
+      (userId == null ? q(`DELETE FROM push_subscriptions WHERE endpoint_hash = ?`).run(sha256(endpoint)) : q(`DELETE FROM push_subscriptions WHERE endpoint_hash = ? AND user_id = ?`).run(sha256(endpoint), Number(userId))).changes > 0,
+    removePushById: (id) => q(`DELETE FROM push_subscriptions WHERE id = ?`).run(Number(id)).changes > 0,
 
     // ---------- history of what was changed, never with the values ----------
     // `who`: an address, or { ip, id, username } when a signed-in user did it. The username is copied, so the

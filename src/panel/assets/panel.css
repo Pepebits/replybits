@@ -926,3 +926,7 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .flow-menu { border-color: CanvasText; }
   .flow-menu-item:focus { border-color: Highlight; }
 }
+
+/* Browser notifications: Mi cuenta's switch for this browser, and the inbox's offer. */
+.push-switch, .push-offer { display: grid; gap: 10px; }
+.push-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
