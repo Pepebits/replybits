@@ -1,6 +1,6 @@
 import { findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
-import { MetaError, classify, tagRefused } from "./meta.js";
+import { MetaError, classify, mayHaveArrived, tagRefused } from "./meta.js";
 import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
@@ -13,6 +13,10 @@ const DAY = 24 * HOUR;
 export const REPLY_WINDOW_MS = 7 * DAY; // a private reply is allowed up to 7 days after the comment
 const HOLD_MS = 5 * MIN; // Meta's rate limit: stop for 5 minutes, doubling up to an hour
 const AUTH_HOLD_MS = 10 * MIN;
+// Meta blocked the account for a while (code 368): every call stops for an hour, then one message tries again.
+const BLOCK_HOLD_MS = HOUR;
+// An answer that is not Meta's (a proxy's page, an undocumented limit) is tried this many times at most.
+const UNCLEAR_ATTEMPTS = 3;
 // Automated messages one person may get from one account in a day, whatever set them off, when the setting is not
 // there: the guard against two automated accounts answering each other for ever.
 export const DEFAULT_DAILY_CAP = 5;
@@ -52,6 +56,21 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   const unrecordedReply = new Map();
   // Step messages Meta took whose bookkeeping failed, by run: the arguments to write them down with.
   const unrecordedRun = new Map();
+
+  // Meta's holds on an account: a rate limit (5 minutes, doubling up to an hour) or a block (an hour).
+  function holdFor(hold, kind) {
+    if (kind === "hold") {
+      hold.strikes++;
+      hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
+    } else if (kind === "blocked") {
+      hold.strikes++;
+      hold.until = now() + BLOCK_HOLD_MS;
+    }
+  }
+  // Whether a failed send is given up: Meta refused it for good, or it has had its tries.
+  const giveUp = (kind, attempts) => kind === "fatal" || attempts >= (kind === "unclear" ? Math.min(UNCLEAR_ATTEMPTS, config.maxAttempts) : config.maxAttempts);
+  // How long until the next try.
+  const waitFor = (kind, attempts) => (kind === "throttled" ? HOUR : kind === "blocked" ? BLOCK_HOLD_MS : backoffMs(attempts));
 
   const dailyCap = () => (Number.isInteger(config.personDailyCap) && config.personDailyCap > 0 ? config.personDailyCap : DEFAULT_DAILY_CAP);
   const overLimitMinutes = () => (Number.isInteger(config.overLimitMinutes) && config.overLimitMinutes > 0 ? config.overLimitMinutes : DEFAULT_OVER_LIMIT_MINUTES);
@@ -176,10 +195,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
             log("over_limit", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
             break;
           }
-          if (kind === "hold") {
-            hold.strikes++;
-            hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
-            log("over_limit", { ...base, level: "warn", decision: "wait", reason: "hold", error });
+          if (kind === "hold" || kind === "blocked") {
+            holdFor(hold, kind);
+            log("over_limit", { ...base, level: kind === "blocked" ? "error" : "warn", decision: "wait", reason: kind, error });
             break;
           }
           // Anything else, a timeout included, may or may not have been posted: it is not tried again.
@@ -411,9 +429,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       const body = buttons.length ? { text, buttons } : text;
       sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, body) : await privateReplyWithButtons(account, job, body, base);
     } catch (e) {
-      // An ordinary message that timed out or lost its connection may have reached Meta: it is never sent again. (A
-      // private reply to a comment keeps retrying: Meta refuses a second one for the same comment.)
-      if (message && !(e instanceof MetaError)) return mayHaveBeenSent(job, base, e, { step, runId });
+      // An ordinary message that timed out, lost its connection or got a gateway's error may have reached Meta: it is
+      // never sent again. (A private reply to a comment keeps retrying: Meta refuses a second one for the same comment.)
+      if (message && mayHaveArrived(e)) return mayHaveBeenSent(job, base, e, { step, runId });
       return onError(job, base, e, account, { step, runId });
     }
     // Meta took it: it is sent. What follows is bookkeeping; a local error there is logged, never a reason to send
@@ -496,7 +514,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
-      if (!(e instanceof MetaError)) {
+      if (mayHaveArrived(e)) {
         store.replyDone(m.id, "failed", { error: MAY_HAVE_BEEN_SENT });
         return log("reply", { ...base, level: "error", decision: "fail", reason: "may_have_been_sent", error });
       }
@@ -511,16 +529,13 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         store.unclaimReply(m.id);
         return log("reply", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
       }
-      if (kind === "hold") {
-        hold.strikes++;
-        hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
-      }
+      holdFor(hold, kind);
       const attempts = m.attempts + 1;
-      if (kind === "fatal" || attempts >= config.maxAttempts) {
+      if (giveUp(kind, attempts)) {
         store.replyDone(m.id, "failed", { error });
         return log("reply", { ...base, level: "error", decision: "fail", attempts, error });
       }
-      store.replyRetry(m.id, attempts, now() + (kind === "throttled" ? HOUR : backoffMs(attempts)), error);
+      store.replyRetry(m.id, attempts, now() + waitFor(kind, attempts), error);
       return log("reply", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
     }
     // Meta took it: it is sent, whatever happens next here. A local error is logged, never retried as a send.
@@ -554,19 +569,16 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       store.unclaimComment(job.comment_id);
       return log("dm", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
     }
-    if (kind === "hold") {
-      hold.strikes++;
-      hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
-    }
+    holdFor(hold, kind);
     const attempts = job.attempts + 1;
-    if (kind === "fatal" || attempts >= config.maxAttempts) {
+    if (giveUp(kind, attempts)) {
       store.markDone(job.comment_id, "failed", error, { flow: step, at: now() });
       if (runId) store.moveRun(runId, { status: "failed", due_at: null, error: error.slice(0, 300) }, { now: now() });
       return log("dm", { ...base, level: "error", decision: "fail", reason: kind === "fatal" ? "meta_refused" : "too_many_attempts", attempts, error });
     }
-    const wait = kind === "throttled" ? HOUR : backoffMs(attempts);
+    const wait = waitFor(kind, attempts);
     store.retryLater(job.comment_id, attempts, now() + wait, error);
-    log("dm", { ...base, level: "warn", decision: "retry", reason: kind, attempts, retry_in_s: Math.round(wait / 1000), ...(kind === "hold" ? { hold_until: new Date(hold.until).toISOString() } : {}), error });
+    log("dm", { ...base, level: kind === "blocked" ? "error" : "warn", decision: "retry", reason: kind, attempts, retry_in_s: Math.round(wait / 1000), ...(kind === "hold" || kind === "blocked" ? { hold_until: new Date(hold.until).toISOString() } : {}), error });
   }
 
   // ---------- an automation's steps ----------
@@ -733,8 +745,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
-      // No answer from Meta: it may have gone out, so it is never sent again.
-      if (!(e instanceof MetaError)) {
+      // No answer from Meta, or a gateway's error: it may have gone out, so it is never sent again.
+      if (mayHaveArrived(e)) {
         release({ status: "failed", due_at: null, error: MAY_HAVE_BEEN_SENT }, [[s.id, "reached"], [s.id, "failed"]]);
         return log("run", { ...base, level: "error", decision: "fail", reason: "may_have_been_sent", error });
       }
@@ -744,16 +756,13 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         release({ due_at: now() + AUTH_HOLD_MS });
         return log("run", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
       }
-      if (kind === "hold") {
-        hold.strikes++;
-        hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
-      }
+      holdFor(hold, kind);
       const attempts = run.attempts + 1;
-      if (kind === "fatal" || attempts >= config.maxAttempts) {
+      if (giveUp(kind, attempts)) {
         release({ status: "failed", due_at: null, attempts, error }, [[s.id, "reached"], [s.id, "failed"]]);
         return log("run", { ...base, level: "error", decision: "fail", attempts, error });
       }
-      release({ attempts, error, due_at: now() + (kind === "throttled" ? HOUR : backoffMs(attempts)) });
+      release({ attempts, error, due_at: now() + waitFor(kind, attempts) });
       return log("run", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
     }
     // Meta took it: it is sent. If writing it down fails, the next turn only writes it down; it is never sent again.

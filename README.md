@@ -379,8 +379,10 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 - **After that message** nothing else can be sent until the person answers. ReplyBits sends a single message.
 - **750 private replies per hour** and account. ReplyBits stops at `HOURLY_BUDGET` (700) and the rest wait in the queue, or get a public reply asking for a private message when their automation allows it. Meta's current pages on private replies and on replies to comments (`POST /<comment id>/replies`) give no hourly figure, so 750 is an assumption to check against the errors Meta returns.
 - **New conversations** are capped as well. Past the cap Instagram refuses messages to people who never wrote to you. Those are retried every hour.
-- **App rate limits:** when Meta says the app or the account is calling too much, that account stops for 5 minutes, then twice as long each time, up to an hour. The other accounts keep going.
-- **Retries:** 2, 4, 8... minutes, capped at an hour, 12 tries at most. A deleted comment is not retried.
+- **App rate limits:** when Meta says the app or the account is calling too much (codes 4, 17, 32, 80002, 80006, or an HTTP 429), that account stops for 5 minutes, then twice as long each time, up to an hour. The other accounts keep going.
+- **A temporary block** (code 368, an action Meta considers abusive): that account stops for an hour, the log says so as an error, and the message is tried again after it.
+- **Retries:** 2, 4, 8... minutes, capped at an hour, 12 tries at most, for timeouts (408), server errors and Meta's own transient errors. An answer that is not Meta's (a proxy's page, an error without Meta's code) is tried 3 times at most, and the log keeps the start of its text. A deleted comment is not retried.
+- **Never twice:** an ordinary message (one set off by a message, a step, a reply typed in the inbox) that got no answer at all, or a gateway's 5xx without Meta's error, may have reached the person: it ends as "may have been sent" and is never sent again. So does any message that was on its way when the service stopped or crashed. A private reply to a comment keeps retrying, because Meta refuses a second one for the same comment.
 - **An invalid token** stops that account, keeps its comments queued and shows in the panel and in `/healthz`. Connect the account again to fix it.
 - **Your own comments** never count. Test from another account.
 
