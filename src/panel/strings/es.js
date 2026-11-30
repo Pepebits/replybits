@@ -620,6 +620,8 @@ export default {
       connect: "Conectar a…",
       connectFor: "Conectar «{out}» de {step} a…",
       nowhere: "Ningún paso (termina aquí)",
+      panMode: "Mover el lienzo",
+      touchHint: "En una pantalla táctil, un dedo desplaza la página. Para mover el lienzo, activa «Mover el lienzo» o usa el zoom; para mover una tarjeta, mantenla pulsada un momento y arrástrala.",
       cardHelp: "Flechas: mover. Intro: campos. Suprimir: borrar.",
       moved: "{step} movido.",
       connected: "«{out}» va ahora a {to}.",
