@@ -41,8 +41,13 @@ export function stubFetch(responses = []) {
   return fetch;
 }
 
+// Names as a test's DNS answers them: every name has one public address (from a documentation range), unless the test
+// passes its own `resolve`.
+export const publicResolve = async () => [{ address: "203.0.113.7", family: 4 }];
+
 // `rules: null` uses the rules kept in the store, as the real service does. `dbPath` lets a test reopen a file.
-export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = Date.UTC(2026, 10, 29, 12), dbPath = ":memory:", random } = {}) {
+// Browser notifications go through `fetch` too, to the push service at push.example.test.
+export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = Date.UTC(2026, 10, 29, 12), dbPath = ":memory:", random, resolve = publicResolve } = {}) {
   const clock = { t: start };
   const lines = [];
   const config = {
@@ -68,6 +73,7 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     conversationDays: 30,
     panelPassword: "",
     trustProxy: false,
+    pushHosts: ["push.example.test"],
     notifyWebhookUrl: "",
     notifyWebhookSecret: "",
     telegramBotToken: "",
@@ -79,6 +85,6 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     ...env,
   };
   const parsed = rules ? parseRules(rules) : null;
-  const app = createApp({ config, fetch, now: () => clock.t, random, sleep: async () => {}, write: (l) => lines.push(l), dbPath, ...(parsed ? { getRules: () => parsed } : {}) });
+  const app = createApp({ config, fetch, now: () => clock.t, random, sleep: async () => {}, write: (l) => lines.push(l), dbPath, pushPost: fetch, resolve, ...(parsed ? { getRules: () => parsed } : {}) });
   return { ...app, fetch, clock, lines, config, logs: () => lines.map((l) => JSON.parse(l)) };
 }
