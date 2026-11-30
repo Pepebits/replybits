@@ -15,6 +15,7 @@ import { createSettings } from "./settings.js";
 import { createMetaApps } from "./metaapps.js";
 import { createReporter } from "./errors.js";
 import { createInbox } from "./inbox.js";
+import { createTestCodes } from "./testcodes.js";
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -77,8 +78,10 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   const inbox = createInbox({ store, accounts, meta, config, log, now });
   const processor = createProcessor({ store, meta, accounts, getRules, notifier, inbox, config, log, now, random, sleep });
   inbox.setTrigger(processor.fromMessage);
+  const testCodes = createTestCodes({ store, now });
+  inbox.setTests(testCodes, processor.runTest);
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, box, keySource: master.source, log, now, prune });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, box, keySource: master.source, log, now, prune });
   const server = createServer({ config, processor, inbox, store, accounts, apps, connector, panel, log, getRules, now });
-  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, connector, panel, server, getRules, prune, version: VERSION };
+  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, getRules, prune, version: VERSION };
 }

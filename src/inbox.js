@@ -15,6 +15,9 @@ export const FIELDS_COMMENTS = "comments";
 export function createInbox({ store, accounts, meta, config, log, now = Date.now }) {
   // What a new incoming message may set off (the processor's fromMessage), set once both exist.
   let onMessage = () => false;
+  // Whether a message is a test code (see testcodes.js), and what runs the test.
+  let testCodes = { check: () => null };
+  let onTest = () => false;
   // An account here, and connected through the app that signed the delivery.
   const accountFor = (id, appId) => {
     const a = accounts.get(id);
@@ -45,15 +48,18 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       const out = e.type === "echo";
       // Whether the person had never written before this message: a "first message only" automation needs it.
       const first = !out && !store.contactByUser(e.accountId, e.userId)?.last_in_at;
+      // A test code is kept in the conversation like any message, out of the figures, and sets off its test alone.
+      const test = e.type === "message" ? testOf(e) : null;
       // Our own message coming back as an echo has the id we stored when it went out: it is not stored twice.
-      const id = store.addMessage({ accountId: e.accountId, userId: e.userId, mid: e.mid, direction: out ? "out" : "in", kind: e.kind, text: e.text, at: e.at, source: out ? "instagram" : null, status: out ? "sent" : null });
+      const id = store.addMessage({ accountId: e.accountId, userId: e.userId, mid: e.mid, direction: out ? "out" : "in", kind: e.kind, text: e.text, at: e.at, source: out ? "instagram" : null, status: out ? "sent" : null, test: Boolean(test?.match) });
       if (id === null) {
         log("dm_in", { ...base, decision: "skip", reason: "duplicate_delivery" });
         continue;
       }
       changed++;
       log("dm_in", { ...base, decision: "stored", message_kind: e.kind });
-      if (e.type === "message") triggered(e, first);
+      if (test?.match) tested(e, test);
+      else if (e.type === "message" && !test?.locked) triggered(e, first);
     }
     if (changed) setImmediate(() => fillUsernames().catch((err) => log("username_failed", { level: "warn", error: String(err.message ?? err) })));
     return changed;
@@ -65,6 +71,22 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       onMessage(e, { first, ...extra });
     } catch (err) {
       log("message_trigger", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
+    }
+  }
+
+  function testOf(e) {
+    try {
+      return testCodes.check(e);
+    } catch (err) {
+      log("test_run", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
+      return null;
+    }
+  }
+  function tested(e, test) {
+    try {
+      onTest(e, test);
+    } catch (err) {
+      log("test_run", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
     }
   }
 
@@ -94,7 +116,7 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   // person writes later. Meta's answer names the person; without it, the commenter's id is used.
   function recordAutomationDm(job, sent, text) {
     try {
-      const id = store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", trigger: job.trigger ?? null, status: "sent" });
+      const id = store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", trigger: job.trigger ?? null, status: "sent", test: Boolean(job.test) });
       // Its echo came in first: that row is this message.
       if (id === null && sent.messageId) store.claimEcho(job.account_id, sent.messageId, { ruleId: job.rule_id ?? 0, rule: job.rule ?? "" });
     } catch (err) {
@@ -143,5 +165,5 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
     for (const a of accounts.list()) if (a.token && a.subscribed_fields !== FIELDS) await subscribe(a);
   }
 
-  return { setTrigger: (fn) => (onMessage = fn), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
+  return { setTrigger: (fn) => (onMessage = fn), setTests: (codes, run) => ((testCodes = codes), (onTest = run)), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
 }

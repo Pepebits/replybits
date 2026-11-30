@@ -199,6 +199,17 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE UNIQUE INDEX IF NOT EXISTS messages_mid ON messages (account_id, mid) WHERE mid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_contact ON messages (contact_id, at);
 CREATE INDEX IF NOT EXISTS messages_due ON messages (status, retry_at);
+-- A code to test one automation on the real account: sent by private message to the account, it runs the automation
+-- for its sender. One per automation (a new one replaces the old), until expires_at. user_id and username: who asked
+-- for it, kept for the history.
+CREATE TABLE IF NOT EXISTS test_codes (
+  rule_id    INTEGER PRIMARY KEY,
+  code       TEXT NOT NULL,
+  user_id    INTEGER,
+  username   TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -212,12 +223,15 @@ CREATE TABLE IF NOT EXISTS events (
 const ADDED = {
   // trigger: what set the row off (see TRIGGERS in rules.js); NULL is a comment, as every row was before. A row of
   // another trigger stands for a direct message, a story reply or a mention: its text stays in the inbox, sealed.
-  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT" },
+  // test: 1 for a run asked for with a test code. It is kept out of every figure and of the waiting periods.
+  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT", test: "INTEGER NOT NULL DEFAULT 0" },
   // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
   // any_reply (story_reply): any reply, without keywords.
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
+  // test: 1 for a message of a test run, or the code that asked for it: never counted.
+  messages: { test: "INTEGER NOT NULL DEFAULT 0" },
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
@@ -387,6 +401,7 @@ export function openStore(path, { box = PLAIN } = {}) {
   // Every figure one comment row stands for. `people`: also who commented, when the day is still kept. A row of
   // another trigger is a message the inbox already counted as received: only what the automation did with it counts.
   const countComment = (row, { people = false } = {}) => {
+    if (row.test) return;
     if ((row.trigger ?? "comment") === "comment") bump(row.created_at, row, "received");
     if (row.status === "repeat" || row.status === "limited") bump(row.created_at, row, row.status);
     else if (row.status === "queued" || OUTCOMES.includes(row.status)) {
@@ -477,8 +492,8 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
   // A contact, made the first time a person writes or is written to.
-  const contactFor = (accountId, userId, at, { username = null, simulated = false } = {}) => {
-    if (!q(`SELECT 1 FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId))) bump(at, { account_id: accountId }, "new_contact", 1, "inbox");
+  const contactFor = (accountId, userId, at, { username = null, simulated = false, test = false } = {}) => {
+    if (!test && !q(`SELECT 1 FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId))) bump(at, { account_id: accountId }, "new_contact", 1, "inbox");
     q(`INSERT INTO contacts (account_id, user_id, username, first_at, last_at, simulated) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (account_id, user_id) DO UPDATE SET username = COALESCE(excluded.username, username)`).run(String(accountId), String(userId), username, at, at, simulated ? 1 : 0);
     return q(`SELECT * FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
@@ -497,9 +512,9 @@ export function openStore(path, { box = PLAIN } = {}) {
     addMessage(m) {
       return tx(() => {
         if (m.mid && q(`SELECT 1 FROM messages WHERE account_id = ? AND mid = ?`).get(String(m.accountId), String(m.mid))) return null;
-        const c = contactFor(m.accountId, m.userId, m.at, { username: m.username, simulated: m.simulated });
+        const c = contactFor(m.accountId, m.userId, m.at, { username: m.username, simulated: m.simulated, test: m.test });
         const id = Number(
-          q(`INSERT INTO messages (contact_id, account_id, mid, direction, kind, text, at, source, rule_id, rule, sent_by, status, retry_at, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          q(`INSERT INTO messages (contact_id, account_id, mid, direction, kind, text, at, source, rule_id, rule, sent_by, status, retry_at, sent_at, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
             c.id,
             String(m.accountId),
             m.mid ?? null,
@@ -514,15 +529,19 @@ export function openStore(path, { box = PLAIN } = {}) {
             m.status ?? null,
             m.status === "queued" ? m.at : null,
             m.status === "sent" ? m.at : null,
+            m.test ? 1 : 0,
           ).lastInsertRowid,
         );
+        // A test (the code that asks for it, the message it sends) changes the conversation, never a figure.
+        const counts = !m.test;
         if (m.direction === "in") {
           // A new message from the person opens the conversation again.
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_in_at = MAX(COALESCE(last_in_at, 0), ?), unread = unread + 1, closed = 0 WHERE id = ?`).run(m.at, m.at, c.id);
-          bump(m.at, { account_id: m.accountId }, "dm_in", 1, "inbox");
-          seen(m.at, { account_id: m.accountId }, m.userId, "inbox");
+          if (counts) bump(m.at, { account_id: m.accountId }, "dm_in", 1, "inbox");
+          if (counts) seen(m.at, { account_id: m.accountId }, m.userId, "inbox");
         } else {
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_out_at = MAX(COALESCE(last_out_at, 0), ?) WHERE id = ?`).run(m.at, m.at, c.id);
+          if (!counts) return id;
           if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source, m.trigger));
           // An automated private message that went out: its person was reached by that automation.
           if (m.source === "automation" && m.status === "sent") seen(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, m.userId, "reached");
@@ -538,8 +557,9 @@ export function openStore(path, { box = PLAIN } = {}) {
         const c = q(`SELECT id FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
         if (!c) return 0;
         const upTo = mid ? q(`SELECT at FROM messages WHERE account_id = ? AND mid = ?`).get(String(accountId), String(mid))?.at : null;
-        const marked = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source`).all(at, c.id, upTo ?? at);
+        const marked = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source, test`).all(at, c.id, upTo ?? at);
         for (const m of marked) {
+          if (m.test) continue;
           bump(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, "opened", 1, outTrigger(m.source));
           if (m.source === "automation") seen(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, userId, "seen");
         }
@@ -717,10 +737,10 @@ export function openStore(path, { box = PLAIN } = {}) {
     // `c.trigger`: what set it off, when it was not a comment. Such a row keeps no text: the message is in the inbox.
     insert: (c, rule, status, now) =>
       tx(() => {
-        const ruleId = ruleIdOf(rule);
+        const ruleId = c.ruleId ?? ruleIdOf(rule);
         const trigger = c.trigger && c.trigger !== "comment" ? String(c.trigger) : null;
         const added =
-          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
             c.commentId,
             c.userId,
             c.mediaId,
@@ -733,16 +753,17 @@ export function openStore(path, { box = PLAIN } = {}) {
             trigger === null ? (c.text ?? null) : null,
             ruleId,
             trigger,
+            c.test ? 1 : 0,
           ).changes > 0;
-        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger }, { people: true });
+        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger, test: c.test }, { people: true });
         return added;
       }),
     get: (id) => q(`SELECT * FROM comments WHERE comment_id = ?`).get(id) ?? null,
     hasRecent: (userId, rule, since, exceptId) =>
-      Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
+      Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND test = 0 AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
     // Automated messages for one person of one account since then, whatever set them off: the loop guard counts them.
     automatedSince: (accountId, userId, since) =>
-      q(`SELECT COUNT(*) AS n FROM comments WHERE account_id IS ? AND user_id = ? AND status IN ('sent', 'queued', 'dry_run') AND created_at >= ?`).get(accountId == null ? null : String(accountId), String(userId), since).n,
+      q(`SELECT COUNT(*) AS n FROM comments WHERE account_id IS ? AND user_id = ? AND status IN ('sent', 'queued', 'dry_run') AND test = 0 AND created_at >= ?`).get(accountId == null ? null : String(accountId), String(userId), since).n,
     // Whether somebody answered this person by hand since then: from the inbox, or from the Instagram app.
     manualReplySince: (accountId, userId, since) =>
       Boolean(
@@ -772,7 +793,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id);
-        if (before?.status !== "queued") return;
+        if (before?.status !== "queued" || before.test) return;
         bump(before.created_at, before, "sent");
         if (linked) seen(now, before, before.user_id, "linked");
       }),
@@ -780,15 +801,15 @@ export function openStore(path, { box = PLAIN } = {}) {
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id);
-        if (before?.status === "queued" && OUTCOMES.includes(status)) bump(before.created_at, before, status);
+        if (before?.status === "queued" && !before.test && OUTCOMES.includes(status)) bump(before.created_at, before, status);
       }),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
     // A comment can be answered for 7 days (`before`); a message, a story reply or a mention only inside the person's
     // 24-hour window (`beforeWindow`).
     expire: (before, beforeWindow = before) =>
       tx(() => {
-        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND (created_at < ? OR (trigger IS NOT NULL AND created_at < ?)) RETURNING account_id, rule, rule_id, created_at, trigger`).all(before, beforeWindow);
-        for (const row of gone) bump(row.created_at, row, "expired");
+        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND (created_at < ? OR (trigger IS NOT NULL AND created_at < ?)) RETURNING account_id, rule, rule_id, created_at, trigger, test`).all(before, beforeWindow);
+        for (const row of gone) if (!row.test) bump(row.created_at, row, "expired");
         return gone.length;
       }),
     // The log keeps `days` days: an older row is deleted, unless something still needs it. Then it stays, without the
@@ -808,6 +829,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       // The figures stay. Who commented is kept PEOPLE_DAYS, and a counted link until it expires.
       q(`DELETE FROM daily_people WHERE day < ?`).run(dayOf(now - PEOPLE_DAYS * DAY));
       q(`DELETE FROM links WHERE expires_at <= ?`).run(now);
+      q(`DELETE FROM test_codes WHERE expires_at <= ?`).run(now);
       let messages = 0;
       if (conversationDays) {
         const old = now - conversationDays * DAY;
@@ -948,6 +970,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     },
     deleteRule(id) {
       rulesVersion++;
+      q(`DELETE FROM test_codes WHERE rule_id = ?`).run(Number(id));
       return q(`DELETE FROM rules WHERE id = ?`).run(Number(id)).changes > 0;
     },
 
@@ -1070,6 +1093,21 @@ export function openStore(path, { box = PLAIN } = {}) {
       pruneNoisy(noisyMax);
       q(`DELETE FROM events WHERE NOT (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE NOT (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
     },
+
+    // ---------- test codes ----------
+    // A new code for an automation replaces the one it had. False when another automation has that code right now.
+    setTestCode(ruleId, code, { userId = null, username = null }, now, expiresAt) {
+      return tx(() => {
+        if (q(`SELECT 1 FROM test_codes WHERE code = ? AND expires_at > ? AND rule_id != ?`).get(String(code), now, Number(ruleId))) return false;
+        q(`INSERT INTO test_codes (rule_id, code, user_id, username, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (rule_id) DO UPDATE SET code = excluded.code, user_id = excluded.user_id, username = excluded.username, created_at = excluded.created_at, expires_at = excluded.expires_at`).run(Number(ruleId), String(code), userId, username, now, expiresAt);
+        return true;
+      });
+    },
+    testCode: (ruleId, now) => q(`SELECT * FROM test_codes WHERE rule_id = ? AND expires_at > ?`).get(Number(ruleId), now) ?? null,
+    testCodeByCode: (code, now) => q(`SELECT * FROM test_codes WHERE code = ? AND expires_at > ?`).get(String(code), now) ?? null,
+    anyTestCode: (now) => Boolean(q(`SELECT 1 FROM test_codes WHERE expires_at > ? LIMIT 1`).get(now)),
+    pruneTestCodes: (now) => q(`DELETE FROM test_codes WHERE expires_at <= ?`).run(now).changes,
 
     // ---------- settings ----------
     getSecret: (key) => {

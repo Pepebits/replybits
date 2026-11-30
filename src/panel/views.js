@@ -358,7 +358,7 @@ function logTable(rows, accounts, id) {
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
       cell(c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : (c.text ?? html`<span class="muted">${t.log.textGone}</span>`), "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
-      cell(html`${statusBadge(c.status)}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
+      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.status.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
     ]),
   });
 }
@@ -1045,7 +1045,30 @@ ${error ? html`<span id="err-trigger" class="field-error">${error}</span>` : ""}
 </fieldset>`;
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90 }) {
+// Testing an automation on the real account: the code to send, where and until when, and the button for a new one. It
+// sends for real even in dry run, and the button says so.
+function testPanel(rule, test, csrf) {
+  const s = t.rules.test;
+  const where = test.accounts.length ? test.accounts.map((a) => accountName(a)).join(", ") : null;
+  return html`<section id="test" class="card card-measure" aria-labelledby="h-test">
+<h2 id="h-test" class="with-icon">${titled("send", s.title)}</h2>
+<p>${s.intro}</p>
+<p class="notice notice-warn">${s.real}</p>
+${
+  test.code
+    ? html`<div class="test-code"><p class="test-code-label">${s.code}</p><p class="test-code-value mono">${test.code.code}</p></div>
+<p>${raw(fill(esc(where ? s.sendTo : s.sendToAny), { account: esc(where ?? ""), when: when(test.code.expires_at) }))}</p>
+<p class="hint">${s.after}</p>`
+    : html`<p class="hint">${where ? s.none : s.noAccounts}</p>`
+}
+${foot(
+  html`<form method="post" action="${BASE}/automations/${rule.id}/test">${csrfField(csrf)}<button type="submit" class="btn btn-primary">${test.code ? s.again : s.ask}</button></form>`,
+  test.code ? s.replaces : "",
+)}
+</section>`;
+}
+
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -1059,6 +1082,7 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     dryRun,
     me,
     actions: !isNew && f ? periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`) : "",
+    flash,
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
     body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
 <form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
@@ -1110,7 +1134,8 @@ ${publicUrl ? "" : html`<span id="track-off" class="hint">${t.rules.trackNeedsUr
 <label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
 ${foot(html`<a class="btn" href="${BASE}/automations">${t.rules.cancel}</a>
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
-</form>`,
+</form>
+${!isNew && test && rule.id ? testPanel(rule, test, csrf) : ""}`,
   });
 }
 
