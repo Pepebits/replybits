@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+- **Accounts get their messages.** Subscribing an account asked Meta for `message_echoes`, which
+  the account subscription does not take, so every account fell back to comments only and the
+  inbox, the message triggers, read receipts and buttons got nothing. Accounts are now subscribed
+  without it; `set-webhook` still switches it on for the app.
+- Subscriptions are tried again on the next start, so an account left on comments only by 1.1.0
+  is fixed by upgrading.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
@@ -73,5 +83,6 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.1.1]: https://github.com/Pepebits/replybits/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Pepebits/replybits/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Pepebits/replybits/releases/tag/v1.0.0
