@@ -576,7 +576,6 @@ export default {
       connectFor: "Connect “{out}” of {step} to…",
       nowhere: "No step (ends here)",
       cardHelp: "Arrow keys: move. Enter: fields. Delete: delete.",
-      cardLabel: "{step}. {summary}",
       moved: "{step} moved.",
       connected: "“{out}” now goes to {to}.",
       disconnected: "“{out}” no longer goes to any step.",

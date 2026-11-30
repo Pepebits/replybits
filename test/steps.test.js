@@ -182,15 +182,22 @@ test("steps: adding and deleting a step with the form, deleting asks first, and 
   assert.equal(p.app.store.flow(id).draft, null);
 });
 
-test("steps: the canvas page works without its script: the draft drawn and in text, the form one link away", async (t) => {
+test("steps: the canvas page works without its script: the draft drawn and in text, the form one link away, its script only there", async (t) => {
   const { p, id, draft } = await setUp(t);
   await draft(GRAPH);
   const page = (await p.request(`/panel/automations/${id}/flow/edit`)).text;
+  assert.match(page, /<script src="\/panel\/assets\/flow-editor\.js\?v=[0-9a-f]{10}" defer><\/script>/);
   assert.match(page, /data-flow-noscript>Sin scripts este es el borrador/);
   assert.match(page, /<svg class="flow-svg"/);
   assert.match(page, /<ol class="flow-list">/);
   assert.match(page, /data-graph="\{&quot;steps&quot;:/);
   assert.match(page, /<form method="post" action="\/panel\/automations\/\d+\/flow\/publish"/);
+  // No other page loads its script.
+  for (const path of ["/panel", `/panel/automations/${id}`, `/panel/automations/${id}/flow`, `/panel/automations/${id}/flow/form`]) assert.doesNotMatch((await p.request(path)).text, /flow-editor\.js/, path);
+  const script = await p.request("/panel/assets/flow-editor.js");
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get("content-type"), /^text\/javascript/);
+  assert.doesNotMatch(script.text, /innerHTML|outerHTML|insertAdjacentHTML|DOMParser|eval\(|new Function|setAttribute\("style"/);
 });
 
 test("steps: hostile text is escaped in the drawing, the list, the form and the canvas's data", async (t) => {

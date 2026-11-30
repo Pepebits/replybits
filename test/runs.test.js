@@ -241,6 +241,10 @@ test("runs: dry run and the simulator follow the steps and keep every message as
   assert.deepEqual(out.map((m) => [m.text, m.status]), [["Hola", "dry_run"], ["Segundo", "dry_run"]]);
   assert.deepEqual(app.store.tagsOf([c.id]).get(c.id).map((x) => x.name), ["simulado"]);
   assert.deepEqual(app.store.stepTotals({ ruleId: id }).s4, { reached: 1, dry_run: 1 });
+  // Simulated messages are not counted as sent anywhere; the first one is the run's one simulated reply.
+  const totals = app.store.statTotals({});
+  assert.equal(totals.dm_out ?? 0, 0);
+  assert.equal(totals.dry_run, 1);
 
   // A test code: sent for real even in dry run, following the steps, and no step counts it.
   const t = setUp({ graph, env: { dryRun: true } });

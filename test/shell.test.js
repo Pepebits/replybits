@@ -38,7 +38,7 @@ test("i18n: Spanish and English have the same keys and the same placeholders in 
   assert.deepEqual(differ, []);
   // Nothing left in Spanish by accident: the texts that are the same in both are names and symbols.
   const same = [...es].filter(([k, v]) => en.get(k).text === v.text).map(([k]) => k);
-  const allowed = /^(brand|langNames › |confirm › row|accounts › (lastHourOf|token)|apps › appId|settings › (errors › dsn|tabs › general)|rules › (name|postTypes › reel)|users › (roles › editor|off)$|inbox › (hours|minutes)$|flows › (outs › no|sum › (hours|hoursMin|mins)|editor › cardLabel|err › where)$)/;
+  const allowed = /^(brand|langNames › |confirm › row|accounts › (lastHourOf|token)|apps › appId|settings › (errors › dsn|tabs › general)|rules › (name|postTypes › reel)|users › (roles › editor|off)$|inbox › (hours|minutes)$|flows › (outs › no|sum › (hours|hoursMin|mins)|err › where)$)/;
   assert.deepEqual(same.filter((k) => !allowed.test(k)), []);
 });
 

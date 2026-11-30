@@ -520,6 +520,43 @@ main { flex: 1 0 auto; }
 .flow-wait { display: grid; grid-template-columns: repeat(2, minmax(0, 10rem)); gap: 12px; }
 .label-like { font-weight: 700; }
 
+/* The canvas (flow-editor.js): the cards beside a panel with the selected one's fields; one above the other on a
+   phone. A card takes the focus and the pointer; dragging it, the canvas behind it and a line from a way out are
+   handled by the script, so the canvas takes no touch gestures of its own. */
+.flow-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; }
+.flow-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.flow-save-state { min-height: 1.5em; }
+.flow-workspace { display: grid; gap: 16px; align-items: start; }
+@media (min-width: 1100px) { .flow-workspace { grid-template-columns: minmax(0, 1fr) 24rem; } }
+.flow-canvas { position: relative; height: max(26rem, 68vh); overflow: hidden; background: var(--surface); border: 2px solid var(--border); box-shadow: var(--shadow); }
+.flow-canvas-svg { display: block; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; cursor: grab; }
+.flow-dragging .flow-canvas-svg, .flow-canvas-svg:active { cursor: grabbing; }
+.flow-bg { fill: transparent; }
+.flow-canvas .flow-card { cursor: move; outline: none; }
+.flow-canvas .flow-card:focus-visible .flow-card-box { stroke: var(--focus); stroke-width: 5; }
+.flow-canvas .flow-card[aria-pressed="true"] .flow-card-box { stroke-width: 4; }
+.flow-canvas .flow-card[aria-pressed="true"] .flow-card-head { fill: var(--primary-bg); }
+.flow-canvas .flow-card[aria-pressed="true"] .flow-card-title { fill: var(--primary-fg); }
+.flow-port-hit { fill: transparent; cursor: crosshair; }
+.flow-edge-ghost { stroke-dasharray: 6 4; }
+.flow-panel { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+.flow-panel-body { display: grid; gap: 16px; justify-items: start; min-width: 0; }
+.flow-panel-body > .field, .flow-panel-body > fieldset { max-width: none; }
+.flow-panel .variant { grid-template-columns: minmax(0, 1fr); }
+.flow-out-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; width: 100%; }
+.flow-out-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 2px solid var(--line); }
+.flow-out-where { overflow-wrap: anywhere; min-width: 0; }
+.flow-menu { position: fixed; inset: auto; margin: 0; padding: 6px; min-width: 14rem; max-width: min(22rem, calc(100vw - 16px)); max-height: 60vh; overflow: auto; background: var(--card); color: var(--text); border: 2px solid var(--border); box-shadow: var(--shadow-lg); }
+.flow-menu [role="menu"] { display: grid; gap: 2px; }
+.flow-menu-item { display: flex; align-items: center; min-height: 44px; width: 100%; padding: 8px 12px; border: 2px solid transparent; background: none; color: inherit; font: 600 0.95rem/1.3 var(--font-body); text-align: left; cursor: pointer; }
+.flow-menu-item:focus { outline: none; background: var(--surface); border-color: var(--border); }
+.flow-menu-item:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.flow-menu-current { text-decoration: underline 3px; text-underline-offset: 4px; }
+.flow-connect[aria-expanded="true"] { background: var(--primary-bg); color: var(--primary-fg); }
+.flow-error-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-align: left; cursor: pointer; }
+.flow-alert:empty { display: none; }
+@media (max-width: 1099px) { .flow-panel { position: static; max-height: none; } }
+
 /* ---------- contacts ---------- */
 /* Tags as chips: the name after a tag icon, and a 44 px button that takes it off. Never colour alone. */
 .tag-editor { display: grid; gap: 14px; justify-items: start; min-width: 0; }
@@ -783,4 +820,7 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .flow-arrow path, .flow-port { fill: CanvasText; }
   .flow-port-open { fill: Canvas; stroke: CanvasText; }
   .flow-card-bad .flow-card-box { stroke: Highlight; }
+  .flow-canvas .flow-card:focus-visible .flow-card-box, .flow-canvas .flow-card[aria-pressed="true"] .flow-card-box { stroke: Highlight; }
+  .flow-menu { border-color: CanvasText; }
+  .flow-menu-item:focus { border-color: Highlight; }
 }

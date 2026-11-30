@@ -158,6 +158,8 @@ export function safeBack(value) {
 const ASSETS = {
   "panel.css": "text/css; charset=utf-8",
   "panel.js": "text/javascript; charset=utf-8",
+  // The automation canvas: loaded only on its own page.
+  "flow-editor.js": "text/javascript; charset=utf-8",
   "icon.svg": "image/svg+xml",
   "fonts/inter.woff2": "font/woff2",
   "fonts/hanken-grotesk.woff2": "font/woff2",

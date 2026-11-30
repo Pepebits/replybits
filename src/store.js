@@ -692,7 +692,8 @@ export function openStore(path, { box = PLAIN } = {}) {
         } else {
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_out_at = MAX(COALESCE(last_out_at, 0), ?) WHERE id = ?`).run(m.at, m.at, c.id);
           if (!counts) return id;
-          if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source, m.trigger));
+          // A message kept as simulated (dry run, a simulated person) went to nobody: it is not counted as sent.
+          if (m.status !== "queued" && m.status !== "dry_run") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source, m.trigger));
           // An automated private message that went out: its person was reached by that automation.
           if (m.source === "automation" && m.status === "sent") seen(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, m.userId, "reached");
         }

@@ -1,0 +1,714 @@
+// The steps of an automation on a canvas: cards joined by lines, moved and joined with the pointer or the keyboard,
+// their fields in a side panel, the draft saved as it changes and published with one button. Loaded only on the
+// editor page. Without it the page shows the draft drawn and in text, and the form edits it all.
+// Everything is built with createElement / createElementNS and textContent: nothing is parsed as markup.
+(() => {
+  "use strict";
+  const root = document.querySelector("[data-flow-editor]");
+  if (!root) return;
+
+  const SVG = "http://www.w3.org/2000/svg";
+  const W = JSON.parse(root.dataset.words);
+  const k = W.flows;
+  const TAGS = JSON.parse(root.dataset.tags || "[]");
+  const MAX_STEPS = Number(root.dataset.maxSteps) || 20;
+  const CARD_W = 240;
+  const CARD_HEAD = 62;
+  const ROW_H = 26;
+  const CANVAS_MAX = 4000;
+  const STEP = 20;
+  const ADDABLE = ["message", "wait", "condition", "split", "tag"];
+  const CONDITIONS = ["tapped", "clicked", "replied", "tag"];
+  let graph = JSON.parse(root.dataset.graph);
+  let rev = Number(root.dataset.rev);
+  let selected = null;
+  let conflicted = false;
+  const bad = new Set();
+  const view = { x: 20, y: 20, scale: 1 };
+
+  const publishForm = document.querySelector("[data-flow-publish]");
+  const csrf = publishForm.elements.csrf.value;
+  const revField = publishForm.querySelector("[data-flow-rev]");
+  const errorsBox = publishForm.querySelector("[data-flow-errors]");
+  const live = root.querySelector("[data-flow-status]");
+
+  // ---------- small helpers ----------
+  const fill = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (_m, key) => (vars[key] ?? "").toString());
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [a, v] of Object.entries(attrs)) {
+      if (v === false || v == null) continue;
+      if (a === "text") e.textContent = v;
+      else if (a === "class") e.className = v;
+      else if (a.startsWith("on")) e.addEventListener(a.slice(2), v);
+      else e.setAttribute(a, v === true ? "" : String(v));
+    }
+    for (const kid of kids) if (kid != null) e.append(kid);
+    return e;
+  };
+  const sv = (tag, attrs = {}, ...kids) => {
+    const e = document.createElementNS(SVG, tag);
+    for (const [a, v] of Object.entries(attrs)) if (v != null && v !== false) a === "text" ? (e.textContent = v) : e.setAttribute(a, String(v));
+    for (const kid of kids) if (kid != null) e.append(kid);
+    return e;
+  };
+  // Said once by the status region: a new text at once, the same text again after a moment empty.
+  const say = (text) => {
+    if (live.textContent !== text) return void (live.textContent = text);
+    live.textContent = "";
+    setTimeout(() => (live.textContent = text), 50);
+  };
+  const cut = (s, n) => {
+    const chars = [...String(s ?? "").replace(/\s+/g, " ").trim()];
+    return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
+  };
+  const clamp = (v) => Math.round(Math.min(CANVAS_MAX, Math.max(0, v)));
+  const byId = (id) => graph.steps.find((s) => s.id === id) ?? null;
+  const stepName = (s) => fill(k.stepTyped, { n: Number(s.id.slice(1)), type: k.types[s.type] ?? s.type });
+
+  // ---------- the model (the server checks it all again) ----------
+  function outputs(s) {
+    if (s.type === "message") return [...s.buttons.filter((b) => b.kind === "continue").map((b) => ({ key: b.id, to: b.next ?? null, button: b })), { key: "next", to: s.next ?? null }];
+    if (s.type === "condition") return [{ key: "yes", to: s.yes ?? null }, { key: "no", to: s.no ?? null }];
+    if (s.type === "split") return s.paths.map((p, i) => ({ key: `p${i}`, to: p.next ?? null }));
+    return [{ key: "next", to: s.next ?? null }];
+  }
+  function setOut(s, key, to) {
+    if (/^b[1-3]$/.test(key)) s.buttons.find((b) => b.id === key).next = to;
+    else if (/^p[0-3]$/.test(key)) s.paths[Number(key.slice(1))].next = to;
+    else if (key === "yes" || key === "no") s[key] = to;
+    else s.next = to;
+  }
+  function wouldLoop(from, to) {
+    if (!to) return false;
+    if (from === to) return true;
+    const seen = new Set();
+    const walk = (id) => {
+      if (id === from) return true;
+      if (seen.has(id) || !byId(id)) return false;
+      seen.add(id);
+      return outputs(byId(id)).some((o) => o.to && walk(o.to));
+    };
+    return walk(to);
+  }
+  const height = (s) => CARD_HEAD + ROW_H * Math.max(1, outputs(s).length) + 10;
+  const pct = (s, i) => {
+    const total = s.paths.reduce((a, p) => a + (Number(p.weight) || 0), 0);
+    return total ? Math.round(((Number(s.paths[i].weight) || 0) * 100) / total) : 0;
+  };
+  function outLabel(s, o) {
+    if (o.button) return o.button.title ? fill(k.outs.button, { title: o.button.title }) : fill(k.outs.buttonBlank, { n: o.button.id.slice(1) });
+    if (o.key === "yes" || o.key === "no") return k.outs[o.key];
+    if (/^p\d$/.test(o.key)) return fill(k.outs.path, { n: Number(o.key.slice(1)) + 1, pct: pct(s, Number(o.key.slice(1))) });
+    return s.type === "message" ? k.outs.sent : k.outs.next;
+  }
+  function waitText(m) {
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    return h ? (mm ? fill(k.sum.hoursMin, { h, m: mm }) : fill(k.sum.hours, { h })) : fill(k.sum.mins, { m: mm });
+  }
+  function summary(s) {
+    switch (s.type) {
+      case "start":
+        return fill(k.sum.start, { trigger: W.triggers[W.trigger] ?? "" });
+      case "message":
+        return s.variants.find((v) => v.text)?.text || k.sum.noText;
+      case "wait":
+        return fill(k.sum.wait, { time: waitText(Number(s.minutes) || 0) });
+      case "condition":
+        if (s.test === "tapped" && s.button) {
+          const [sid, bid] = s.button.split(".");
+          return fill(k.sum.tests.tappedOne, { title: byId(sid)?.buttons?.find((b) => b.id === bid)?.title ?? bid });
+        }
+        return fill(k.sum.tests[s.test] ?? k.sum.tests.replied, { tag: s.tag || k.sum.noTag });
+      case "split":
+        return s.paths.map((_, i) => `${pct(s, i)} %`).join(" · ");
+      default:
+        return fill(s.action === "remove" ? k.sum.tagRemove : k.sum.tagAdd, { tag: s.tag || k.sum.noTag });
+    }
+  }
+  function newId() {
+    for (let i = 1; i < 1000; i++) if (!byId(`s${i}`)) return `s${i}`;
+    return null;
+  }
+  function blank(type, x, y) {
+    const base = { id: newId(), type, x: clamp(x), y: clamp(y) };
+    if (type === "message") return { ...base, variants: [{ text: "", weight: 1 }], buttons: [], next: null };
+    if (type === "wait") return { ...base, minutes: 60, next: null };
+    if (type === "condition") return { ...base, test: "replied", button: null, tag: "", yes: null, no: null };
+    if (type === "split") return { ...base, paths: [{ weight: 50, next: null }, { weight: 50, next: null }] };
+    return { ...base, action: "add", tag: "", next: null };
+  }
+  function remove(id) {
+    graph.steps = graph.steps.filter((s) => s.id !== id);
+    for (const s of graph.steps) {
+      for (const o of outputs(s)) if (o.to === id) setOut(s, o.key, null);
+      if (s.type === "condition" && s.button && s.button.startsWith(`${id}.`)) s.button = null;
+    }
+  }
+  // A line from a way out to a card: into its left side when it is to the right, else into its top. As the server
+  // draws it.
+  function edgePath(x1, y1, to) {
+    if (to.x >= x1 - 20) {
+      const x2 = to.x - 6;
+      const y2 = to.y + 15;
+      const bend = Math.max(40, Math.abs(x2 - x1) / 2);
+      return `M${x1} ${y1} C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
+    }
+    const x2 = to.x + CARD_W / 2;
+    const y2 = to.y - 6;
+    return `M${x1} ${y1} C${x1 + 60} ${y1} ${x2} ${Math.min(y2 - 40, y1 + 60)} ${x2} ${y2}`;
+  }
+  const rowY = (s, i) => s.y + CARD_HEAD + ROW_H * i + 18;
+
+  // ---------- the page: the static drawing gives way to the canvas ----------
+  root.querySelector("[data-flow-noscript]").hidden = true;
+  root.querySelector("[data-flow-intro]").hidden = false;
+  root.querySelector("[data-flow-static]").hidden = true;
+
+  const saveState = el("p", { class: "flow-save-state hint", text: k.editor.saved });
+  const alertBox = el("div", { class: "flow-alert", role: "alert" });
+  const addButtons = ADDABLE.map((type) => el("button", { type: "button", class: "btn", "data-add": type, text: fill(k.editor.addType, { type: k.types[type] }), onclick: () => add(type) }));
+  const zoomButtons = [
+    el("button", { type: "button", class: "btn", text: k.editor.zoomOut, onclick: () => zoom(view.scale - 0.2) }),
+    el("button", { type: "button", class: "btn", text: k.editor.zoomReset, onclick: () => zoom(1, true) }),
+    el("button", { type: "button", class: "btn", text: k.editor.zoomIn, onclick: () => zoom(view.scale + 0.2) }),
+  ];
+  const toolbar = el(
+    "div",
+    { class: "flow-toolbar" },
+    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.add }, ...addButtons),
+    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.canvas }, ...zoomButtons),
+  );
+  const help = el("p", { id: "flow-card-help", class: "sr-only", text: k.editor.cardHelp });
+  const svg = sv("svg", { class: "flow-canvas-svg", role: "group", "aria-label": k.editor.canvas });
+  const defs = sv("defs", {}, sv("marker", { id: "flow-edit-arrow", class: "flow-arrow", viewBox: "0 0 10 10", refX: 4, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto-start-reverse" }, sv("path", { d: "M0 0L10 5L0 10z" })));
+  const world = sv("g", { class: "flow-world" });
+  const edges = sv("g", { class: "flow-edges" });
+  const ghost = sv("path", { class: "flow-edge flow-edge-ghost", d: "" });
+  const cards = sv("g", { class: "flow-cards" });
+  world.append(edges, ghost, cards);
+  svg.append(defs, sv("rect", { class: "flow-bg", x: -10000, y: -10000, width: 20000, height: 20000 }), world);
+  const canvas = el("div", { class: "flow-canvas" }, svg);
+  const panelBody = el("div", { class: "flow-panel-body" });
+  const panelTitle = el("h2", { id: "h-flow-panel", tabindex: "-1", text: k.editor.panelTitle });
+  const panel = el("aside", { class: "card flow-panel", "aria-labelledby": "h-flow-panel" }, panelTitle, panelBody);
+  const workspace = el("div", { class: "flow-workspace" }, canvas, panel);
+  root.append(toolbar, saveState, alertBox, help, workspace);
+
+  // ---------- drawing ----------
+  function applyView() {
+    world.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.scale})`);
+  }
+  function zoom(scale, reset = false) {
+    view.scale = Math.min(2, Math.max(0.4, Math.round(scale * 10) / 10));
+    if (reset) Object.assign(view, { x: 20, y: 20 });
+    applyView();
+  }
+  function drawEdges() {
+    edges.replaceChildren(
+      ...graph.steps.flatMap((s) =>
+        outputs(s)
+          .map((o, i) => [o, i])
+          .filter(([o]) => o.to && byId(o.to))
+          .map(([o, i]) => sv("path", { class: "flow-edge", d: edgePath(s.x + CARD_W, rowY(s, i) - 5, byId(o.to)), "marker-end": "url(#flow-edit-arrow)" })),
+      ),
+    );
+  }
+  function card(s) {
+    const outs = outputs(s);
+    const g = sv("g", {
+      class: `flow-card flow-${s.type}${bad.has(s.id) ? " flow-card-bad" : ""}`,
+      tabindex: "0",
+      role: "button",
+      "aria-pressed": selected === s.id ? "true" : "false",
+      // Named by its own words, as a button is: the title and the line under it. The ways out (hidden from the name)
+      // are said in the panel.
+      "aria-describedby": "flow-card-help",
+      "data-step": s.id,
+      transform: `translate(${s.x} ${s.y})`,
+    });
+    g.append(
+      sv("rect", { class: "flow-card-box", x: 0, y: 0, width: CARD_W, height: height(s) }),
+      sv("rect", { class: "flow-card-head", x: 0, y: 0, width: CARD_W, height: 30 }),
+      sv("text", { class: "flow-card-title", id: `fc-${s.id}-t`, x: 12, y: 20, text: `${bad.has(s.id) ? "! " : ""}${stepName(s)}` }),
+      sv("text", { class: "flow-card-text", id: `fc-${s.id}-s`, x: 12, y: 50, text: cut(summary(s), 30) }),
+    );
+    const rows = sv("g", { "aria-hidden": "true" });
+    g.append(rows);
+    outs.forEach((o, i) => {
+      const y = CARD_HEAD + ROW_H * i + 18;
+      rows.append(sv("text", { class: "flow-out", x: 12, y, text: `${cut(outLabel(s, o), o.to ? 26 : 19)}${o.to ? "" : ` · ${k.endShort}`}` }));
+      rows.append(sv("circle", { class: `flow-port${o.to ? "" : " flow-port-open"}`, cx: CARD_W, cy: y - 5, r: 7 }));
+      rows.append(sv("circle", { class: "flow-port-hit", cx: CARD_W, cy: y - 5, r: 16, "data-out": o.key }));
+    });
+    return g;
+  }
+  function draw() {
+    const focused = document.activeElement?.closest?.(".flow-card")?.dataset.step ?? null;
+    cards.replaceChildren(...graph.steps.map(card));
+    drawEdges();
+    if (focused) cards.querySelector(`[data-step="${focused}"]`)?.focus({ preventScroll: true });
+  }
+  function moveCard(s) {
+    cards.querySelector(`[data-step="${s.id}"]`)?.setAttribute("transform", `translate(${s.x} ${s.y})`);
+    drawEdges();
+  }
+
+  // ---------- saving: the draft goes to the server a moment after each change ----------
+  let timer = null;
+  let saving = false;
+  let again = false;
+  const post = (url, fields) =>
+    fetch(url, { method: "POST", body: new URLSearchParams({ csrf, ...fields }), credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+  function showConflict(message) {
+    conflicted = true;
+    clearTimeout(timer);
+    alertBox.replaceChildren(el("div", { class: "notice notice-error" }, el("p", { text: message || k.editor.conflict }), el("p", {}, el("button", { type: "button", class: "btn", text: k.editor.reload, onclick: () => location.reload() }))));
+    saveState.textContent = "";
+  }
+  function changed() {
+    if (conflicted) return;
+    saveState.textContent = k.editor.saving;
+    clearTimeout(timer);
+    timer = setTimeout(save, 700);
+  }
+  async function save() {
+    if (conflicted) return;
+    if (saving) {
+      again = true;
+      return;
+    }
+    saving = true;
+    try {
+      const res = await post(root.dataset.draftUrl, { graph: JSON.stringify(graph), rev: String(rev) });
+      const body = await res.json().catch(() => ({}));
+      if (res.status === 409) return showConflict(body.message);
+      if (res.status === 422) {
+        saveState.textContent = fill(k.editor.invalid, { error: body.errors?.[0]?.message ?? "" });
+        return;
+      }
+      if (!res.ok || !body.ok) throw new Error(String(res.status));
+      rev = body.rev;
+      revField.value = String(rev);
+      saveState.textContent = k.editor.saved;
+      alertBox.replaceChildren();
+    } catch {
+      saveState.textContent = k.editor.failed;
+    } finally {
+      saving = false;
+      if (again) {
+        again = false;
+        save();
+      }
+    }
+  }
+
+  // ---------- publishing: the graph goes with it, the server's messages come back next to the steps ----------
+  publishForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (conflicted) return showConflict();
+    clearTimeout(timer);
+    const button = e.submitter;
+    if (button) button.disabled = true;
+    try {
+      const res = await post(publishForm.action, { graph: JSON.stringify(graph), rev: String(rev) });
+      const body = await res.json().catch(() => ({}));
+      if (res.status === 409) return showConflict(body.message);
+      if (res.ok && body.ok) return location.assign(body.url);
+      bad.clear();
+      for (const err of body.errors ?? []) if (err.step) bad.add(err.step);
+      errorsBox.setAttribute("role", "alert");
+      errorsBox.replaceChildren(
+        el("p", { class: "field-error", text: k.editor.publishErrors }),
+        el(
+          "ul",
+          { class: "flow-errors" },
+          ...(body.errors ?? []).map((err) => el("li", {}, err.step && byId(err.step) ? el("button", { type: "button", class: "flow-error-link", text: err.message, onclick: () => select(err.step, true) }) : document.createTextNode(err.message))),
+        ),
+      );
+      draw();
+    } catch {
+      saveState.textContent = k.editor.failed;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  });
+
+  // ---------- adding, selecting, deleting ----------
+  function add(type) {
+    if (graph.steps.length >= MAX_STEPS) return say(fill(k.editor.full, { n: MAX_STEPS }));
+    const r = canvas.getBoundingClientRect();
+    const s = blank(type, (r.width / 2 - view.x) / view.scale - CARD_W / 2, (r.height / 3 - view.y) / view.scale);
+    graph.steps.push(s);
+    selected = s.id;
+    draw();
+    renderPanel();
+    changed();
+    cards.querySelector(`[data-step="${s.id}"]`)?.focus();
+    say(fill(k.editor.added, { step: stepName(s) }));
+  }
+  function select(id, toPanel = false) {
+    selected = id;
+    draw();
+    renderPanel();
+    if (toPanel) panelTitle.focus();
+  }
+  function askDelete(s) {
+    const dialog = el("dialog", { class: "ask", "aria-labelledby": "flow-del-title", "aria-describedby": "flow-del-body" });
+    const cancel = el("button", { type: "button", class: "btn", autofocus: true, text: W.cancel, onclick: () => dialog.close() });
+    const yes = el("button", {
+      type: "button",
+      class: "btn btn-danger btn-solid",
+      text: k.editor.deleteConfirm,
+      onclick: () => {
+        remove(s.id);
+        if (selected === s.id) selected = null;
+        bad.delete(s.id);
+        dialog.close();
+        draw();
+        renderPanel();
+        changed();
+        say(fill(k.editor.deleted, { step: stepName(s) }));
+        (cards.querySelector(".flow-card") ?? addButtons[0]).focus();
+      },
+    });
+    dialog.append(
+      el("h1", { id: "flow-del-title", text: fill(k.editor.deleteAsk, { step: stepName(s) }) }),
+      el("div", { class: "form ask-form" }, el("p", { id: "flow-del-body", text: k.editor.deleteBody }), el("div", { class: "card-foot" }, cancel, yes)),
+    );
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (byId(s.id)) cards.querySelector(`[data-step="${s.id}"]`)?.focus();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  // ---------- the side panel: the selected step's fields ----------
+  const field = (label, control, hint = null) => {
+    const id = control.id;
+    const parts = [el("label", { for: id, text: label }), control];
+    if (hint) {
+      control.setAttribute("aria-describedby", `${id}-hint`);
+      parts.push(el("span", { id: `${id}-hint`, class: "hint", text: hint }));
+    }
+    return el("div", { class: "field" }, ...parts);
+  };
+  const select_ = (id, options, value, onchange) => {
+    const s = el("select", { id }, ...options.map(([v, label]) => el("option", { value: v, text: label, selected: String(v) === String(value ?? "") })));
+    s.addEventListener("change", () => onchange(s.value));
+    return s;
+  };
+  const input = (id, attrs, value, oninput) => {
+    const i = el("input", { id, ...attrs });
+    i.value = value ?? "";
+    i.addEventListener("input", () => oninput(i.value));
+    return i;
+  };
+  const tagList = () => el("datalist", { id: "flow-panel-tags" }, ...TAGS.map((name) => el("option", { value: name })));
+  // A field that changes only text: the card is redrawn, the panel stays as it is so the focus does not move.
+  const edit = (fn) => (v) => {
+    fn(v);
+    draw();
+    changed();
+  };
+  // A change of shape (a button, a path, a kind): the panel is built again, with the focus where it was.
+  const reshape = (fn, focusId = null) => () => {
+    fn();
+    draw();
+    renderPanel(focusId);
+    changed();
+  };
+  // Each way out: where it goes, in words, and its "Connect to…" menu.
+  let menus = 0;
+  function connectRow(s, o) {
+    const n = ++menus;
+    const target = o.to ? byId(o.to) : null;
+    const trigger = el("button", { type: "button", class: "btn flow-connect", id: `flow-connect-${n}`, "aria-haspopup": "menu", "aria-expanded": "false", text: k.editor.connect });
+    trigger.append(el("span", { class: "sr-only", text: ` ${fill(k.editor.connectFor, { out: outLabel(s, o), step: stepName(s) })}` }));
+    const menu = el("div", { class: "flow-menu", popover: "auto", id: `flow-menu-${n}` });
+    const list = el("div", { role: "menu", "aria-labelledby": trigger.id });
+    const choices = [[null, k.editor.nowhere], ...graph.steps.filter((x) => x.type !== "start" && x.id !== s.id && !wouldLoop(s.id, x.id)).map((x) => [x.id, stepName(x)])];
+    const items = choices.map(([to, label]) =>
+      el("button", {
+        type: "button",
+        role: "menuitem",
+        tabindex: "-1",
+        class: `flow-menu-item${(to ?? null) === (o.to ?? null) ? " flow-menu-current" : ""}`,
+        "aria-current": (to ?? null) === (o.to ?? null) ? "true" : null,
+        text: label,
+        onclick: () => {
+          setOut(s, o.key, to);
+          menu.hidePopover();
+          draw();
+          renderPanel(trigger.id);
+          changed();
+          say(to ? fill(k.editor.connected, { out: outLabel(s, o), to: stepName(byId(to)) }) : fill(k.editor.disconnected, { out: outLabel(s, o) }));
+        },
+      }),
+    );
+    list.append(...items);
+    menu.append(list);
+    // Opened at once, placed under its button (or over it near the bottom), its state said and, from the keyboard,
+    // the focus on the step it goes to now. Closing gives the focus back to the button.
+    const open = (byKeyboard) => {
+      // `source` keeps the button in the menu's light-dismiss group, so pressing it again closes the menu.
+      menu.showPopover({ source: trigger });
+      const r = trigger.getBoundingClientRect();
+      const below = innerHeight - r.bottom;
+      menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+      menu.style.top = below > menu.offsetHeight + 8 ? `${r.bottom + 4}px` : `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
+      trigger.setAttribute("aria-expanded", "true");
+      if (byKeyboard) (items.find((i) => i.classList.contains("flow-menu-current")) ?? items[0]).focus();
+    };
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!menu.matches(":popover-open")) open(true);
+      }
+    });
+    trigger.addEventListener("click", () => (menu.matches(":popover-open") ? menu.hidePopover() : open(false)));
+    menu.addEventListener("toggle", (e) => {
+      if (e.newState === "open") return;
+      trigger.setAttribute("aria-expanded", "false");
+      if (menu.contains(document.activeElement) || document.activeElement === document.body) trigger.focus();
+    });
+    list.addEventListener("keydown", (e) => {
+      const i = items.indexOf(document.activeElement);
+      const to = { ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[e.key];
+      if (to !== undefined) {
+        e.preventDefault();
+        items[to].focus();
+      } else if (e.key === "Tab") menu.hidePopover();
+    });
+    list.addEventListener("pointermove", (e) => {
+      const item = e.target.closest?.("[role=menuitem]");
+      if (item && document.activeElement !== item) item.focus({ preventScroll: true });
+    });
+    return el("li", { class: "flow-out-row" }, el("span", { class: "flow-out-where" }, el("strong", { text: `${outLabel(s, o)}: ` }), document.createTextNode(target ? stepName(target) : k.ends)), trigger, menu);
+  }
+  function renderPanel(focusId = null) {
+    const s = selected ? byId(selected) : null;
+    panelTitle.textContent = s ? stepName(s) : k.editor.panelTitle;
+    menus = 0;
+    if (!s) {
+      panelBody.replaceChildren(el("p", { class: "hint", text: k.editor.panelNone }));
+      return;
+    }
+    const F = k.fields;
+    const p = `fp-${s.id}`;
+    const parts = [];
+    if (s.type === "start") parts.push(el("p", { class: "hint", text: `${summary(s)}. ${k.editor.startNote}` }));
+    if (s.type === "message") {
+      const texts = el("fieldset", { class: "variants" }, el("legend", { text: k.types.message }), el("p", { class: "hint", id: `${p}-texts-hint`, text: F.textHint }));
+      s.variants.forEach((v, i) => {
+        const area = el("textarea", { id: `${p}-text-${i}`, rows: "3", maxlength: s.buttons.length ? "640" : "1000", "aria-describedby": `${p}-texts-hint` });
+        area.value = v.text;
+        area.addEventListener("input", () => edit(() => (v.text = area.value))());
+        texts.append(el("div", { class: "variant" }, el("div", { class: "field" }, el("label", { for: area.id, text: fill(F.text, { n: i + 1 }) }), area), field(F.weight, input(`${p}-weight-${i}`, { type: "number", min: "1", max: "100", step: "1", inputmode: "numeric" }, v.weight, edit((x) => (v.weight = x))))));
+      });
+      if (s.variants.length < 10) texts.append(el("button", { type: "button", class: "btn", id: `${p}-add-text`, text: F.addText, onclick: reshape(() => s.variants.push({ text: "", weight: 1 }), `${p}-text-${s.variants.length}`) }));
+      parts.push(texts);
+      const buttons = el("fieldset", { class: "variants" }, el("legend", { text: F.buttons }), el("p", { class: "hint", text: k.buttonsNote }));
+      s.buttons.forEach((b, i) => {
+        const box = el("div", { class: "flow-button" }, el("p", { class: "flow-button-name", text: fill(F.button, { n: i + 1 }) }));
+        box.append(field(F.title, input(`${p}-b${i}-title`, { type: "text", maxlength: "20", autocomplete: "off" }, b.title, edit((x) => (b.title = x))), F.titleHint));
+        box.append(
+          field(
+            F.kind,
+            select_(`${p}-b${i}-kind`, [["continue", F.kinds.continue], ["link", F.kinds.link]], b.kind, (x) =>
+              reshape(() => {
+                b.kind = x;
+                if (x === "link") delete b.next;
+                else delete b.url;
+              }, `${p}-b${i}-kind`)(),
+            ),
+          ),
+        );
+        if (b.kind === "link") box.append(field(F.url, input(`${p}-b${i}-url`, { type: "url", maxlength: "2000", autocomplete: "off", autocapitalize: "none", spellcheck: "false" }, b.url, edit((x) => (b.url = x))), F.urlHint));
+        box.append(el("button", { type: "button", class: "btn btn-danger", text: fill(F.removeButton, { n: i + 1 }), onclick: reshape(() => s.buttons.splice(i, 1), `${p}-add-button`) }));
+        buttons.append(box);
+      });
+      if (s.buttons.length < 3)
+        buttons.append(
+          el("button", {
+            type: "button",
+            class: "btn",
+            id: `${p}-add-button`,
+            text: F.addButton,
+            onclick: reshape(() => {
+              const free = ["b1", "b2", "b3"].find((x) => !s.buttons.some((b) => b.id === x));
+              s.buttons.push({ id: free, title: "", kind: "continue", next: null });
+            }, `${p}-b${s.buttons.length}-title`),
+          }),
+        );
+      parts.push(buttons);
+    }
+    if (s.type === "wait") {
+      const set = (h, m) => (s.minutes = (Number(h) || 0) * 60 + (Number(m) || 0));
+      parts.push(
+        el(
+          "div",
+          { class: "flow-wait" },
+          field(F.hours, input(`${p}-hours`, { type: "number", min: "0", max: "23", step: "1", inputmode: "numeric" }, Math.floor(s.minutes / 60), edit((x) => set(x, s.minutes % 60)))),
+          field(F.mins, input(`${p}-mins`, { type: "number", min: "0", max: "59", step: "1", inputmode: "numeric" }, s.minutes % 60, edit((x) => set(Math.floor(s.minutes / 60), x)))),
+        ),
+        el("p", { class: "hint", text: F.waitHint }),
+      );
+    }
+    if (s.type === "condition") {
+      parts.push(field(F.test, select_(`${p}-test`, CONDITIONS.map((c) => [c, F.tests[c]]), s.test, (x) => reshape(() => (s.test = x), `${p}-test`)())));
+      if (s.test === "tapped") {
+        const options = graph.steps.filter((m) => m.type === "message").flatMap((m) => m.buttons.filter((b) => b.kind === "continue").map((b) => [`${m.id}.${b.id}`, `${stepName(m)} · ${b.title || b.id}`]));
+        parts.push(field(F.whichButton, select_(`${p}-button`, [["", F.anyButton], ...options], s.button ?? "", edit((x) => (s.button = x || null)))));
+      }
+      if (s.test === "tag") parts.push(field(F.tag, input(`${p}-tag`, { type: "text", list: "flow-panel-tags", maxlength: "32", autocomplete: "off" }, s.tag, edit((x) => (s.tag = x))), F.tagHint), tagList());
+    }
+    if (s.type === "split") {
+      parts.push(el("p", { class: "hint", text: F.pathsHint }));
+      s.paths.forEach((q, i) => {
+        const row = el("div", { class: "flow-path" }, field(fill(F.pathWeight, { n: i + 1 }), input(`${p}-p${i}`, { type: "number", min: "1", max: "100", step: "1", inputmode: "numeric" }, q.weight, edit((x) => (q.weight = x)))));
+        if (s.paths.length > 2) row.append(el("button", { type: "button", class: "btn btn-danger", text: fill(F.removePath, { n: i + 1 }), onclick: reshape(() => s.paths.splice(i, 1), `${p}-add-path`) }));
+        parts.push(row);
+      });
+      if (s.paths.length < 4) parts.push(el("button", { type: "button", class: "btn", id: `${p}-add-path`, text: F.addPath, onclick: reshape(() => s.paths.push({ weight: 50, next: null }), `${p}-p${s.paths.length}`) }));
+    }
+    if (s.type === "tag") {
+      parts.push(field(F.action, select_(`${p}-action`, [["add", F.actions.add], ["remove", F.actions.remove]], s.action, edit((x) => (s.action = x)))));
+      parts.push(field(F.tag, input(`${p}-tag`, { type: "text", list: "flow-panel-tags", maxlength: "32", autocomplete: "off" }, s.tag, edit((x) => (s.tag = x))), F.tagHint), tagList());
+    }
+    parts.push(el("ul", { class: "flow-out-rows" }, ...outputs(s).map((o) => connectRow(s, o))));
+    const foot = el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: k.editor.close, onclick: () => cards.querySelector(`[data-step="${s.id}"]`)?.focus() }));
+    if (s.type !== "start") foot.prepend(el("button", { type: "button", class: "btn btn-danger", text: k.editor.deleteStep, onclick: () => askDelete(s) }));
+    parts.push(foot);
+    panelBody.replaceChildren(...parts);
+    if (focusId) document.getElementById(focusId)?.focus();
+  }
+  panel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && selected && !e.target.closest?.("[popover]")) cards.querySelector(`[data-step="${selected}"]`)?.focus();
+  });
+
+  // ---------- keyboard on the cards ----------
+  let movedTimer = null;
+  cards.addEventListener("keydown", (e) => {
+    const g = e.target.closest?.(".flow-card");
+    if (!g) return;
+    const s = byId(g.dataset.step);
+    const d = e.shiftKey ? STEP * 3 : STEP;
+    const delta = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
+    if (delta) {
+      e.preventDefault();
+      s.x = clamp(s.x + delta[0]);
+      s.y = clamp(s.y + delta[1]);
+      moveCard(s);
+      changed();
+      clearTimeout(movedTimer);
+      movedTimer = setTimeout(() => say(fill(k.editor.moved, { step: stepName(s) })), 400);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      select(s.id, true);
+    } else if ((e.key === "Delete" || e.key === "Backspace") && s.type !== "start") {
+      e.preventDefault();
+      askDelete(s);
+    }
+  });
+
+  // ---------- the pointer: move a card, join a way out to a card, pan the canvas, zoom ----------
+  const toWorld = (e) => {
+    const r = svg.getBoundingClientRect();
+    return { x: (e.clientX - r.left - view.x) / view.scale, y: (e.clientY - r.top - view.y) / view.scale };
+  };
+  let drag = null;
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const port = e.target.closest?.(".flow-port-hit");
+    const g = e.target.closest?.(".flow-card");
+    const at = toWorld(e);
+    if (port && g) {
+      const s = byId(g.dataset.step);
+      const i = outputs(s).findIndex((o) => o.key === port.dataset.out);
+      drag = { kind: "connect", s, key: port.dataset.out, x1: s.x + CARD_W, y1: rowY(s, i) - 5 };
+    } else if (g) {
+      const s = byId(g.dataset.step);
+      drag = { kind: "move", s, dx: at.x - s.x, dy: at.y - s.y, moved: false };
+    } else drag = { kind: "pan", x: e.clientX - view.x, y: e.clientY - view.y };
+    svg.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  svg.addEventListener("pointermove", (e) => {
+    if (!drag || !svg.hasPointerCapture(e.pointerId)) return;
+    const at = toWorld(e);
+    if (drag.kind === "pan") {
+      view.x = e.clientX - drag.x;
+      view.y = e.clientY - drag.y;
+      applyView();
+    } else if (drag.kind === "move") {
+      const x = clamp(at.x - drag.dx);
+      const y = clamp(at.y - drag.dy);
+      if (Math.abs(x - drag.s.x) + Math.abs(y - drag.s.y) < 4 && !drag.moved) return;
+      drag.moved = true;
+      drag.s.x = x;
+      drag.s.y = y;
+      moveCard(drag.s);
+      canvas.classList.add("flow-dragging");
+    } else ghost.setAttribute("d", `M${drag.x1} ${drag.y1} L${at.x} ${at.y}`);
+  });
+  const endDrag = (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    canvas.classList.remove("flow-dragging");
+    ghost.setAttribute("d", "");
+    if (d.kind === "move") {
+      if (d.moved) {
+        changed();
+        say(fill(k.editor.moved, { step: stepName(d.s) }));
+      } else select(d.s.id);
+      cards.querySelector(`[data-step="${d.s.id}"]`)?.focus({ preventScroll: true });
+    } else if (d.kind === "connect" && e?.type === "pointerup") {
+      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".flow-card");
+      const to = hit ? byId(hit.dataset.step) : null;
+      if (to && to.type !== "start" && !wouldLoop(d.s.id, to.id)) {
+        setOut(d.s, d.key, to.id);
+        draw();
+        if (selected === d.s.id) renderPanel();
+        changed();
+        say(fill(k.editor.connected, { out: outLabel(d.s, { key: d.key, button: d.s.buttons?.find((b) => b.id === d.key) }), to: stepName(to) }));
+      }
+    }
+  };
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
+  svg.addEventListener("lostpointercapture", () => endDrag(null));
+  svg.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const r = svg.getBoundingClientRect();
+        const before = toWorld(e);
+        view.scale = Math.min(2, Math.max(0.4, view.scale * (e.deltaY < 0 ? 1.1 : 0.9)));
+        view.x = e.clientX - r.left - before.x * view.scale;
+        view.y = e.clientY - r.top - before.y * view.scale;
+      } else {
+        view.x -= e.deltaX;
+        view.y -= e.deltaY;
+      }
+      applyView();
+    },
+    { passive: false },
+  );
+
+  // A page left with a save on its way: it goes now.
+  addEventListener("pagehide", () => {
+    if (timer && !conflicted) {
+      clearTimeout(timer);
+      navigator.sendBeacon?.(root.dataset.draftUrl, new URLSearchParams({ csrf, graph: JSON.stringify(graph), rev: String(rev) }));
+    }
+  });
+
+  applyView();
+  draw();
+  renderPanel();
+})();

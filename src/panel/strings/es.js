@@ -576,7 +576,6 @@ export default {
       connectFor: "Conectar «{out}» de {step} a…",
       nowhere: "Ningún paso (termina aquí)",
       cardHelp: "Flechas: mover. Intro: campos. Suprimir: borrar.",
-      cardLabel: "{step}. {summary}",
       moved: "{step} movido.",
       connected: "«{out}» va ahora a {to}.",
       disconnected: "«{out}» ya no va a ningún paso.",
