@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-11-30
+
+### Added
+- **An empty inbox explains itself.** It says conversations appear when someone writes or an
+  automation sends a message, and warns when an account is not subscribed to messages or Meta has
+  never sent a message event, with links to the webhook guide, Cuentas and the simulator.
+
+### Changed
+- **The conversation reads as a chat.** The person's messages on the left with their initial, the
+  account's on the right in ink, consecutive messages grouped, a line between days, the
+  automation's name as a tag, and the reply box at the bottom with the time left beside it.
+- The contact page fills the column: the contact and its tags side by side.
+- Adding a tag: the field and the button on one row, at the same height.
+
+### Fixed
+- Message previews on the steps canvas and list keep the first line instead of joining all lines.
+- The simulator keeps the line breaks of a simulated message or comment.
+- The reply box counts bytes, as Instagram's limit does.
+
 ## [1.1.1] - 2026-11-30
 
 ### Fixed
@@ -83,6 +102,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.1.2]: https://github.com/Pepebits/replybits/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/Pepebits/replybits/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Pepebits/replybits/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Pepebits/replybits/releases/tag/v1.0.0
