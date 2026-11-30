@@ -10,7 +10,7 @@
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
-import { FIELDS } from "./inbox.js";
+import { FIELDS, FIELDS_MESSAGES } from "./inbox.js";
 
 const fail = (message) => {
   console.error(message);
@@ -49,9 +49,18 @@ if (cmd === "apps") {
 } else if (cmd === "set-webhook") {
   const found = pick();
   if (!config.publicUrl) fail("Missing in the environment: PUBLIC_URL");
+  const set = (fields) => meta.setAppWebhook({ appId: found.app_id, appSecret: found.app_secret, callbackUrl: `${config.publicUrl}/webhook`, verifyToken: found.verify_token, fields });
+  // Reactions and edits are newer fields: an app that refuses them still gets the rest.
+  let fields = FIELDS;
   try {
-    await meta.setAppWebhook({ appId: found.app_id, appSecret: found.app_secret, callbackUrl: `${config.publicUrl}/webhook`, verifyToken: found.verify_token, fields: FIELDS });
-    console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (fields: ${FIELDS})`);
+    try {
+      await set(FIELDS);
+    } catch (e) {
+      console.log(`Meta refused the fields ${FIELDS} (${app.log.redact(String(e.message ?? e))}); trying without reactions and edits.`);
+      fields = FIELDS_MESSAGES;
+      await set(FIELDS_MESSAGES);
+    }
+    console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (fields: ${fields})`);
   } catch (e) {
     fail(`Meta refused: ${app.log.redact(String(e.message ?? e))}`);
   }

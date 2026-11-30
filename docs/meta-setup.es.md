@@ -79,8 +79,12 @@ Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`).
   | `message_echoes` | **Bandeja**: los que envía la cuenta, también los escritos en la app de Instagram |
   | `messaging_seen` | Confirmaciones de lectura: la cifra «vistos, al menos» |
   | `messaging_postbacks` | Botones que pulsan (icebreakers), que salen en la conversación |
+  | `message_reactions` | Reacciones a un mensaje (un corazón en tu respuesta), que salen junto a él en la conversación |
+  | `message_edit` | Un mensaje que la persona editó: la conversación muestra el texto nuevo, marcado como editado |
 
-  `set-webhook` activa los mismos cinco. Sin los cuatro últimos las automatizaciones de comentarios funcionan, la bandeja se queda vacía y los demás disparadores no saltan nunca; **Cuentas** dice qué cuentas solo reciben comentarios.
+  `set-webhook` activa los mismos siete; si Meta rechaza los dos últimos, activa los otros cinco y lo dice. Cada cuenta se suscribe igual, y **Cuentas** dice cuándo una tiene los mensajes sin reacciones ni ediciones. Meta incluye `message_reactions` entre los campos de webhook de Instagram y muestra un ejemplo de `message_edit`, pero no lo pone en la lista de campos que se marcan: si el panel no lo ofrece, déjalo fuera. Sin los cuatro que van después de `comments` las automatizaciones de comentarios funcionan, la bandeja se queda vacía y los demás disparadores no saltan nunca; **Cuentas** dice qué cuentas solo reciben comentarios.
+
+  **Respuestas hasta 7 días (agente humano).** La bandeja puede responder entre 24 horas y 7 días después del último mensaje de una persona, marcando la respuesta como de agente humano, solo para lo que escribe una persona a mano. Meta exige que la app tenga aprobada la función **Human Agent** (revisión de la app, con verificación del negocio). **Ajustes → General → Respuestas hasta 7 días** viene activado; si tu app no tiene la función, Meta rechaza la primera respuesta así y el ajuste se desactiva solo, con la respuesta de Meta en esa página.
 
   Las menciones en historias solo llegan de cuentas públicas, o de privadas que siguen a la tuya (regla de Meta). Una mención en un post o un comentario no es una mención en una historia y no activa nada. Responder a un mensaje, a una respuesta a una historia o a una mención necesita el permiso `instagram_manage_messages` (`instagram_business_manage_messages` con el login de Instagram), igual que la bandeja.
 

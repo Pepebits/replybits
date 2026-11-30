@@ -313,7 +313,11 @@ const ADDED = {
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
   // run_id: a message sent by a step of a run after its first one.
-  messages: { test: "INTEGER NOT NULL DEFAULT 0", run_id: "INTEGER" },
+  messages: { test: "INTEGER NOT NULL DEFAULT 0", run_id: "INTEGER",
+    // The person's reaction to this message (a short name such as love, and its emoji), NULL when there is none or it
+    // was taken back. edited_at: when the person last edited it (its text is then the new one, sealed as any text).
+    // changed_at: the last reaction, edit or unsend, for the page's live check.
+    reaction: "TEXT", reaction_emoji: "TEXT", edited_at: "INTEGER", changed_at: "INTEGER" },
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
@@ -741,8 +745,33 @@ export function openStore(path, { box = PLAIN } = {}) {
         return id;
       });
     },
-    // The person deleted their message: it stays as a mark, without its text.
-    unsendMessage: (accountId, mid) => q(`UPDATE messages SET kind = 'deleted', text = NULL WHERE account_id = ? AND mid = ? AND direction = 'in'`).run(String(accountId), String(mid)).changes > 0,
+    // The person deleted their message: it stays as a mark, without its text, and no longer edited.
+    unsendMessage: (accountId, mid, at = Date.now()) =>
+      q(`UPDATE messages SET kind = 'deleted', text = NULL, edited_at = NULL, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in'`).run(at, String(accountId), String(mid)).changes > 0,
+    // The person edited their message: the new text replaces the old one, sealed, and the message says it was edited.
+    // Only their own message, never one already deleted. Not a new message: nothing unread, nothing counted.
+    editMessage: (accountId, userId, mid, text, at) =>
+      q(`UPDATE messages SET text = ?, edited_at = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND kind != 'deleted' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
+        texts.seal(text),
+        at,
+        at,
+        String(accountId),
+        String(mid),
+        String(accountId),
+        String(userId),
+      ).changes > 0,
+    // The person reacted to a message of their conversation, or took the reaction back (`reaction` null). A mark on that
+    // message: never a message itself, never unread, never counted.
+    reactTo: (accountId, userId, mid, reaction, emoji, at) =>
+      q(`UPDATE messages SET reaction = ?, reaction_emoji = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
+        reaction,
+        reaction ? emoji : null,
+        at,
+        String(accountId),
+        String(mid),
+        String(accountId),
+        String(userId),
+      ).changes > 0,
     // A read receipt: every message the account sent to that person up to the one seen counts as opened, once.
     markSeen(accountId, userId, mid, at) {
       return tx(() => {
@@ -780,7 +809,10 @@ export function openStore(path, { box = PLAIN } = {}) {
     markRead: (id) => q(`UPDATE contacts SET unread = 0 WHERE id = ? AND unread > 0`).run(Number(id)).changes > 0,
     setClosed: (id, closed) => q(`UPDATE contacts SET closed = ? WHERE id = ?`).run(closed ? 1 : 0, Number(id)).changes > 0,
     // Something new since: the newest message id, and how many open conversations have something unread.
-    inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n }),
+    // `changed`: the last reaction, edit or unsend anywhere.
+    inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n, changed: q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0 }),
+    // A conversation's messages after the one with id `after`, oldest first, at most `limit`.
+    messagesAfter: (contactId, after, limit = 50) => q(`SELECT * FROM messages WHERE contact_id = ? AND id > ? ORDER BY id LIMIT ?`).all(Number(contactId), Number(after), limit).map(messageRow),
     // A contact and every message and tag of theirs go together.
     deleteContact(id) {
       const gone = tx(() => {

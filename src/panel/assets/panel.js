@@ -19,34 +19,137 @@
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
-  // The inbox: while the tab is in sight, ask now and then whether a message came in. When one has, say so and offer
-  // to reload; the page is never rewritten under the reader. A hidden tab asks nothing; an ended session stops it.
+  // <message-builder>
+  // One message of a conversation, built node by node from the fields the server sends (its messageView): the same
+  // markup the server writes (a test compares the two). Every field goes in as text, never as markup. `icon(side)`
+  // gives a copy of the icon for "in" or "out".
+  const buildMessage = (doc, v, icon) => {
+    const el = (tag, cls, text) => {
+      const n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = String(text);
+      return n;
+    };
+    const side = v.side === "in" ? "in" : "out";
+    const li = el("li", `msg msg-${side}${v.deleted ? " msg-deleted" : ""}`);
+    li.id = `msg-${Number(v.id)}`;
+    const who = el("p", "msg-who");
+    const mark = icon(side);
+    if (mark) who.append(mark);
+    who.append(el("span", null, v.who));
+    li.append(who, el("p", `bubble${v.note ? " bubble-note" : ""}`, v.body));
+    if (v.reaction) li.append(el("p", "msg-reaction", v.reaction));
+    const meta = el("p", "msg-meta");
+    const time = el("time", null, v.time.text);
+    time.setAttribute("datetime", v.time.iso);
+    meta.append(time);
+    if (v.edited) meta.append(doc.createTextNode(" "), el("span", "msg-edited", v.edited));
+    if (v.status && /^[a-z_]{1,20}$/.test(v.status.kind)) meta.append(doc.createTextNode(" "), el("span", `badge badge-${v.status.kind}`, v.status.label));
+    if (v.error) meta.append(doc.createTextNode(" "), el("span", "err", v.error));
+    li.append(meta);
+    return li;
+  };
+  // </message-builder>
+
+  // The inbox: while the tab is in sight, ask every 20 seconds whether something came in. The menu's unread number
+  // follows. In an open conversation its new messages are added at the end, built from JSON, and said once to screen
+  // readers; the page keeps its place unless the reader was already at the bottom. Anything else new (another
+  // conversation, an edit, a reaction, more than one check can bring) offers to reload instead: the page is never
+  // rewritten under the reader. A hidden tab asks nothing; an ended session stops it.
   const live = document.querySelector("[data-live]");
   if (live) {
     let latest = Number(live.dataset.latest) || 0;
+    let changed = Number(live.dataset.changed) || 0;
+    const thread = document.querySelector("[data-thread]");
+    const announce = document.getElementById("thread-announce");
+    const icons = document.getElementById("msg-icons");
+    let after = thread ? Number(thread.dataset.after) || 0 : 0;
     let timer = null;
+    let busy = false;
     const stop = () => {
       clearInterval(timer);
       timer = null;
     };
-    const show = () => {
+    const ask = (url) => fetch(url, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+    const show = (text) => {
       const again = document.createElement("a");
       again.href = location.pathname + location.search;
       again.textContent = live.dataset.reload;
-      live.replaceChildren(document.createTextNode(`${live.dataset.text} `), again);
+      live.replaceChildren(document.createTextNode(`${text} `), again);
       live.hidden = false;
     };
+    // The number next to the inbox in the menu.
+    const badge = (n) => {
+      const label = document.querySelector('#side-nav a[href="/panel/inbox"] .side-label');
+      if (!label || !Number.isInteger(n) || n < 0) return;
+      let count = label.querySelector(".nav-count");
+      if (!n) return count?.remove();
+      if (!count) {
+        count = document.createElement("span");
+        count.className = "nav-count";
+        label.append(document.createTextNode(" "), count);
+      }
+      const words = document.createElement("span");
+      words.className = "sr-only";
+      words.textContent = ` ${live.dataset.unreadLabel}`;
+      count.replaceChildren(document.createTextNode(new Intl.NumberFormat(document.documentElement.lang || undefined).format(n)), words);
+    };
+    const icon = (side) => {
+      const svgs = icons?.content.querySelectorAll("svg");
+      const svg = svgs?.[side === "in" ? 0 : 1];
+      return svg ? svg.cloneNode(true) : null;
+    };
+    const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
+    // The open conversation's new messages, at the end of the list. false when they could not all be added here.
+    const append = async () => {
+      const res = await ask(`${thread.dataset.thread}?after=${after}`);
+      if (!res.ok) return false;
+      const body = await res.json();
+      const list = Array.isArray(body.messages) ? body.messages : [];
+      const bottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+      let added = 0;
+      for (const v of list) {
+        if (!(Number(v.id) > after) || document.getElementById(`msg-${Number(v.id)}`)) continue;
+        const li = buildMessage(document, v, icon);
+        const time = li.querySelector("time");
+        const d = new Date(time.dateTime);
+        if (!Number.isNaN(d.getTime())) time.textContent = fmt.format(d);
+        thread.append(li);
+        after = Number(v.id);
+        added++;
+      }
+      if (added) {
+        thread.hidden = false;
+        const empty = thread.previousElementSibling;
+        if (empty?.matches(".empty")) empty.hidden = true;
+        if (bottom) thread.lastElementChild.scrollIntoView({ block: "nearest" });
+        if (announce) announce.textContent = added === 1 ? thread.dataset.one : thread.dataset.many.replace("{n}", String(added));
+      }
+      return !body.more;
+    };
     const check = async () => {
+      if (busy) return;
+      busy = true;
       try {
-        const res = await fetch(live.dataset.live, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+        const res = await ask(live.dataset.live);
         if (!res.ok) return stop();
         const state = await res.json();
+        badge(Number(state.unread));
         if (Number(state.latest) > latest) {
+          const known = after;
+          const whole = thread ? await append() : false;
           latest = Number(state.latest);
-          show();
+          // Something new that is not in this conversation, or more than fits: offer to reload.
+          if (!whole || after === known || latest > after) show(live.dataset.text);
+        }
+        if (Number(state.changed) > changed) {
+          changed = Number(state.changed);
+          show(live.dataset.changedText);
         }
       } catch {
         // offline for a moment: the next turn tries again
+      } finally {
+        busy = false;
       }
     };
     const start = () => {

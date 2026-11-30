@@ -79,8 +79,12 @@ Make up the verify token if you have not yet (`openssl rand -hex 16`). It is `ME
   | `message_echoes` | **Bandeja**: messages the account sends, also those typed in the Instagram app |
   | `messaging_seen` | Read receipts: the "seen, at least" figure |
   | `messaging_postbacks` | Buttons people tap (icebreakers), shown in the conversation |
+  | `message_reactions` | Reactions to a message (a heart on your reply), shown beside it in the conversation |
+  | `message_edit` | A message the person edited: the conversation shows the new text, marked as edited |
 
-  `set-webhook` switches on the same five. Without the last four the comment automations work, the inbox stays empty and the other triggers never fire; **Cuentas** says which accounts only get comments.
+  `set-webhook` switches on the same seven; if Meta refuses the last two, it sets the other five and says so. Each account is subscribed the same way, and **Cuentas** says when one has the messages without reactions or edits. Meta lists `message_reactions` among the Instagram webhook fields and shows a `message_edit` payload, but does not list `message_edit` as a field to tick: if the dashboard does not offer it, leave it out. Without the four after `comments` the comment automations work, the inbox stays empty and the other triggers never fire; **Cuentas** says which accounts only get comments.
+
+  **Replies up to 7 days (human agent).** The inbox can reply between 24 hours and 7 days after a person's last message, tagged as human agent, only for answers typed by a person. Meta requires the **Human Agent** feature to be approved for the app (App Review, with business verification). **Ajustes → General → Respuestas hasta 7 días** is on by default; if your app does not have the feature, the first such reply is refused and the setting switches itself off with Meta's answer on that page.
 
   Story mentions only arrive from public accounts, or from private ones that follow yours (Meta's rule). Mentions in a post or a comment are not story mentions and do not set anything off. Answering a message, a story reply or a mention needs the `instagram_manage_messages` permission (`instagram_business_manage_messages` with Instagram login), as the inbox does.
 

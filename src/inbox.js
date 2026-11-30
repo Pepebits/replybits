@@ -2,13 +2,31 @@ import { randomBytes } from "node:crypto";
 import { parseMessaging } from "./messages.js";
 
 const DAY = 24 * 60 * 60 * 1000;
+// Instagram's human agent rule: a reply written by a person may go up to 7 days after the person's last message,
+// tagged HUMAN_AGENT. The app needs the Human Agent feature approved by Meta. Automations never use it.
+// https://developers.facebook.com/docs/features-reference/human-agent
+export const HUMAN_AGENT_MS = 7 * DAY;
 // Instagram's limit for a text message: 1000 bytes of UTF-8.
 export const REPLY_MAX_BYTES = 1000;
 export const replyTooLong = (text) => Buffer.byteLength(String(text), "utf8") > REPLY_MAX_BYTES;
 // The webhook fields an account is subscribed to. Echoes are the account's own messages, sent from here or from the
 // Instagram app; without them a reply typed in the app does not show in the inbox.
-export const FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+// Reactions (message_reactions) and edits (message_edit) are asked for too; an app that refuses those two still gets
+// the rest, and failing that its comments.
+export const FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
+export const FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
 export const FIELDS_COMMENTS = "comments";
+
+// Which rule lets a reply typed in the inbox go out now, and for how long. `humanAgent`: the setting. { kind, left }:
+// "standard" inside 24 hours of the person's last message; "human_agent" from then up to 7 days, when the setting is
+// on; "closed" after that; "never" when the person has not written.
+export function replyWindow(contact, now, humanAgent) {
+  if (!contact?.last_in_at) return { kind: "never", left: 0 };
+  const age = now - contact.last_in_at;
+  if (age < DAY) return { kind: "standard", left: Math.max(0, DAY - age), age };
+  if (humanAgent && age < HUMAN_AGENT_MS) return { kind: "human_agent", left: HUMAN_AGENT_MS - age, age };
+  return { kind: "closed", left: 0, age };
+}
 
 // Direct messages: what arrives by webhook goes into contacts and messages; usernames are asked for afterwards,
 // never while a webhook waits.
@@ -38,7 +56,20 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
         continue;
       }
       if (e.type === "deleted") {
-        if (store.unsendMessage(e.accountId, e.mid)) changed++;
+        if (store.unsendMessage(e.accountId, e.mid, now())) changed++;
+        continue;
+      }
+      // A reaction or an edit changes a message already there: nothing new, nothing unread, nothing set off.
+      if (e.type === "reaction") {
+        const done = store.reactTo(e.accountId, e.userId, e.mid, e.reaction, e.emoji, now());
+        log("dm_reaction", { ...base, decision: done ? (e.reaction ? "stored" : "removed") : "skip", ...(done ? {} : { reason: "no_message" }) });
+        if (done) changed++;
+        continue;
+      }
+      if (e.type === "edit") {
+        const done = store.editMessage(e.accountId, e.userId, e.mid, e.text, now());
+        log("dm_edit", { ...base, decision: done ? "stored" : "skip", ...(done ? {} : { reason: "no_message" }) });
+        if (done) changed++;
         continue;
       }
       if (e.type === "seen") {
@@ -155,26 +186,26 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   // Each account told to send its comments and messages here. An account whose app does not have the message fields
   // ticked yet keeps at least its comments. Nothing here stops the service: what failed is shown under Accounts.
   async function subscribe(account) {
-    try {
-      await meta.subscribeAccount(account.token, account.id, FIELDS);
-      store.setSubscription(account.id, FIELDS, null, now());
-      return true;
-    } catch (err) {
-      const error = log.redact(String(err.message ?? err)).slice(0, 300);
-      log("subscribe", { level: "warn", account_id: account.id, decision: "fallback", fields: FIELDS_COMMENTS, error });
+    let error = null;
+    for (const fields of [FIELDS, FIELDS_MESSAGES, FIELDS_COMMENTS]) {
       try {
-        await meta.subscribeAccount(account.token, account.id, FIELDS_COMMENTS);
-        store.setSubscription(account.id, FIELDS_COMMENTS, error, now());
-      } catch (again) {
-        store.setSubscription(account.id, null, log.redact(String(again.message ?? again)).slice(0, 300), now());
+        await meta.subscribeAccount(account.token, account.id, fields);
+        store.setSubscription(account.id, fields, error, now());
+        // Without reactions and edits the inbox still works: only the comments alone count as a failure here.
+        return fields !== FIELDS_COMMENTS;
+      } catch (err) {
+        const why = log.redact(String(err.message ?? err)).slice(0, 300);
+        error ??= why;
+        if (fields === FIELDS_COMMENTS) store.setSubscription(account.id, null, why, now());
+        else log("subscribe", { level: "warn", account_id: account.id, decision: "fallback", fields: fields === FIELDS ? FIELDS_MESSAGES : FIELDS_COMMENTS, error: why });
       }
-      return false;
     }
+    return false;
   }
   // At start: the accounts not subscribed to every field yet. Asking again is harmless.
   async function resubscribe() {
     for (const a of accounts.list()) if (a.token && a.subscribed_fields !== FIELDS) await subscribe(a);
   }
 
-  return { setTrigger: (fn) => (onMessage = fn), setPostback: (fn) => (onPostback = fn), setTests: (codes, run) => ((testCodes = codes), (onTest = run)), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
+  return { setTrigger: (fn) => (onMessage = fn), setPostback: (fn) => (onPostback = fn), setTests: (codes, run) => ((testCodes = codes), (onTest = run)), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => replyWindow(contact, now(), Boolean(config.humanAgent)).left, window: (contact) => replyWindow(contact, now(), Boolean(config.humanAgent)) };
 }

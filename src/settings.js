@@ -10,6 +10,7 @@ export const FIELDS = [
   { key: "dryRun", env: "DRY_RUN", type: "bool" },
   { key: "hourlyBudget", env: "HOURLY_BUDGET", type: "int", min: 1, max: 750 },
   { key: "personDailyCap", env: "PERSON_DAILY_CAP", type: "int", min: 1, max: 100 },
+  { key: "humanAgent", env: "HUMAN_AGENT", type: "bool" },
   { key: "overLimitMinutes", env: "OVER_LIMIT_MINUTES", type: "int", min: 5, max: 1440 },
   { key: "publicReplyBudget", env: "PUBLIC_REPLY_BUDGET", type: "int", min: 1, max: 200 },
   { key: "retentionDays", env: "LOG_RETENTION_DAYS", type: "int", min: 1, max: 3650 },

@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 
-// The "messages", "message_echoes", "messaging_seen" and "messaging_postbacks" webhooks, as Instagram sends them:
+// The "messages", "message_echoes", "messaging_seen", "messaging_postbacks", "message_reactions" and "message_edit"
+// webhooks, as Instagram sends them:
 // { object: "instagram", entry: [{ id: "<account id>", time, messaging: [{ sender: { id }, recipient: { id },
 //   timestamp, message: { mid, text, attachments: [{ type, payload: { url } }], is_echo, is_deleted,
 //   is_unsupported, reply_to: { story: { id, url } }, quick_reply: { payload } } | read: { mid } |
-//   postback: { mid, title, payload } }] }]
+//   postback: { mid, title, payload } | reaction: { mid, action: react | unreact, reaction, emoji } |
+//   message_edit: { mid, text, num_edit } }] }]
+// https://developers.facebook.com/documentation/instagram-platform/webhooks/examples
 // An echo is a message the account itself sent: sender and recipient are the other way round.
 
 export const MAX_TEXT = 2000; // Instagram allows 1000 bytes; anything longer than this is cut
@@ -37,7 +40,9 @@ const timeOf = (ts, now) => {
 };
 
 // Each usable event of a delivery, or nothing for what this service does not handle. Every id is checked; text is
-// cut to MAX_TEXT. { type: "message" | "echo" | "deleted" | "seen" | "postback", accountId, userId, mid, kind, text, at }
+// cut to MAX_TEXT. { type: "message" | "echo" | "deleted" | "seen" | "postback" | "reaction" | "edit", accountId,
+// userId, mid, kind, text, at }. A reaction has `reaction` (a short name, or null when it was taken back) and `emoji`;
+// its `mid` is the message it refers to, as an edit's is.
 export function parseMessaging(payload, now = Date.now()) {
   const out = [];
   if (payload?.object !== "instagram" || !Array.isArray(payload.entry)) return out;
@@ -67,6 +72,25 @@ export function parseMessaging(payload, now = Date.now()) {
         const text = clip(m.text);
         if (kind === "text" && !text) continue;
         out.push({ type: echo ? "echo" : "message", accountId, userId, mid, kind, text, at });
+        continue;
+      }
+      if (ev.reaction && typeof ev.reaction === "object") {
+        const mid = String(ev.reaction.mid ?? "");
+        if (!MID.test(mid)) continue;
+        const off = ev.reaction.action === "unreact";
+        if (!off && ev.reaction.action !== "react") continue;
+        // The reaction's name is a word from Meta (love, like, haha...); anything else is "other". The emoji is kept only
+        // when it is a few characters with no control character in them.
+        const name = /^[a-z_]{1,20}$/.test(String(ev.reaction.reaction ?? "")) ? String(ev.reaction.reaction) : "other";
+        const emoji = typeof ev.reaction.emoji === "string" && [...ev.reaction.emoji].length <= 8 && !/[\u0000-\u001f\u007f<>&]/.test(ev.reaction.emoji) ? ev.reaction.emoji : null;
+        out.push({ type: "reaction", accountId: to, userId: from, mid, reaction: off ? null : name, emoji: off ? null : emoji, at });
+        continue;
+      }
+      if (ev.message_edit && typeof ev.message_edit === "object") {
+        const mid = String(ev.message_edit.mid ?? "");
+        const text = clip(ev.message_edit.text);
+        if (!MID.test(mid) || !text) continue;
+        out.push({ type: "edit", accountId: to, userId: from, mid, text, at });
         continue;
       }
       if (ev.read && typeof ev.read === "object") {

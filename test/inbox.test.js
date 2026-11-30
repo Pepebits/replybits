@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { sign } from "../src/signature.js";
 import { dayOf } from "../src/store.js";
 import { parseMessaging } from "../src/messages.js";
-import { FIELDS } from "../src/inbox.js";
+import { FIELDS, FIELDS_MESSAGES } from "../src/inbox.js";
 import { ACCOUNT, RULES, SECRET, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
 import { panel } from "./panel-helper.js";
 
@@ -206,8 +206,8 @@ test("inbox: a reply goes through the queue to Meta, and is written to the histo
 });
 
 test("inbox: the 24-hour window is the server's to decide, at the boundary and again when the message goes out", async (t) => {
-  // They wrote 24 hours ago, less a minute.
-  const { p, c } = await conversation(t, {}, DAY - 60_000);
+  // They wrote 24 hours ago, less a minute. Replies up to 7 days are switched off here (see human-agent tests).
+  const { p, c } = await conversation(t, { env: { humanAgent: false } }, DAY - 60_000);
   assert.ok((await p.request(`/panel/inbox/${c.id}`)).text.includes("Puedes responder durante 1 min más"));
   // One millisecond before the end: accepted.
   p.app.clock.t = c.last_in_at + DAY - 1;
@@ -375,12 +375,33 @@ test("subscriptions: comments and messages; an app without the message fields ke
   const p = await panel(t, { fetch });
   await p.login();
   await p.app.inbox.resubscribe();
-  assert.deepEqual(asked, [FIELDS, "comments"]);
+  assert.deepEqual(asked, [FIELDS, FIELDS_MESSAGES, "comments"]);
   assert.equal(p.app.store.account(ACCOUNT).subscribed_fields, "comments");
   const page = (await p.request("/panel/accounts")).text;
   assert.ok(page.includes("Solo comentarios") && page.includes("Invalid subscribed_fields"));
   // Once subscribed to everything, a new start asks nothing.
   p.app.store.setSubscription(ACCOUNT, FIELDS, null, p.app.clock.t);
   await p.app.inbox.resubscribe();
-  assert.equal(asked.length, 2);
+  assert.equal(asked.length, 3);
+});
+
+test("subscriptions: an app that refuses reactions and edits still gets the messages, and Cuentas says what is missing", async (t) => {
+  const asked = [];
+  const fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/subscribed_apps")) {
+      const fields = new URL(u).searchParams.get("subscribed_fields");
+      asked.push(fields);
+      if (fields.includes("message_reactions")) return new Response(JSON.stringify({ error: { code: 100, message: "Invalid field message_edit" } }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ success: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const p = await panel(t, { fetch });
+  await p.login();
+  assert.equal(await p.app.inbox.subscribe(p.app.store.account(ACCOUNT)), true);
+  assert.deepEqual(asked, [FIELDS, FIELDS_MESSAGES]);
+  assert.ok(FIELDS.includes("message_reactions") && FIELDS.includes("message_edit"));
+  assert.equal(p.app.store.account(ACCOUNT).subscribed_fields, FIELDS_MESSAGES);
+  const page = (await p.request("/panel/accounts")).text;
+  assert.ok(page.includes("Comentarios y mensajes, sin reacciones ni ediciones"));
 });
