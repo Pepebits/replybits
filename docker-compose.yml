@@ -4,6 +4,8 @@ services:
     # To build from this folder instead of pulling the image:
     # build: .
     restart: unless-stopped
+    # On a stop the service finishes the message it is sending (up to 20 s) before it closes the database.
+    stop_grace_period: 30s
     env_file: .env
     environment:
       PORT: "8787"
