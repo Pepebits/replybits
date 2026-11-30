@@ -829,6 +829,20 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Messages the service wrote itself (automations, replies, the simulator) do not count.
     messageArrived: () => Boolean(q(`SELECT 1 FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE c.simulated = 0 AND (m.direction = 'in' OR m.source = 'instagram') LIMIT 1`).get()),
     inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n, changed: q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0 }),
+    // What the live updates compare from one check to the next (see live.js). It moves with anything the list of
+    // conversations shows: a new one, one gone, a last message, an unread count, a closed mark, a name found.
+    inboxMark: () => {
+      const s = q(`SELECT COUNT(*) AS n, COALESCE(SUM(unread), 0) AS u, COALESCE(SUM(closed), 0) AS c, COALESCE(MAX(last_at), 0) AS l, COALESCE(SUM(username IS NOT NULL), 0) AS names, COALESCE(MAX(id), 0) AS top FROM contacts`).get();
+      return `${s.n}:${s.u}:${s.c}:${s.l}:${s.names}:${s.top}`;
+    },
+    // The messages written after the one with id `after`, as ids, with what the browser notifications need to tell a
+    // person's real message from the rest: oldest first, at most `limit`.
+    messageIdsAfter: (after, limit = 200) =>
+      q(`SELECT m.id, m.contact_id, m.direction, m.kind, m.test, c.simulated FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE m.id > ? ORDER BY m.id LIMIT ?`).all(Number(after), limit),
+    // The messages changed (a reaction, an edit, an unsend) after `since`, as ids only.
+    messageIdsChanged: (since, limit = 200) => q(`SELECT id, contact_id FROM messages WHERE changed_at > ? ORDER BY changed_at, id LIMIT ?`).all(Number(since), limit),
+    // Whether the menu's number counts this conversation: open, with something unread.
+    countsUnread: (id) => Boolean(q(`SELECT 1 FROM contacts WHERE id = ? AND unread > 0 AND closed = 0`).get(Number(id))),
     // A conversation's messages after the one with id `after`, oldest first, at most `limit`.
     messagesAfter: (contactId, after, limit = 50) => q(`SELECT * FROM messages WHERE contact_id = ? AND id > ? ORDER BY id LIMIT ?`).all(Number(contactId), Number(after), limit).map(messageRow),
     // A contact and every message and tag of theirs go together.

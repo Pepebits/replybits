@@ -146,7 +146,7 @@ ${editor ? html`<script src="${BASE}/assets/flow-editor.js?v=${V}" defer></scrip
 </div>
 ${
   menu
-    ? html`<nav id="side-nav" aria-label="${t.nav.label}"><ul>
+    ? html`<nav id="side-nav" aria-label="${t.nav.label}" data-events="${BASE}/events" data-unread-label="${t.inbox.unreadNav}"><ul>
 ${NAV.map(link)}
 </ul></nav>
 <div class="side-foot">
@@ -1500,18 +1500,34 @@ function windowNote(c, w, { humanAgent, refused }) {
   return humanAgent ? i.windowClosed : `${i.windowClosed} ${i.windowOff}`;
 }
 
+// One conversation of the list as the list shows it: what the server's markup and the page's script (live updates)
+// are both built from, as conversation() and buildConvo() in panel.js. Every field is text.
+export function convoView(c, m, current = null) {
+  const unread = c.unread > 0 && !c.closed;
+  const at = c.last_at ? new Date(Number(c.last_at)) : null;
+  return {
+    id: c.id,
+    current: c.id === current,
+    name: contactName(c),
+    unread: unread ? fill(t.inbox.unreadCount, { n: num(c.unread) }) : null,
+    closed: c.closed ? t.inbox.closedBadge : null,
+    simulated: c.simulated ? t.inbox.simulatedBadge : null,
+    you: m && m.direction === "out" ? `${t.inbox.who.youShort} ` : null,
+    last: m ? messageBody(m) : "",
+    when: at ? { iso: at.toISOString(), text: `${dateFmt().format(at)} UTC` } : null,
+    never: at ? null : t.time.never,
+  };
+}
+// The markup of one conversation of the list, from its view. The page's script builds the same, node by node.
+export const convoItem = (v) => html`<li data-convo="${v.id}"><a class="convo${v.unread ? " convo-unread" : ""}" href="${BASE}/inbox/${v.id}"${v.current ? raw(' aria-current="page"') : ""}>
+<span class="convo-top"><strong class="convo-name">${v.name}</strong>${v.unread ? html` <span class="badge badge-count">${v.unread}</span>` : ""}${v.closed ? html` <span class="badge badge-off">${v.closed}</span>` : ""}${v.simulated ? html` <span class="badge badge-dry_run">${v.simulated}</span>` : ""}</span>
+<span class="convo-last">${v.you ? html`<span class="convo-who">${v.you}</span>` : ""}${v.last}</span>
+<span class="convo-when">${v.when ? html`<time datetime="${v.when.iso}">${v.when.text}</time>` : v.never}</span>
+</a></li>`;
 // The list of conversations. `current`: the one open beside it.
 function conversationList(contacts, last, current = null) {
   if (!contacts.length) return html`<p class="empty">${t.inbox.none}</p>`;
-  return html`<ul class="convos">${contacts.map((c) => {
-    const m = last.get(c.id);
-    const unread = c.unread > 0 && !c.closed;
-    return html`<li><a class="convo${unread ? " convo-unread" : ""}" href="${BASE}/inbox/${c.id}"${c.id === current ? raw(' aria-current="page"') : ""}>
-<span class="convo-top"><strong class="convo-name">${contactName(c)}</strong>${unread ? html` <span class="badge badge-count">${fill(t.inbox.unreadCount, { n: num(c.unread) })}</span>` : ""}${c.closed ? html` ${badge("off", t.inbox.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : ""}</span>
-<span class="convo-last">${m ? html`${m.direction === "out" ? html`<span class="convo-who">${t.inbox.who.youShort} </span>` : ""}${messageBody(m)}` : ""}</span>
-<span class="convo-when">${when(c.last_at)}</span>
-</a></li>`;
-  })}</ul>`;
+  return html`<ul class="convos">${contacts.map((c) => convoItem(convoView(c, last.get(c.id), current)))}</ul>`;
 }
 
 // What a live page listens to: the newest message the server has. The page's script asks for it now and then, and
@@ -1539,6 +1555,15 @@ ${foot(html`<a class="btn" href="${e.guideUrl}" rel="external">${btnContent(e.gu
 </section>`;
 }
 
+// Where the page's script asks for the same list again, as JSON: the same filters and page.
+const rowsHref = (f, n) => {
+  const u = new URLSearchParams();
+  if (f.filter && f.filter !== "all") u.set("filter", f.filter);
+  if (f.q) u.set("q", f.q);
+  if (n > 1) u.set("page", n);
+  const s = u.toString();
+  return `${BASE}/inbox/rows${s ? `?${s}` : ""}`;
+};
 export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
   const i = t.inbox;
   const href = (k, f = filters) => {
@@ -1573,8 +1598,11 @@ ${foot(html`${filters.q ? html`<a class="btn" href="${href(1, { ...filters, q: "
 ${
   setup
     ? inboxEmpty(setup, me?.role === "admin")
-    : html`<p class="muted">${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
+    : html`<div class="convos-live" data-rows="${rowsHref(filters, n)}">
+<p class="muted" data-total>${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
 ${contacts.length ? conversationList(contacts, last) : html`<p class="empty">${i.none} <a href="${BASE}/inbox">${i.noneClear}</a></p>`}
+</div>
+<p id="inbox-announce" class="sr-only" aria-live="polite" data-one="${i.live.announceList}" data-many="${i.live.announceListMany}"></p>
 ${pager({ label: i.pages, page: n, pages, total, per, href })}`
 }`,
   });
@@ -1619,14 +1647,14 @@ ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` :
     error,
     body: html`${liveNotice(latest, changed)}
 <div class="inbox-split">
-<nav class="convos-side" aria-label="${i.listLabel}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
+<nav class="convos-side" aria-label="${i.listLabel}" data-rows="${BASE}/inbox/rows?side=1&amp;current=${c.id}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
 <div class="inbox-thread">
 <p class="back-link"><a href="${BASE}/inbox">${icon("sidebarFold", 18)}<span>${i.back}</span></a></p>
 <section class="card chat" aria-labelledby="h-thread">
 <h2 id="h-thread" class="chat-head"><span class="msg-avatar" aria-hidden="true">${initial(c)}</span><span class="chat-title"><span class="chat-name">${contactName(c)}</span><span class="chat-sub">${i.account}: ${account ? accountName(account) : c.account_id}</span></span>${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}</h2>
 <div class="chat-scroll" tabindex="0" role="region" aria-label="${i.messages}">
 <p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
-<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(messages.map((m) => messageView(m, c, me)), newest)}</ol>
+<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(messages.map((m) => messageView(m, c, me)), newest)}</ol>
 </div>
 <template id="msg-icons">${icon("rules", 16)}${icon("send", 16)}</template>
 <p id="thread-announce" class="sr-only" aria-live="polite"></p>

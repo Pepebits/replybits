@@ -447,6 +447,7 @@ main { flex: 1 0 auto; }
 /* The number of unread conversations next to the inbox in the menu: a boxed number, not a dot of colour. */
 .nav-count { display: inline-block; min-width: 1.6em; margin-left: 6px; padding: 0 6px; border: 2px solid currentColor; font: 700 0.75rem/1.5 var(--font-mono); text-align: center; }
 .convos { list-style: none; margin: 0; padding: 0; display: grid; border: 2px solid var(--border); background: var(--card); box-shadow: var(--shadow); }
+.convos-live { display: grid; gap: 32px; }   /* the count and the list, redrawn in place by the page's script */
 .convos li + li { border-top: 2px solid var(--line); }
 .convo { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; min-height: 44px; color: var(--text); text-decoration: none; }
 .convo:hover { background: var(--surface); }

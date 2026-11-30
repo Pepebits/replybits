@@ -315,7 +315,7 @@ test("live: editors may read it, and the thread page carries what the script nee
   const c = p.app.store.contactByUser(ACCOUNT, PERSON);
   assert.equal((await eva.request(`/panel/inbox/${c.id}/messages`)).status, 200);
   const page = (await eva.request(`/panel/inbox/${c.id}`)).text;
-  assert.match(page, new RegExp(`<ol class="thread" data-thread="/panel/inbox/${c.id}/messages" data-after="\\d+"`));
+  assert.match(page, new RegExp(`<ol class="thread" data-thread="/panel/inbox/${c.id}/messages" data-convo="${c.id}" data-after="\\d+"`));
   assert.match(page, /<p id="thread-announce" class="sr-only" aria-live="polite"><\/p>/);
   assert.match(page, /<template id="msg-icons"><svg[^]*<\/svg><svg[^]*<\/svg><\/template>/);
   assert.match(page, /data-unread-label="conversaciones sin leer"/);

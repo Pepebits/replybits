@@ -170,7 +170,8 @@ test("users: an editor is refused every administrator page, GET and POST, and an
   const results = [];
   for (const a of ACCESS) {
     if (a.sample === "/logout") continue;
-    const res = a.method === "GET" ? await ed.request(`/panel${a.sample}`) : await ed.post(`/panel${a.sample}`);
+    // A stream never ends by itself: only its status is read, then it is dropped.
+    const res = a.stream ? await ed.status(`/panel${a.sample}`) : a.method === "GET" ? await ed.request(`/panel${a.sample}`) : await ed.post(`/panel${a.sample}`);
     results.push([a.method, a.sample, a.role, res.status]);
   }
   const wrong = results.filter(([, , role, status]) => (role === "admin") !== (status === 403));

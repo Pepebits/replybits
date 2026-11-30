@@ -216,7 +216,7 @@ export default {
       deleted: "Message deleted by its sender",
       other: "Another kind of message: open it in Instagram",
     },
-    live: { text: "There are new messages.", changed: "A message was edited, removed or reacted to.", reload: "Reload", announceOne: "New message in the conversation with {name}.", announceMany: "{n} new messages in this conversation." },
+    live: { text: "There are new messages.", changed: "A message was edited, removed or reacted to.", reload: "Reload", announceOne: "New message in the conversation with {name}.", announceMany: "{n} new messages in this conversation.", announceList: "New message from {name}.", announceListMany: "{n} conversations with new messages." },
     err: { empty: "Write the message.", long: "The message is longer than 1000 bytes." },
     bytes: "bytes",
     noneClear: "See all",

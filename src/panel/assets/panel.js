@@ -107,27 +107,63 @@
     }
   };
 
-  // The inbox: while the tab is in sight, ask every 20 seconds whether something came in. The menu's unread number
-  // follows. In an open conversation its new messages are added at the end, built from JSON, and said once to screen
-  // readers; the page keeps its place unless the reader was already at the bottom. Anything else new (another
-  // conversation, an edit, a reaction, more than one check can bring) offers to reload instead: the page is never
-  // rewritten under the reader. A hidden tab asks nothing; an ended session stops it.
-  const live = document.querySelector("[data-live]");
-  if (live) {
-    let latest = Number(live.dataset.latest) || 0;
-    let changed = Number(live.dataset.changed) || 0;
-    const thread = document.querySelector("[data-thread]");
-    const announce = document.getElementById("thread-announce");
-    const icons = document.getElementById("msg-icons");
-    let after = thread ? Number(thread.dataset.after) || 0 : 0;
-    let timer = null;
-    let busy = false;
-    const stop = () => {
-      clearInterval(timer);
-      timer = null;
+  // <convo-builder>
+  // One conversation of the list, built node by node from the fields the server sends (its convoView): the same markup
+  // the server writes (a test compares the two). Every field goes in as text.
+  const buildConvo = (doc, v) => {
+    const el = (tag, cls, text) => {
+      const n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = String(text);
+      return n;
     };
+    const li = el("li");
+    li.setAttribute("data-convo", String(Number(v.id)));
+    const a = el("a", `convo${v.unread ? " convo-unread" : ""}`);
+    a.setAttribute("href", `/panel/inbox/${Number(v.id)}`);
+    if (v.current) a.setAttribute("aria-current", "page");
+    const top = el("span", "convo-top");
+    top.append(el("strong", "convo-name", v.name));
+    if (v.unread) top.append(doc.createTextNode(" "), el("span", "badge badge-count", v.unread));
+    if (v.closed) top.append(doc.createTextNode(" "), el("span", "badge badge-off", v.closed));
+    if (v.simulated) top.append(doc.createTextNode(" "), el("span", "badge badge-dry_run", v.simulated));
+    const last = el("span", "convo-last");
+    if (v.you) last.append(el("span", "convo-who", v.you));
+    last.append(doc.createTextNode(String(v.last ?? "")));
+    const at = el("span", "convo-when");
+    if (v.when) {
+      const time = el("time", null, v.when.text);
+      time.setAttribute("datetime", v.when.iso);
+      at.append(time);
+    } else at.append(doc.createTextNode(String(v.never ?? "")));
+    a.append(top, last, at);
+    li.append(a);
+    return li;
+  };
+  // </convo-builder>
+
+  // Live updates, on every page of the panel. While the tab is in sight it listens to the server's stream
+  // (/panel/events): ids and counts only, never content. The menu's unread number follows on any page, leaving out the
+  // conversation open and in sight here. In an open conversation its new messages are added at the end and a changed
+  // one is redrawn, both built from the JSON the page asks for, and said once to screen readers; the page keeps its
+  // place unless the reader was already at the bottom. A list of conversations is redrawn in place. A hidden tab
+  // listens to nothing. Where the stream is not available, or keeps failing, the inbox pages ask every 20 seconds as
+  // before; without this script every page is still a page, current when it is loaded.
+  const nav = document.getElementById("side-nav");
+  if (nav?.dataset.events) {
+    const live = document.querySelector("[data-live]");
+    const thread = document.querySelector("[data-thread]");
+    const openId = thread ? Number(thread.dataset.convo) || null : null;
+    const lists = [...document.querySelectorAll("[data-rows]")];
+    const announce = document.getElementById("thread-announce");
+    const listAnnounce = document.getElementById("inbox-announce");
+    const icons = document.getElementById("msg-icons");
+    let latest = live ? Number(live.dataset.latest) || 0 : 0;
+    let changed = live ? Number(live.dataset.changed) || 0 : 0;
+    let after = thread ? Number(thread.dataset.after) || 0 : 0;
     const ask = (url) => fetch(url, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
     const show = (text) => {
+      if (!live) return;
       const again = document.createElement("a");
       again.href = location.pathname + location.search;
       again.textContent = live.dataset.reload;
@@ -136,7 +172,7 @@
     };
     // The number next to the inbox in the menu.
     const badge = (n) => {
-      const label = document.querySelector('#side-nav a[href="/panel/inbox"] .side-label');
+      const label = nav.querySelector('a[href="/panel/inbox"] .side-label');
       if (!label || !Number.isInteger(n) || n < 0) return;
       let count = label.querySelector(".nav-count");
       if (!n) return count?.remove();
@@ -147,7 +183,7 @@
       }
       const words = document.createElement("span");
       words.className = "sr-only";
-      words.textContent = ` ${live.dataset.unreadLabel}`;
+      words.textContent = ` ${nav.dataset.unreadLabel}`;
       count.replaceChildren(document.createTextNode(new Intl.NumberFormat(document.documentElement.lang || undefined).format(n)), words);
     };
     const icon = (kind) => {
@@ -161,21 +197,29 @@
       scroller && scroller.scrollHeight > scroller.clientHeight + 1
         ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 120
         : window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
-    // The open conversation's new messages, at the end of the list. false when they could not all be added here.
-    const append = async () => {
-      const res = await ask(`${thread.dataset.thread}?after=${after}`);
+    // The open conversation's messages after `from`: the new ones at the end, the ones already here redrawn. Asked for
+    // as read: the conversation is in sight. false when they could not all be shown here.
+    const sync = async (from) => {
+      const res = await ask(`${thread.dataset.thread}?after=${from}${document.hidden ? "" : "&read=1"}`);
       if (!res.ok) return false;
       const body = await res.json();
       const list = Array.isArray(body.messages) ? body.messages : [];
       const bottom = atBottom();
       let added = 0;
       for (const v of list) {
-        if (!(Number(v.id) > after) || document.getElementById(`msg-${Number(v.id)}`)) continue;
+        const id = Number(v.id);
         const li = buildMessage(document, v, icon);
         localTime(li.querySelector("time"));
-        thread.append(li);
-        after = Number(v.id);
-        added++;
+        const old = document.getElementById(`msg-${id}`);
+        if (old) {
+          li.className = old.className;
+          li.classList.toggle("msg-deleted", Boolean(v.deleted));
+          old.replaceWith(li);
+        } else if (id > after) {
+          thread.append(li);
+          after = id;
+          added++;
+        }
       }
       if (added) {
         regroup(thread);
@@ -187,42 +231,190 @@
       }
       return !body.more;
     };
-    const check = async () => {
-      if (busy) return;
-      busy = true;
+    // A list of conversations, redrawn in place from the same list as JSON: the same nodes move, so a link in focus
+    // keeps it. A conversation with something new unread is said once on the inbox page.
+    const redraw = async (box) => {
+      const res = await ask(box.dataset.rows);
+      if (!res.ok) return;
+      const body = await res.json();
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      const total = box.querySelector("[data-total]");
+      if (total && typeof body.total === "string") total.textContent = body.total;
+      let ul = box.querySelector("ul.convos");
+      if (!rows.length) return;
+      if (!ul) {
+        ul = document.createElement("ul");
+        ul.className = "convos";
+        const empty = box.querySelector(":scope > .empty");
+        if (empty) empty.replaceWith(ul);
+        else box.prepend(ul);
+      }
+      const before = new Map([...ul.children].map((li) => [li.dataset.convo, li]));
+      const focused = document.activeElement;
+      const fresh = [];
+      rows.forEach((v, i) => {
+        const li = buildConvo(document, v);
+        for (const time of li.querySelectorAll("time")) localTime(time);
+        const old = before.get(String(Number(v.id)));
+        const wasUnread = old?.querySelector(".badge-count")?.textContent ?? "";
+        if (v.unread && v.unread !== wasUnread) fresh.push(v.name);
+        if (old) {
+          // The old node stays (with its focus); only what is inside it changes.
+          old.replaceChildren(...li.childNodes);
+          before.delete(String(Number(v.id)));
+        }
+        const node = old ?? li;
+        const at = ul.children[i];
+        if (at !== node) {
+          if (typeof ul.moveBefore === "function" && node.isConnected) ul.moveBefore(node, at ?? null);
+          else ul.insertBefore(node, at ?? null);
+        }
+      });
+      for (const li of before.values()) li.remove();
+      if (focused instanceof HTMLElement && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+      if (listAnnounce && fresh.length) listAnnounce.textContent = fresh.length === 1 ? listAnnounce.dataset.one.replace("{name}", fresh[0]) : listAnnounce.dataset.many.replace("{n}", String(fresh.length));
+    };
+
+    // What has to be done, gathered from the events of a moment and done once.
+    const want = { append: false, list: false, ids: new Set() };
+    let running = false;
+    let again = false;
+    const run = async () => {
+      if (running) return void (again = true);
+      running = true;
       try {
-        const res = await ask(live.dataset.live);
-        if (!res.ok) return stop();
-        const state = await res.json();
-        badge(Number(state.unread));
-        if (Number(state.latest) > latest) {
-          const known = after;
-          const whole = thread ? await append() : false;
-          latest = Number(state.latest);
-          // Something new that is not in this conversation, or more than fits: offer to reload.
-          if (!whole || after === known || latest > after) show(live.dataset.text);
-        }
-        if (Number(state.changed) > changed) {
-          changed = Number(state.changed);
-          show(live.dataset.changedText);
-        }
+        do {
+          again = false;
+          const { append, list, ids } = { append: want.append, list: want.list, ids: [...want.ids] };
+          want.append = false;
+          want.list = false;
+          want.ids.clear();
+          if (thread && ids.length) {
+            const first = Math.min(...ids);
+            if (!(await sync(first - 1))) show(live?.dataset.text ?? "");
+          } else if (thread && append) {
+            if (!(await sync(after))) show(live?.dataset.text ?? "");
+          }
+          if (list) for (const box of lists) await redraw(box);
+        } while (again);
+      } catch {
+        // offline for a moment: the next event tries again
+      } finally {
+        running = false;
+      }
+    };
+    let soon = null;
+    const later = () => {
+      clearTimeout(soon);
+      soon = setTimeout(run, 120);
+    };
+    const data = (e) => {
+      try {
+        return JSON.parse(e.data);
+      } catch {
+        return {};
+      }
+    };
+    // A catch-up: where the page is against the server's newest message and last change.
+    const caught = (state) => {
+      if (Number.isInteger(state.unread)) badge(state.unread);
+      if (Number(state.latest) > latest) {
+        latest = Number(state.latest);
+        want.append = true;
+        want.list = true;
+        later();
+      }
+      if (Number(state.changed) > changed) {
+        changed = Number(state.changed);
+        if (thread) show(live?.dataset.changedText ?? "");
+        want.list = true;
+        later();
+      }
+    };
+
+    // The stream, while the tab is in sight. Three failures in a row without it opening, or a refusal, and the inbox
+    // pages go back to asking now and then.
+    let source = null;
+    let failures = 0;
+    let polling = false;
+    let timer = null;
+    const disconnect = () => {
+      source?.close();
+      source = null;
+    };
+    const check = async () => {
+      try {
+        const res = await ask(`${live.dataset.live}${openId ? `?open=${openId}` : ""}`);
+        if (!res.ok) return stopPolling();
+        caught(await res.json());
       } catch {
         // offline for a moment: the next turn tries again
-      } finally {
-        busy = false;
       }
     };
-    const start = () => {
-      if (!timer) timer = setInterval(check, 20_000);
+    const stopPolling = () => {
+      clearInterval(timer);
+      timer = null;
+    };
+    const startPolling = () => {
+      if (!live || timer) return;
+      timer = setInterval(check, 20_000);
+    };
+    const fallBack = () => {
+      disconnect();
+      polling = true;
+      if (!document.hidden) {
+        check();
+        startPolling();
+      }
+    };
+    const connect = () => {
+      if (source || polling || document.hidden) return;
+      if (typeof EventSource !== "function") return fallBack();
+      source = new EventSource(`${nav.dataset.events}${openId ? `?open=${openId}` : ""}`);
+      source.addEventListener("open", () => (failures = 0));
+      source.addEventListener("error", () => {
+        if (source?.readyState === EventSource.CLOSED || ++failures >= 3) fallBack();
+      });
+      source.addEventListener("state", (e) => caught(data(e)));
+      source.addEventListener("unread", (e) => badge(data(e).count));
+      source.addEventListener("conversations", () => {
+        if (!lists.length) return;
+        want.list = true;
+        later();
+      });
+      source.addEventListener("message", (e) => {
+        const m = data(e);
+        const id = Number(m.id);
+        if (!Number.isInteger(id)) return;
+        latest = Math.max(latest, id);
+        if (!thread || Number(m.conversation) !== openId) return;
+        if (id > after) want.append = true;
+        else if (document.getElementById(`msg-${id}`)) want.ids.add(id);
+        later();
+      });
     };
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) stop();
-      else {
+      if (document.hidden) {
+        disconnect();
+        stopPolling();
+      } else if (polling) {
         check();
-        start();
-      }
+        startPolling();
+      } else connect();
     });
-    if (!document.hidden) start();
+    // A page kept for the Back button closes its stream, and opens it again when it is shown.
+    window.addEventListener("pagehide", () => {
+      disconnect();
+      stopPolling();
+    });
+    window.addEventListener("pageshow", (e) => {
+      if (!e.persisted) return;
+      if (polling) {
+        check();
+        startPolling();
+      } else connect();
+    });
+    connect();
   }
 
   // The chart's days: without this script each one is a stop for the Tab key; with it they are one stop, and the

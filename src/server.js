@@ -24,7 +24,7 @@ function readBody(req) {
   });
 }
 
-export function createServer({ config, processor, inbox = null, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
+export function createServer({ config, processor, inbox = null, live = null, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
   const send = (res, status, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(status, { "Content-Type": type, "X-Content-Type-Options": "nosniff" });
     res.end(body);
@@ -49,8 +49,10 @@ export function createServer({ config, processor, inbox = null, store, accounts,
     // Stored before the 200, so a comment Meta was told we have is never lost. Sending happens after.
     const queued = processor.ingest(payload, { appId: app.id });
     // Direct messages, echoes, read receipts and buttons, stored the same way, before the answer.
-    inbox?.ingest(payload, { appId: app.id });
+    const changed = inbox?.ingest(payload, { appId: app.id });
     send(res, 200, "ok");
+    // The panel's open tabs hear of it now, not at the next check.
+    if (changed) live?.poke();
     if (queued) processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) }));
   }
 
@@ -127,7 +129,7 @@ export function createServer({ config, processor, inbox = null, store, accounts,
     return body;
   }
 
-  return httpServer(async (req, res) => {
+  const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, JSON.stringify(health()), "application/json");
@@ -152,4 +154,11 @@ export function createServer({ config, processor, inbox = null, store, accounts,
       else res.end();
     }
   });
+  // Live streams never end by themselves: closing the server ends them first, or it would wait for them forever.
+  const closeServer = server.close.bind(server);
+  server.close = (done) => {
+    live?.closeAll();
+    return closeServer(done);
+  };
+  return server;
 }

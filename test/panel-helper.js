@@ -52,6 +52,15 @@ function browser(app, base, as) {
     }
     return { status: res.status, headers: res.headers, location: res.headers.get("location"), text: await res.text() };
   };
+  // A GET whose answer may never end (a live stream): its status and headers, then the connection is dropped.
+  const status = async (path, { headers = {} } = {}) => {
+    const stop = new AbortController();
+    const sent = jar();
+    const res = await fetch(base + path, { redirect: "manual", signal: stop.signal, headers: { ...(sent ? { Cookie: sent } : {}), ...headers } });
+    stop.abort();
+    await res.body?.cancel().catch(() => {});
+    return { status: res.status, headers: res.headers, location: res.headers.get("location") };
+  };
   const field = (html, name) => html.match(new RegExp(`name="${name}" value="([^"]+)"`))?.[1] ?? null;
   // The first step alone: the password.
   const password = async (value = PASSWORD, headers = {}, username = as) => {
@@ -87,5 +96,5 @@ function browser(app, base, as) {
   };
   const csrf = async () => field((await request("/panel")).text, "csrf");
   const post = async (path, form = {}) => request(path, { method: "POST", form: { csrf: await csrf(), ...form } });
-  return { app, base, username: as, prefs, request, password, login, setUp, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
+  return { app, base, username: as, prefs, request, status, password, login, setUp, code, state, csrf, post, field, cookie: () => cookie, dropCookie: () => (cookie = "") };
 }

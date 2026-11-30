@@ -5,7 +5,7 @@ import { HUMAN_AGENT_MS, WEBHOOK_SEEN, replyTooLong, typedText } from "../inbox.
 import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, convoView, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
@@ -54,6 +54,10 @@ export const ACCESS = [
   // The inbox: read and reply, editors too. Deleting a contact is for administrators.
   { method: "GET", path: /^\/inbox$/, role: "editor", sample: "/inbox" },
   { method: "GET", path: /^\/inbox\/state$/, role: "editor", sample: "/inbox/state" },
+  // The live updates: a stream of ids and counts for every open tab, and the list of conversations again as JSON.
+  // Neither keeps a session alive. `stream`: the tests read only its headers.
+  { method: "GET", path: /^\/events$/, role: "editor", sample: "/events", stream: true },
+  { method: "GET", path: /^\/inbox\/rows$/, role: "editor", sample: "/inbox/rows" },
   { method: "GET", path: /^\/inbox\/\d+$/, role: "editor", sample: "/inbox/1" },
   // The open conversation's script asks for what came in since: editors read the inbox too.
   { method: "GET", path: /^\/inbox\/\d+\/messages$/, role: "editor", sample: "/inbox/1/messages" },
@@ -215,12 +219,16 @@ export const csvCell = (v) => {
 };
 export const toCsv = (rows) => `\ufeff${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n`;
 
+// A positive id from the address, or null.
+const idParam = (v) => (/^\d{1,15}$/.test(String(v ?? "")) && Number(v) > 0 ? Number(v) : null);
 const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null }) {
   const auth = createAuth({ config, store, box, log, now });
+  // A live stream lasts as long as its session, judged as a request would judge it.
+  live?.setAlive(auth.alive);
   const users = createUsers({ store, now });
   // The installation's language: Ajustes → General, for anyone who did not pick one.
   const defaultLang = () => validLang(config.language) ?? DEFAULT_LANG;
@@ -657,6 +665,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const get = req.method === "GET";
     let form = null;
     if (req.method === "POST") {
+      // A change may have ended sessions (closed from Mi cuenta, a user disabled, a password changed): their live
+      // streams end with them, not at their next heartbeat.
+      res.on("finish", () => live?.sweep());
       form = await readForm(req);
       if (!auth.sameOrigin(req) || !auth.validCsrf(session, form.get("csrf"))) {
         log("panel", { level: "warn", decision: "reject", reason: "bad_csrf", path: url.pathname });
@@ -903,9 +914,36 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     // ---------- inbox ----------
     // What the page's script asks for now and then: is there something new. JSON, never cached.
+    // `open`: the conversation open and in sight in that tab, which the menu's number then leaves out.
     if (path === "/inbox/state" && get) {
-      res.writeHead(200, { ...SECURITY, "Content-Type": "application/json; charset=utf-8" });
-      return res.end(JSON.stringify(store.inboxState()));
+      const state = store.inboxState();
+      const open = idParam(url.searchParams.get("open"));
+      if (open && store.countsUnread(open)) state.unread = Math.max(0, state.unread - 1);
+      return sendJson(res, 200, state);
+    }
+    // The live stream of this tab (see live.js): ids and counts only.
+    if (path === "/events" && get) {
+      if (!live || crossSite(req)) return notFound(res);
+      const refused = live.open({ req, res, session, open: idParam(url.searchParams.get("open")), headers: SECURITY });
+      if (refused) return sendJson(res, refused, { ok: false }, { "Retry-After": "60" });
+      return;
+    }
+    // The list of conversations again, as the inbox page (its filters and page) or the list beside a conversation
+    // (`side`, `current`) shows it: the fields the page's script builds each one from (see convoView), never HTML.
+    if (path === "/inbox/rows" && get) {
+      const p = url.searchParams;
+      if (p.get("side") === "1") {
+        const list = store.contactsPage({}, 15, 0);
+        const last = store.lastMessages(list.map((c) => c.id));
+        const current = idParam(p.get("current"));
+        return sendJson(res, 200, { rows: list.map((c) => convoView(c, last.get(c.id), current)) });
+      }
+      const filters = { filter: ["all", "window", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64), now: now() };
+      const total = store.contactCount(filters);
+      const n = pageNumber(p.get("page"), pageCount(total, INBOX_PER_PAGE));
+      const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
+      const last = store.lastMessages(contacts.map((c) => c.id));
+      return sendJson(res, 200, { rows: contacts.map((c) => convoView(c, last.get(c.id))), total: fill(total === 1 ? t.inbox.totalOne : t.inbox.total, { n: new Intl.NumberFormat(t.lang).format(total) }) });
     }
     if (path === "/inbox" && get) {
       const p = url.searchParams;
@@ -919,10 +957,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(res, 200, inboxPage({ ...view(session), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
     }
     // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
-    // (see messageView), never HTML. Reading it changes nothing and, as /inbox/state, does not keep the session alive.
+    // (see messageView), never HTML. As /inbox/state, it does not keep the session alive. `read=1`: the conversation is
+    // in sight, so what came in is read, as when the page is opened (from the panel itself, never from another site).
     if ((m = path.match(/^\/inbox\/(\d+)\/messages$/)) && get) {
       const contact = store.contact(m[1]);
       if (!contact) return sendJson(res, 404, { messages: [], more: false });
+      if (url.searchParams.get("read") === "1" && !crossSite(req)) store.markRead(contact.id);
       const after = /^\d{1,15}$/.test(url.searchParams.get("after") ?? "") ? Number(url.searchParams.get("after")) : 0;
       const rows = store.messagesAfter(contact.id, after, LIVE_MAX + 1);
       return sendJson(res, 200, { messages: rows.slice(0, LIVE_MAX).map((r) => messageView(r, contact, me)), more: rows.length > LIVE_MAX });
@@ -1321,6 +1361,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
   function logout(req, res, session) {
     log("panel", { decision: "logout" });
+    // This session's live streams end with it.
+    setImmediate(() => live?.sweep());
     // The session cookie is ended by name. Clear-Site-Data leaves the other cookies alone: they only hold the theme
     // and the language, and the sign-in page that comes next should keep them.
     return redirect(res, `${BASE}/login`, { "Set-Cookie": auth.end(req, session), "Clear-Site-Data": '"storage", "cache"' });
@@ -1486,7 +1528,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       // Neither the inbox's background check (an open tab must not keep a session alive) nor a page opened from
       // another site (a link somebody else placed) counts as using the session.
       const path = url.pathname.replace(/\/+$/, "");
-      const session = auth.session(req, { touch: !/^\/panel\/inbox\/(state|\d+\/messages)$/.test(path) && !crossSite(req) });
+      const session = auth.session(req, { touch: !/^\/panel\/(inbox\/(state|rows|\d+\/messages)|events)$/.test(path) && !crossSite(req) });
+      // A live stream without a session stops for good: 204 is how a browser's EventSource is told not to try again.
+      if (!session && path === `${BASE}/events`) {
+        res.writeHead(204, SECURITY);
+        return res.end();
+      }
       return withRequest(contextFor(req, url, session), () => route(req, res, url, session));
     },
   };
