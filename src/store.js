@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 // comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | queued | sent | dry_run |
@@ -102,6 +103,55 @@ CREATE TABLE IF NOT EXISTS known_addresses (
   last_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, ip)
 );
+-- Figures per day that outlive the log: what came in, what went out, what was clicked. Written in the same
+-- transaction as the change they count. day is UTC (YYYY-MM-DD); rule_id is 0 and rule '' when no automation matched,
+-- rule_id is 0 when the automation is not in the database (a rules file read by tests). trigger: comment_keyword, and
+-- more to come; metric: see STAT_METRICS.
+CREATE TABLE IF NOT EXISTS daily_stats (
+  day        TEXT NOT NULL,
+  account_id TEXT NOT NULL DEFAULT '',
+  rule_id    INTEGER NOT NULL DEFAULT 0,
+  rule       TEXT NOT NULL DEFAULT '',
+  trigger    TEXT NOT NULL,
+  metric     TEXT NOT NULL,
+  value      INTEGER NOT NULL,
+  PRIMARY KEY (day, account_id, rule_id, rule, trigger, metric)
+) WITHOUT ROWID;
+-- Who commented, per day, as a keyed hash: distinct people over a period cannot be added up from daily counts. Kept
+-- PEOPLE_DAYS days, never the Instagram id itself.
+CREATE TABLE IF NOT EXISTS daily_people (
+  day        TEXT NOT NULL,
+  account_id TEXT NOT NULL DEFAULT '',
+  rule_id    INTEGER NOT NULL DEFAULT 0,
+  rule       TEXT NOT NULL DEFAULT '',
+  trigger    TEXT NOT NULL,
+  person     TEXT NOT NULL,
+  PRIMARY KEY (day, rule_id, rule, account_id, trigger, person)
+) WITHOUT ROWID;
+-- Counted links: a random code per person and destination, sent in place of the destination. Kept until expires_at.
+CREATE TABLE IF NOT EXISTS links (
+  code           TEXT PRIMARY KEY,
+  url            TEXT NOT NULL,
+  rule_id        INTEGER NOT NULL DEFAULT 0,
+  rule           TEXT NOT NULL DEFAULT '',
+  account_id     TEXT,
+  comment_id     TEXT,
+  created_at     INTEGER NOT NULL,
+  expires_at     INTEGER NOT NULL,
+  clicks         INTEGER NOT NULL DEFAULT 0,
+  first_click_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS links_comment ON links (comment_id, url);
+-- Clicks per day and destination, kept after the links themselves expire.
+CREATE TABLE IF NOT EXISTS link_stats (
+  day      TEXT NOT NULL,
+  rule_id  INTEGER NOT NULL DEFAULT 0,
+  rule     TEXT NOT NULL DEFAULT '',
+  url      TEXT NOT NULL,
+  clicks   INTEGER NOT NULL DEFAULT 0,
+  clickers INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, rule_id, rule, url)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -113,8 +163,8 @@ CREATE TABLE IF NOT EXISTS events (
 
 // Columns added after the first release. An older database gets them on start.
 const ADDED = {
-  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" },
-  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" },
+  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER" },
+  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0" },
   accounts: { app_id: "INTEGER" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
   sessions: { user_id: "INTEGER" },
@@ -136,6 +186,18 @@ export const EVENT_DAYS = 180;
 export const EVENT_MAX = 2000;
 export const EVENT_NOISY_MAX = 1000;
 
+// The people table keeps this many days: twice the longest period with a figure of its own (90), so a period can
+// be compared with the one before it.
+export const PEOPLE_DAYS = 180;
+// What daily_stats counts. received: a comment stored (a repeated delivery is not). matched: it matched an automation
+// and was queued. repeat: it matched, inside the person's waiting days. sent / dry_run / failed / expired: what came of
+// a queued one, counted on the day the comment arrived. clicks: a counted link opened; clickers: opened for the first
+// time by its person. A read receipt ("opened") needs the messages webhook and is not counted yet.
+export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers"];
+export const TRIGGERS = ["comment_keyword"];
+// The UTC day of a time, as daily_stats keeps it.
+export const dayOf = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
+
 // Without a box (tests of the queue alone) values are stored as they come.
 const PLAIN = { seal: (v) => v, open: (v) => v, tryOpen: (v) => v, isSealed: () => true };
 
@@ -152,6 +214,7 @@ const ruleRow = (r) => ({
   public_reply: asVariants(r.public_replies).map((v) => v.text),
   public_variants: asVariants(r.public_replies),
   cooldown_days: r.cooldown_days,
+  track_clicks: Boolean(r.track_clicks),
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
 });
@@ -237,6 +300,52 @@ export function openStore(path, { box = PLAIN } = {}) {
   let noisyWritten = 0;
   const pruneNoisy = (max) => db.prepare(`DELETE FROM events WHERE (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
 
+  // ---------- figures ----------
+  const OUTCOMES = ["sent", "dry_run", "failed", "expired"];
+  // A commenter as daily_people keeps them: a keyed hash, cut short. Without a box (tests of the queue alone), a plain
+  // hash.
+  const personOf = (userId) => (box.mac ? box.mac("stats-person", String(userId)) : createHash("sha256").update(String(userId)).digest("base64url")).slice(0, 16);
+  const ruleIdOf = (name) => (name ? (q(`SELECT id FROM rules WHERE name = ?`).get(name)?.id ?? 0) : 0);
+  // `row` has account_id, rule and rule_id, as a comment row does.
+  const bump = (at, row, metric, n = 1, trigger = "comment_keyword") =>
+    q(`INSERT INTO daily_stats (day, account_id, rule_id, rule, trigger, metric, value) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (day, account_id, rule_id, rule, trigger, metric) DO UPDATE SET value = value + excluded.value`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, metric, n);
+  const seen = (at, row, userId, trigger = "comment_keyword") =>
+    q(`INSERT OR IGNORE INTO daily_people (day, account_id, rule_id, rule, trigger, person) VALUES (?, ?, ?, ?, ?, ?)`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, personOf(userId));
+  // Every figure one comment row stands for. `people`: also who commented, when the day is still kept.
+  const countComment = (row, { people = false } = {}) => {
+    bump(row.created_at, row, "received");
+    if (row.status === "repeat") bump(row.created_at, row, "repeat");
+    else if (row.status === "queued" || OUTCOMES.includes(row.status)) {
+      bump(row.created_at, row, "matched");
+      if (OUTCOMES.includes(row.status)) bump(row.created_at, row, row.status);
+    }
+    if (people && row.user_id != null) seen(row.created_at, row, row.user_id);
+  };
+  // Once: the figures of what the log still holds when this table is new. Marked in the same transaction, so a
+  // second run (every start calls it) does nothing.
+  const backfillStats = (now = Date.now()) =>
+    tx(() => {
+      if (setting("stats_backfilled") !== null) return 0;
+      db.prepare(`UPDATE comments SET rule_id = COALESCE((SELECT id FROM rules WHERE rules.name = comments.rule), 0) WHERE rule_id IS NULL`).run();
+      const keepPeople = dayOf(now - PEOPLE_DAYS * DAY);
+      const rows = db.prepare(`SELECT account_id, rule, rule_id, created_at, status, user_id FROM comments`).all();
+      for (const row of rows) countComment(row, { people: dayOf(row.created_at) >= keepPeople });
+      db.prepare(`INSERT INTO settings (key, value) VALUES ('stats_backfilled', ?)`).run(String(now));
+      return rows.length;
+    });
+  // WHERE for the figures: days from..to (inclusive, YYYY-MM-DD; null for no bound), and one automation by its id.
+  const statWhere = ({ from = null, to = null, ruleId = null } = {}) => {
+    const where = [];
+    const args = [];
+    if (from) where.push("day >= ?"), args.push(from);
+    if (to) where.push("day <= ?"), args.push(to);
+    if (ruleId != null) where.push("rule_id = ?"), args.push(Number(ruleId));
+    return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
+  };
+  // An automation in the figures: by its id when it has one, else by its name.
+  const RULE_KEY = "CASE WHEN rule_id > 0 THEN 'id:' || rule_id ELSE 'name:' || rule END";
+
   // WHERE for the log page and its counter. `since`: rows older than that are past the log's retention, kept only
   // for a waiting period or to spot a repeated delivery, and are not shown; a queued comment always is.
   const filter = ({ account, rule, status, q: text, since = null } = {}) => {
@@ -250,22 +359,102 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
+  backfillStats();
+
   return {
+    // ---------- figures (see daily_stats) ----------
+    backfillStats,
+    // { metric: total } over the days.
+    statTotals(f = {}) {
+      const { sql, args } = statWhere(f);
+      return Object.fromEntries(db.prepare(`SELECT metric, SUM(value) AS n FROM daily_stats ${sql} GROUP BY metric`).all(...args).map((r) => [r.metric, r.n]));
+    },
+    // [{ day, metric, n }] over the days.
+    statDays(f = {}) {
+      const { sql, args } = statWhere(f);
+      return db.prepare(`SELECT day, metric, SUM(value) AS n FROM daily_stats ${sql} GROUP BY day, metric ORDER BY day`).all(...args);
+    },
+    // Distinct people who commented over the days (only days still kept in daily_people count).
+    people(f = {}) {
+      const { sql, args } = statWhere(f);
+      return db.prepare(`SELECT COUNT(DISTINCT person) AS n FROM daily_people ${sql}`).get(...args).n;
+    },
+    // Per automation: [{ key, ruleId, rule, metrics: {...}, people }], automations only (not "no automation").
+    statRules(f = {}) {
+      const { sql, args } = statWhere(f);
+      const only = `${sql}${sql ? " AND" : " WHERE"} rule != ''`;
+      const out = new Map();
+      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, MAX(rule_id) AS rule_id, MAX(rule) AS rule, metric, SUM(value) AS n FROM daily_stats ${only} GROUP BY key, metric`).all(...args)) {
+        if (!out.has(r.key)) out.set(r.key, { key: r.key, ruleId: r.rule_id, rule: r.rule, metrics: {}, people: 0 });
+        out.get(r.key).metrics[r.metric] = r.n;
+      }
+      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, COUNT(DISTINCT person) AS n FROM daily_people ${only} GROUP BY key`).all(...args)) if (out.has(r.key)) out.get(r.key).people = r.n;
+      return [...out.values()];
+    },
+    // Per trigger: { trigger: { metric: total } }.
+    statTriggers(f = {}) {
+      const { sql, args } = statWhere(f);
+      const out = {};
+      for (const r of db.prepare(`SELECT trigger, metric, SUM(value) AS n FROM daily_stats ${sql} GROUP BY trigger, metric`).all(...args)) (out[r.trigger] ??= {})[r.metric] = r.n;
+      return out;
+    },
+    // The first day with any figure, or null.
+    firstStatDay: (ruleId = null) => (ruleId == null ? q(`SELECT MIN(day) AS d FROM daily_stats`).get().d : q(`SELECT MIN(day) AS d FROM daily_stats WHERE rule_id = ?`).get(Number(ruleId)).d) ?? null,
+    // Clicks per destination of one automation over the days: [{ url, clicks, clickers }].
+    linkTotals({ from = null, to = null, ruleId }) {
+      const { sql, args } = statWhere({ from, to, ruleId });
+      return db.prepare(`SELECT url, SUM(clicks) AS clicks, SUM(clickers) AS clickers FROM link_stats ${sql} GROUP BY url ORDER BY clicks DESC, url LIMIT 50`).all(...args).map((r) => ({ ...r }));
+    },
+
+    // ---------- counted links ----------
+    // The code that stands for `url` in the message to this comment's person: the one made before (a retry sends the
+    // same link), or `fresh` stored now. `row` is the comment row.
+    linkCode(row, url, fresh, now, ttlMs) {
+      const had = q(`SELECT code FROM links WHERE comment_id = ? AND url = ? AND expires_at > ?`).get(row.comment_id, url, now);
+      if (had) return had.code;
+      q(`INSERT INTO links (code, url, rule_id, rule, account_id, comment_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(fresh, url, row.rule_id ?? 0, row.rule ?? "", row.account_id ?? null, row.comment_id, now, now + ttlMs);
+      return fresh;
+    },
+    // A link opened: its destination, or null when the code is unknown or expired. `count` false (a link preview
+    // robot) only looks it up. The first counted click of a code is its person's first: a clicker.
+    openLink(code, now, { count = true } = {}) {
+      const link = q(`SELECT * FROM links WHERE code = ? AND expires_at > ?`).get(String(code), now);
+      if (!link || !count) return link ? link.url : null;
+      tx(() => {
+        const first = link.clicks === 0;
+        q(`UPDATE links SET clicks = clicks + 1, first_click_at = COALESCE(first_click_at, ?) WHERE code = ?`).run(now, link.code);
+        bump(now, link, "clicks");
+        if (first) bump(now, link, "clickers");
+        q(`INSERT INTO link_stats (day, rule_id, rule, url, clicks, clickers) VALUES (?, ?, ?, ?, 1, ?)
+           ON CONFLICT (day, rule_id, rule, url) DO UPDATE SET clicks = clicks + 1, clickers = clickers + excluded.clickers`).run(dayOf(now), link.rule_id, link.rule, link.url, first ? 1 : 0);
+      });
+      return link.url;
+    },
+    link: (code) => q(`SELECT * FROM links WHERE code = ?`).get(String(code)) ?? null,
+
     // ---------- comments ----------
     // False when the comment was already there: a re-delivered webhook.
+    // The comment and its figures, together: a stored comment is always counted, a repeated delivery never.
     insert: (c, rule, status, now) =>
-      q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        c.commentId,
-        c.userId,
-        c.mediaId,
-        rule,
-        status,
-        status === "queued" ? now : null,
-        now,
-        c.accountId ?? null,
-        c.username ?? null,
-        c.text ?? null,
-      ).changes > 0,
+      tx(() => {
+        const ruleId = ruleIdOf(rule);
+        const added =
+          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            c.commentId,
+            c.userId,
+            c.mediaId,
+            rule,
+            status,
+            status === "queued" ? now : null,
+            now,
+            c.accountId ?? null,
+            c.username ?? null,
+            c.text ?? null,
+            ruleId,
+          ).changes > 0;
+        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId }, { people: true });
+        return added;
+      }),
     get: (id) => q(`SELECT * FROM comments WHERE comment_id = ?`).get(id) ?? null,
     hasRecent: (userId, rule, since, exceptId) =>
       Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
@@ -280,10 +469,27 @@ export function openStore(path, { box = PLAIN } = {}) {
         : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
     queued: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued' AND account_id = ?`).get(accountId).n,
-    markSent: (id, now) => q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id),
-    markDone: (id, status, error = null) => q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id),
+    // What came of a queued comment, counted with the change. Only a change from "queued" counts, so nothing is
+    // counted twice.
+    markSent: (id, now) =>
+      tx(() => {
+        const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
+        q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id);
+        if (before?.status === "queued") bump(before.created_at, before, "sent");
+      }),
+    markDone: (id, status, error = null) =>
+      tx(() => {
+        const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
+        q(`UPDATE comments SET status = ?, error = ?, retry_at = NULL WHERE comment_id = ?`).run(status, error, id);
+        if (before?.status === "queued" && OUTCOMES.includes(status)) bump(before.created_at, before, status);
+      }),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ? WHERE comment_id = ?`).run(attempts, retryAt, error, id),
-    expire: (before) => q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND created_at < ?`).run(before).changes,
+    expire: (before) =>
+      tx(() => {
+        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND created_at < ? RETURNING account_id, rule, rule_id, created_at`).all(before);
+        for (const row of gone) bump(row.created_at, row, "expired");
+        return gone.length;
+      }),
     // The log keeps `days` days: an older row is deleted, unless something still needs it. Then it stays, without the
     // comment text, the username or the error, only as long as that need lasts:
     //  - while it is queued (the queue expires it after 7 days, then it goes like any other);
@@ -297,6 +503,9 @@ export function openStore(path, { box = PLAIN } = {}) {
       const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now).changes;
       const stripped = q(`UPDATE comments SET text = NULL, username = NULL, error = NULL WHERE created_at < ? AND status != 'queued' AND (text IS NOT NULL OR username IS NOT NULL OR error IS NOT NULL)`).run(before).changes;
       const notes = q(`DELETE FROM notifications WHERE status != 'pending' AND created_at < ?`).run(before).changes;
+      // The figures stay. Who commented is kept PEOPLE_DAYS, and a counted link until it expires.
+      q(`DELETE FROM daily_people WHERE day < ?`).run(dayOf(now - PEOPLE_DAYS * DAY));
+      q(`DELETE FROM links WHERE expires_at <= ?`).run(now);
       // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
       if ((deleted || stripped || notes) && path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       return { deleted, stripped };
@@ -364,7 +573,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     insertRule(r, now) {
       rulesVersion++;
       return Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -376,13 +585,14 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.enabled === false ? 0 : 1,
           now,
           now,
+          r.trackClicks ? 1 : 0,
         ).lastInsertRowid,
       );
     },
     updateRule(id, r, now) {
       rulesVersion++;
       return (
-        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ? WHERE id = ?`).run(
+        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -393,6 +603,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.cooldownDays ?? 0,
           r.enabled === false ? 0 : 1,
           now,
+          r.trackClicks ? 1 : 0,
           Number(id),
         ).changes > 0
       );

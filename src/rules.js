@@ -73,6 +73,8 @@ export function parseRules(input, { keepDisabled = false } = {}) {
         publicVariants,
         publicReplies: publicVariants.map((v) => v.text),
         cooldownDays: cooldown,
+        // Links in the private message are sent through this installation, to count who opens them.
+        trackClicks: r.track_clicks === true || r.track_clicks === 1 || r.trackClicks === true,
         enabled: r.enabled !== false,
       };
     });

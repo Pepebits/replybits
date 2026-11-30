@@ -5,6 +5,7 @@ import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "
 import { createUsers } from "./users.js";
 import { THEMES, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
+import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { MAX_WEIGHT, importRules, normalize } from "../rules.js";
 
@@ -356,6 +357,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       public_variants: variants("public_reply", "public_weight"),
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
       enabled: form.get("enabled") === "1",
+      // Without PUBLIC_URL the box is off and not sent: what was stored stays.
+      track_clicks: config.publicUrl ? form.get("track_clicks") === "1" : Boolean(currentId !== null && store.rule(currentId)?.track_clicks),
     };
     const errors = {};
     if (!raw.name) errors.name = t.rules.err.name;
@@ -371,9 +374,19 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaId: raw.media_id, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, enabled: raw.enabled };
+    const rule = { name: raw.name, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaId: raw.media_id, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
     return { raw, rule, errors };
   }
+
+  // What an automation's page shows besides its form: whether clicks can be counted, and (an existing one) its
+  // figures for the period in the address.
+  const ruleExtras = (rule = null, url = null) => {
+    const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
+    if (!rule) return extras;
+    const period = parsePeriod(url?.searchParams.get("period"));
+    const f = figures(store, { period, now: now(), ruleId: rule.id });
+    return { ...extras, figures: f, links: store.linkTotals({ ...f.range.current, ruleId: rule.id }) };
+  };
 
   async function signedIn(req, res, url, session) {
     const path = url.pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
@@ -399,8 +412,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (get && (m = movedTo(path, url.searchParams))) return redirect(res, m);
 
     if (path === "/" && get) {
-      const rows = accountRows();
-      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), days: config.retentionDays, counts: store.counts(null, since()), accounts: rows, recent: store.search({ since: since() }, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
+      const period = parsePeriod(url.searchParams.get("period"));
+      // Each automation with its name today, when it still exists.
+      const top = topRules(store, { period, now: now() }).map((r) => {
+        const current = r.ruleId > 0 ? store.rule(r.ruleId) : store.ruleByName(r.rule);
+        return { ...r, current: current ? { id: current.id, name: current.name } : null };
+      });
+      const health = { queued: store.queued(), lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() };
+      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }));
     }
 
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url) });
@@ -430,11 +449,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page") });
     if (path === "/automations/new" && get) {
       const blank = { name: "", account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
-      return page(res, 200, ruleFormPage({ ...view(session), rule: blank, accounts: accountRows(), isNew: true }));
+      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true }));
     }
     if (path === "/automations" && form) {
       const { raw, rule, errors } = readRule(form);
-      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), rule: raw, accounts: accountRows(), errors, isNew: true }));
+      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(), rule: raw, accounts: accountRows(), errors, isNew: true }));
       const id = store.insertRule(rule, now());
       record(req, "rules.created", { name: rule.name });
       log("panel", { decision: "rule_created", rule: rule.name, id });
@@ -454,9 +473,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if ((m = path.match(/^\/automations\/(\d+)$/))) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
-      if (get) return page(res, 200, ruleFormPage({ ...view(session), rule: current, accounts: accountRows(), isNew: false }));
+      if (get) return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(current, url), rule: current, accounts: accountRows(), isNew: false }));
       const { raw, rule, errors } = readRule(form, current.id);
-      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), rule: { ...raw, id: current.id }, accounts: accountRows(), errors, isNew: false }));
+      if (Object.keys(errors).length) return page(res, 422, ruleFormPage({ ...view(session), ...ruleExtras(current), rule: { ...raw, id: current.id }, accounts: accountRows(), errors, isNew: false }));
       store.updateRule(current.id, rule, now());
       record(req, "rules.changed", { name: rule.name });
       log("panel", { decision: "rule_updated", rule: rule.name, id: current.id });
@@ -491,7 +510,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const input = { text: String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: String(form.get("media") ?? "").trim(), user: String(form.get("user") ?? "").trim() };
       // Nothing is stored: decide() only reads.
       const result = processor.decide({ accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
-      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result }));
+      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
     }
 
     // ---------- settings: a page per tab ----------
@@ -500,11 +519,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "linkDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
-      const logOnly = keys.length === 1 && keys[0] === "retentionDays";
+      const logOnly = keys.length > 0 && keys.every((k) => k === "retentionDays" || k === "linkDays");
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
       const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];

@@ -45,6 +45,9 @@
   --danger-btn-bg: #ffffff; --danger-btn-hover: #ffdad6;
   --danger-solid-hover: #8f0012;
   --solid-danger-fg: #ffffff; --solid-danger-shadow: #1c1b1b;
+  /* Figures: text for a rise or a fall, and the chart's three series. Each at least 3:1 on --card. */
+  --ok-text: #006b65;
+  --chart-received: #555252; --chart-sent: #00756f; --chart-dry: #8a6d00;
   --disabled-bg: #e6e1e1;   --disabled-fg: #5c5a5a; --disabled-border: #a29c9a;
 
   --shadow-sm: 2px 2px 0 var(--shadow-color);
@@ -79,6 +82,8 @@
     --danger-solid-hover: #ffb3ad;
     --disabled-bg: #211f1f; --disabled-fg: #8a8482; --disabled-border: #4a4545;
     --solid-danger-fg: #131212; --solid-danger-shadow: #5c5655;
+    --ok-text: #6fe0d8;
+    --chart-received: #aca6a4; --chart-sent: #6fe0d8; --chart-dry: #f2cf3c;
   }
 }
 :root[data-theme="dark"] {
@@ -99,6 +104,8 @@
   --danger-solid-hover: #ffb3ad;
   --disabled-bg: #211f1f; --disabled-fg: #8a8482; --disabled-border: #4a4545;
   --solid-danger-fg: #131212; --solid-danger-shadow: #5c5655;
+  --ok-text: #6fe0d8;
+  --chart-received: #aca6a4; --chart-sent: #6fe0d8; --chart-dry: #f2cf3c;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -273,6 +280,27 @@ main { flex: 1 0 auto; }
 .facts dt { font: 700 0.72rem/1.3 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .facts dd { margin: 4px 0 0; }
 .chip { display: inline-block; border: 2px solid var(--border); background: var(--surface); padding: 1px 7px; margin: 0 4px 4px 0; font: 700 0.78rem/1.4 var(--font-mono); }
+
+/* ---------- figures: period links, comparisons, the chart ---------- */
+.figures { display: grid; gap: 16px; }
+.delta { display: inline-flex; align-items: flex-start; gap: 6px; margin-top: 2px; font-size: 0.85rem; font-weight: 600; line-height: 1.35; color: var(--muted); }
+.delta .icon { flex: none; margin-top: 1px; }
+.delta-good { color: var(--ok-text); }
+.delta-bad { color: var(--danger-fg); }
+.chart { margin: 0; background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 12px 16px 14px; display: grid; gap: 10px; min-width: 0; }
+/* On a narrow screen the chart keeps a readable size and scrolls sideways in its box. */
+.chart-box { overflow-x: auto; }
+.chart-svg { display: block; width: 100%; min-width: 560px; height: auto; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font: 600 13px var(--font-mono); }
+.chart-received { fill: var(--chart-received); background-color: var(--chart-received); }
+.chart-sent { fill: var(--chart-sent); background-color: var(--chart-sent); }
+.chart-dry-run { fill: var(--chart-dry); background-color: var(--chart-dry); }
+.legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 0.875rem; font-weight: 600; }
+.legend li { display: inline-flex; align-items: center; gap: 8px; }
+.swatch { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); }
+.chart-data > summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 700; width: fit-content; }
+.chart-data[open] > summary { margin-bottom: 8px; }
 
 /* ---------- tables ---------- */
 .table-wrap { container: table / inline-size; overflow: auto; background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); }
@@ -477,4 +505,12 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .switch[aria-checked="true"] .switch-track { background: Highlight; }
   .switch[aria-checked="true"] .switch-thumb { background: HighlightText; }
   .card-danger, dialog.ask { border-style: double; border-width: 4px; }
+  /* The chart keeps three series apart with system colours; its legend keeps them too. */
+  .chart-received { fill: CanvasText; background-color: CanvasText; }
+  .chart-sent { fill: Highlight; background-color: Highlight; }
+  .chart-dry-run { fill: LinkText; background-color: LinkText; }
+  .swatch { forced-color-adjust: none; border-color: CanvasText; }
+  .chart-grid { stroke: GrayText; }
+  .chart-axis { fill: CanvasText; }
+  .delta { color: CanvasText; }
 }

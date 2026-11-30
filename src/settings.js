@@ -10,6 +10,7 @@ export const FIELDS = [
   { key: "dryRun", env: "DRY_RUN", type: "bool" },
   { key: "hourlyBudget", env: "HOURLY_BUDGET", type: "int", min: 1, max: 750 },
   { key: "retentionDays", env: "LOG_RETENTION_DAYS", type: "int", min: 1, max: 3650 },
+  { key: "linkDays", env: "LINK_RETENTION_DAYS", type: "int", min: 7, max: 3650 },
   { key: "notifyWebhookUrl", env: "NOTIFY_WEBHOOK_URL", type: "url" },
   { key: "notifyWebhookSecret", env: "NOTIFY_WEBHOOK_SECRET", type: "secret", min: 16 },
   { key: "telegramBotToken", env: "NOTIFY_TELEGRAM_BOT_TOKEN", type: "secret", pattern: /^\d{5,}:[\w-]{30,}$/ },

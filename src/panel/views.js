@@ -4,7 +4,7 @@ import { t, fill, requestContext } from "./strings/index.js";
 import { WORDMARK } from "./wordmark.js";
 import { iconSvg } from "./icons.js";
 import { pageWindow } from "./paging.js";
-import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX } from "../store.js";
+import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, PEOPLE_DAYS } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 
@@ -406,7 +406,7 @@ ${input({ id: "off-code", name: "code", label: t.security.code, error: errors.of
     title: fill(t.settings.behaviour.retentionAsk, { days: dayCount(to) }),
     body: fill(n === 1 ? t.settings.behaviour.retentionAskOne : t.settings.behaviour.retentionAskMany, { n, days: dayCount(to) }),
     confirm: t.settings.behaviour.retentionConfirm,
-    hidden: { retentionDays: typed.retentionDays ?? "", confirm: "1" },
+    hidden: { retentionDays: typed.retentionDays ?? "", ...(typed.linkDays != null ? { linkDays: typed.linkDays } : {}), confirm: "1" },
   }),
   // An administrator acting on another user: the acting administrator's own password (and code, when their second
   // step is on) goes with the answer. `meTotp`: whether to ask for the code. `errors.me`: the re-entry was wrong.
@@ -556,15 +556,123 @@ ${n < pages ? html`${item(n + 1, p.next, "next")}${item(pages, p.last)}` : ""}
 </nav>`;
 }
 
-// What the figures cover: the days the log keeps.
-const period = (days) => (Number(days) === 1 ? t.period.one : fill(t.period.many, { n: days }));
 
 // ---------- signed-in pages ----------
 
-export function homePage({ csrf, dryRun, me = null, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications, days = 30 }) {
+// ---------- figures ----------
+
+// A day as the page's language writes it, short: "30 nov", "Nov 30".
+const shortDay = (day) => format("day", (lang) => new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", timeZone: "UTC" })).format(new Date(`${day}T00:00:00Z`));
+const longDay = (day) => format("longDay", (lang) => new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeZone: "UTC" })).format(new Date(`${day}T00:00:00Z`));
+const pct = (rate) => format("pct", (lang) => new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 1 })).format(rate);
+const MINUS = "−";
+
+// The period links: plain links, the open one marked. `href(p)` is the page for period p.
+const periodNav = (current, href) =>
+  html`<nav class="tabs periods" aria-label="${t.stats.periodLabel}"><ul>${["7", "30", "90", "all"].map(
+    (p) => html`<li><a href="${href(p)}"${p === current ? raw(' aria-current="page"') : ""}>${t.stats.periods[p]}</a></li>`,
+  )}</ul></nav>`;
+
+// How a figure compares with the period before: an arrow and the words, never colour alone. `worse`: a rise is bad
+// news (failures), which only changes the colour class.
+function delta(d, period, { worse = false } = {}) {
+  if (period === "all") return "";
+  const n = Number(period);
+  if (!d) return html`<span class="delta delta-none">${fill(t.stats.vs.none, { n })}</span>`;
+  if (d.dir === "same") return html`<span class="delta delta-same">${icon("trendSame", 18)}<span>${fill(t.stats.vs.same, { n })}</span></span>`;
+  const sign = d.diff > 0 ? "+" : MINUS;
+  const words =
+    d.unit === "percent"
+      ? fill(t.stats.vs.pct, { sign, pct: num(Math.abs(d.pct)), n })
+      : d.unit === "points"
+        ? fill(t.stats.vs.points, { sign, diff: num(Math.abs(d.diff)), n })
+        : fill(t.stats.vs.count, { sign, diff: num(Math.abs(d.diff)), n });
+  const good = (d.dir === "up") !== worse;
+  return html`<span class="delta ${good ? "delta-good" : "delta-bad"}">${icon(d.dir === "up" ? "trendUp" : "trendDown", 18)}<span>${words}</span></span>`;
+}
+
+// One figure: its name, the number, what it is, and how it compares.
+const figure = (label, value, hint, d, period, { kind = "", worse = false } = {}) =>
+  html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${value}</span><span class="hint">${hint}</span>${delta(d, period, { worse })}</dd></div>`;
+
+// The tiles of a page of figures. `rule`: one automation's.
+function figureTiles(f, { rule = false, clicks = false } = {}) {
+  const s = t.stats;
+  const T = f.tiles;
+  const p = f.period;
+  const peopleHint = p === "all" ? fill(s.peopleAll, { days: PEOPLE_DAYS }) : s.peopleHint;
+  return html`<dl class="stats">
+${figure(rule ? s.receivedRule : s.received, num(T.received.value), rule ? s.receivedRuleHint : s.receivedHint, T.received.delta, p)}
+${figure(s.people, num(T.people.value), peopleHint, T.people.delta, p)}
+${figure(s.sent, num(T.sent.value), T.dryRun ? fill(s.sentDry, { n: num(T.dryRun) }) : s.sentHint, T.sent.delta, p, { kind: "stat-sent" })}
+${figure(s.rate, T.rate.value == null ? "—" : pct(T.rate.value), T.rate.value == null ? s.rateNone : s.rateHint, T.rate.delta, p)}
+${figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true })}
+${clicks ? html`${figure(s.clicks, num(T.clicks.value), s.clicksHint, T.clicks.delta, p)}${figure(s.clickers, num(T.clickers.value), s.clickersHint, T.clickers.delta, p)}` : ""}
+</dl>`;
+}
+
+// A round top for the chart's scale: 1, 2 or 5 times a power of ten.
+const niceMax = (v) => {
+  if (v <= 4) return 4;
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 5, 10].map((m) => m * p).find((m) => m >= v);
+};
+
+// Comments in and messages out, per day (or week), as an SVG drawn here, with the same numbers as a table. Colours
+// come from classes, so the stylesheet gives each theme and forced colours their own.
+function chart(f, id) {
+  const s = t.stats;
+  const { list, size } = f.chart;
+  const series = ["received", "sent", ...(list.some((b) => b.dry_run) ? ["dry_run"] : [])];
+  const W = 720;
+  const H = 240;
+  const L = 48;
+  const R = 8;
+  const TOP = 12;
+  const B = 28;
+  const plotW = W - L - R;
+  const plotH = H - TOP - B;
+  const max = niceMax(Math.max(0, ...list.flatMap((b) => series.map((k) => b[k]))));
+  const y = (v) => TOP + plotH - (v / max) * plotH;
+  const slot = plotW / list.length;
+  const bar = Math.max(1, (slot * 0.8) / series.length);
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const totals = Object.fromEntries(series.map((k) => [k, list.reduce((a, b) => a + b[k], 0)]));
+  const ticks = [0, max / 2, max];
+  const labelAt = [...new Set([0, Math.floor((list.length - 1) / 2), list.length - 1])];
+  const title = size === 1 ? s.chart.byDay : s.chart.byWeek;
+  const desc = fill(s.chart.desc, { received: num(totals.received), sent: num(totals.sent), from: longDay(list[0].from), to: longDay(list.at(-1).to) }) + (totals.dry_run ? ` ${fill(s.chart.descDry, { n: num(totals.dry_run) })}` : "");
+  const svg = html`<svg class="chart-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="${id}-title ${id}-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="${id}-title">${title}</title>
+<desc id="${id}-desc">${desc}</desc>
+${ticks.map((v) => html`<line class="chart-grid" x1="${L}" x2="${W - R}" y1="${r1(y(v))}" y2="${r1(y(v))}"/><text class="chart-axis" x="${L - 6}" y="${r1(y(v)) + 4}" text-anchor="end">${num(v)}</text>`)}
+${list.map((b, i) =>
+  series.map((k, j) => (b[k] ? html`<rect class="chart-bar chart-${k.replace("_", "-")}" x="${r1(L + i * slot + slot * 0.1 + j * bar)}" y="${r1(y(b[k]))}" width="${r1(bar)}" height="${r1(TOP + plotH - y(b[k]))}"/>` : "")),
+)}
+${labelAt.map((i) => html`<text class="chart-axis" x="${r1(L + i * slot + slot / 2)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === list.length - 1 ? "end" : "middle"}">${shortDay(list[i].from)}</text>`)}
+</svg>`;
+  const legend = html`<ul class="legend">${series.map((k) => html`<li><span class="swatch chart-${k.replace("_", "-")}" aria-hidden="true"></span>${s.chart[k]}</li>`)}</ul>`;
+  const table = dataTable({
+    id: `${id}-cap`,
+    caption: title,
+    cols: [size === 1 ? s.chart.day : s.chart.week, ...series.map((k) => s.chart[k])],
+    rows: [...list].reverse().map((b) => [cell(longDay(b.from), "nowrap", true), ...series.map((k) => cell(num(b[k])))]),
+  });
+  return html`<figure class="chart">
+<div class="chart-box" tabindex="0" role="region" aria-label="${title}">${svg}</div>
+<figcaption>${legend}</figcaption>
+</figure>
+<details class="chart-data"><summary>${s.chart.table}</summary>${table}</details>`;
+}
+
+// The days a period covers, said in words.
+const rangeLine = (f) => fill(t.stats.range, { from: longDay(f.range.current.from), to: longDay(f.range.current.to) });
+
+export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, health, accounts, recent }) {
+  const s = t.stats;
+  const admin = me?.role === "admin";
   // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
-  const accountTiles = () => html`<section aria-labelledby="h-accounts">
-<h2 id="h-accounts">${t.home.accounts}</h2>
+  const accountTiles = () => html`<h3 id="h-accounts">${t.home.accounts}</h3>
 ${
   accounts.length
     ? html`<ul class="tiles">${accounts.map(
@@ -573,30 +681,91 @@ ${
         }</li>`,
       )}</ul>`
     : html`<p class="empty">${t.home.noAccounts} <a href="${BASE}/accounts#connect">${t.home.connect}</a></p>`
-}
-</section>`;
-  const tile = (label, n, hint, kind = "") => html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${num(n)}</span><span class="hint">${hint}</span></dd></div>`;
+}`;
+  const clicks = Boolean(f.tiles.clicks.value || top.some((r) => r.metrics.clicks));
+  const ruleLink = (r) => (r.current ? html`<a href="${BASE}/automations/${r.current.id}">${r.current.name}</a>` : html`${r.rule} <span class="muted">${s.top.gone}</span>`);
+  const topTable = top.length
+    ? dataTable({
+        id: "cap-top",
+        caption: s.top.caption,
+        cols: [s.top.name, s.top.received, s.top.people, s.top.sent, s.top.failed, ...(clicks ? [s.top.clicks] : [])],
+        rows: top.map((r) => [
+          cell(ruleLink(r), "", true),
+          cell(num((r.metrics.matched ?? 0) + (r.metrics.repeat ?? 0))),
+          cell(num(r.people)),
+          cell(html`${num(r.metrics.sent ?? 0)}${r.metrics.dry_run ? html` <span class="muted nowrap">${fill(s.top.dry, { n: num(r.metrics.dry_run) })}</span>` : ""}`),
+          cell(num((r.metrics.failed ?? 0) + (r.metrics.expired ?? 0))),
+          ...(clicks ? [cell(num(r.metrics.clicks ?? 0))] : []),
+        ]),
+      })
+    : html`<p class="empty">${s.top.none}</p>`;
+  // One trigger only (a comment with a keyword, today): nothing to break down.
+  const triggerList = Object.entries(triggers);
+  const triggerBlock =
+    triggerList.length > 1
+      ? html`<section aria-labelledby="h-triggers">
+<h2 id="h-triggers">${s.triggers.title}</h2>
+${dataTable({ id: "cap-triggers", caption: s.triggers.caption, cols: [s.triggers.trigger, s.triggers.received], rows: triggerList.map(([k, n]) => [cell(s.triggers.names[k] ?? k, "", true), cell(num(n))]) })}
+</section>`
+      : "";
+  const h = health;
   return page({
     title: t.home.title,
     nav: "home",
     csrf,
     dryRun,
     me,
-    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/account#two-step">${t.security.twoOffLink}</a></p>`}<p class="muted">${period(days)}</p>
-<dl class="stats">
-${tile(t.home.comments, counts.comments, t.home.commentsHint)}
-${tile(t.home.sent, counts.sent, dryRun && counts.dryRun ? fill(t.home.sentDry, { n: counts.dryRun }) : t.home.sentHint, "stat-sent")}
-${tile(t.home.failed, counts.failed, t.home.failedHint, counts.failed ? "stat-failed" : "")}
-${tile(t.home.queued, counts.queued, t.home.queuedHint)}
+    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/account#two-step">${t.security.twoOffLink}</a></p>`}
+<section aria-labelledby="h-figures" class="figures">
+<h2 id="h-figures" class="with-icon">${titled("chart", s.title)}</h2>
+${periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`)}
+<p class="muted">${rangeLine(f)}</p>
+${figureTiles(f, { clicks })}
+${chart(f, "chart-home")}
+</section>
+<section aria-labelledby="h-top">
+<h2 id="h-top">${s.top.title}</h2>
+${topTable}
+</section>
+${triggerBlock}
+<section aria-labelledby="h-health" class="card">
+<h2 id="h-health" class="with-icon">${titled("pulse", s.health.title)}</h2>
+<dl class="facts">
+<div><dt>${s.health.queued}</dt><dd>${num(h.queued)}</dd></div>
+<div><dt>${s.health.lastWebhook}</dt><dd>${h.lastWebhook ? when(h.lastWebhook) : t.home.noWebhook}</dd></div>
+<div><dt>${s.health.pending}</dt><dd>${num(h.pendingNotifications)}</dd></div>
 </dl>
-<p class="muted">${lastWebhook ? raw(fill(esc(t.home.lastWebhook), { when: when(lastWebhook) })) : t.home.noWebhook}${pendingNotifications ? html` · ${fill(t.home.notifications, { n: pendingNotifications })}` : ""}</p>
-${me?.role === "admin" ? accountTiles() : ""}
+${admin ? accountTiles() : ""}
+</section>
 <section aria-labelledby="h-recent">
 <h2 id="h-recent">${t.home.recent}</h2>
 ${logTable(recent, accounts, "cap-recent")}
 <p><a href="${BASE}/log">${t.home.seeAll}</a></p>
 </section>`,
   });
+}
+
+// An automation's own figures, above its form: the same tiles and chart, and the clicks per link.
+function ruleFigures(rule, f, links) {
+  const s = t.stats;
+  const clicks = Boolean(rule.track_clicks || f.tiles.clicks.value);
+  return html`<section aria-labelledby="h-rule-figures" class="figures">
+<h2 id="h-rule-figures" class="with-icon">${titled("chart", s.ruleTitle)}</h2>
+${periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`)}
+<p class="muted">${rangeLine(f)}</p>
+${figureTiles(f, { rule: true, clicks })}
+${chart(f, "chart-rule")}
+${
+  clicks
+    ? html`<h3 class="with-icon">${titled("link", s.links.title)}</h3>
+${
+  links.length
+    ? dataTable({ id: "cap-links", caption: s.links.title, cols: [s.links.url, s.links.clicks, s.links.clickers], rows: links.map((l) => [cell(l.url, "mono", true), cell(num(l.clicks)), cell(num(l.clickers))]) })
+    : html`<p class="empty">${s.links.none}</p>`
+}`
+    : ""
+}
+</section>`;
 }
 
 export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
@@ -720,7 +889,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.rules.importSubmit
   });
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew }) {
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90 }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -734,7 +903,8 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     dryRun,
     me,
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
-    body: html`<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card form">
+    body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
+<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}
 <div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
@@ -765,6 +935,11 @@ ${variantGroup({ key: "public", name: "public_reply", legend: t.rules.publicRepl
 <label for="cooldown_days">${t.rules.cooldown}</label>
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
 <span id="cooldown-hint" class="hint">${t.rules.cooldownHint}</span>${e("cooldown")}
+</div>
+<div class="field">
+<label class="check"><input type="checkbox" id="track_clicks" name="track_clicks" value="1" aria-describedby="track-hint${publicUrl ? "" : " track-off"}"${attr("checked", rule.track_clicks)}${attr("disabled", !publicUrl)}><span>${t.rules.track}</span></label>
+<span id="track-hint" class="hint">${fill(t.rules.trackHint, { example: `${publicUrl || "https://…"}/l/…`, days: linkDays })}</span>
+${publicUrl ? "" : html`<span id="track-off" class="hint">${t.rules.trackNeedsUrl}</span>`}
 </div>
 <label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
 ${foot(html`<a class="btn" href="${BASE}/automations">${t.rules.cancel}</a>
@@ -807,12 +982,13 @@ ${pager({ label: t.log.pages, page: n, pages, total, per, href: qs })}`,
 }
 
 // The messages a rule would draw from, each with its chance when there is more than one.
-function draws(list) {
+function draws(list, show = (text) => text) {
   const pct = chances(list);
-  return html`<ul class="draws">${list.map((v, i) => html`<li><p class="bubble">${v.text}</p>${list.length > 1 ? html`<span class="hint">${fill(t.rules.chance, { pct: pct[i] })}</span>` : ""}</li>`)}</ul>`;
+  return html`<ul class="draws">${list.map((v, i) => html`<li><p class="bubble">${show(v.text)}</p>${list.length > 1 ? html`<span class="hint">${fill(t.rules.chance, { pct: pct[i] })}</span>` : ""}</li>`)}</ul>`;
 }
 
-export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null }) {
+// `preview(text)`: the private message as it would go out, its counted links included.
+export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null, preview = (text) => text }) {
   const s = t.simulator;
   const outcome = () => {
     if (!result) return "";
@@ -824,7 +1000,8 @@ export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, r
 ${
   result.decision === "queue"
     ? html`<h3>${result.rule.dmVariants.length > 1 ? s.wouldSendOne : s.wouldSend}</h3>
-${draws(result.rule.dmVariants)}
+${draws(result.rule.dmVariants, preview)}
+${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
 ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants)}` : ""}`
     : ""
 }
@@ -1029,6 +1206,7 @@ export function settingsLogPage({ csrf, dryRun, me = null, values, errors = {}, 
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: fill(s.behaviour.retentionDaysHint, { dedup: DEDUP_DAYS }), error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
+${input({ id: "linkDays", label: s.behaviour.linkDays, type: "number", value: v("linkDays"), hint: s.behaviour.linkDaysHint, error: errors.linkDays, extra: ' min="7" max="3650" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
 </section>`,
