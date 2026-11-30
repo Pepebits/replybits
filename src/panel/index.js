@@ -32,8 +32,12 @@ export const ACCESS = [
   { method: "POST", path: /^\/automations\/import$/, role: "editor", sample: "/automations/import" },
   { method: "GET", path: /^\/automations\/\d+$/, role: "editor", sample: "/automations/1" },
   { method: "POST", path: /^\/automations\/\d+$/, role: "editor", sample: "/automations/1" },
-  { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "editor", sample: "/automations/1/delete" },
-  { method: "POST", path: /^\/automations\/\d+\/(toggle|delete)$/, role: "editor", sample: "/automations/1/toggle" },
+  // A copy opens the form (nothing is stored until it is sent). Archiving and restoring are for editors too; deleting
+  // for good, only from the archive, is for administrators.
+  { method: "GET", path: /^\/automations\/\d+\/duplicate$/, role: "editor", sample: "/automations/1/duplicate" },
+  { method: "POST", path: /^\/automations\/\d+\/(toggle|archive|restore)$/, role: "editor", sample: "/automations/1/toggle" },
+  { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "admin", sample: "/automations/1/delete" },
+  { method: "POST", path: /^\/automations\/\d+\/delete$/, role: "admin", sample: "/automations/1/delete" },
   // A code to test an automation on the real account: editors too, it sends one message to an account they control.
   { method: "POST", path: /^\/automations\/\d+\/test$/, role: "editor", sample: "/automations/1/test" },
   { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
@@ -264,6 +268,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "rules.deleted": () => t.rules.deleted,
     "rules.toggled": () => t.rules.toggled,
     "rules.test_code": () => t.rules.test.issued,
+    "rules.archived": () => t.rules.archivedOk,
+    "rules.restored": () => t.rules.restoredOk,
     "accounts.removed": () => t.accounts.removed,
     "settings.saved": () => t.settings.saved,
     "settings.same": () => t.settings.same,
@@ -284,7 +290,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "inbox.deleted": () => t.inbox.deleted,
     "inbox.simulated": () => t.simulator.dmDone,
   };
-  const ERR = { "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
+  const ERR = { "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -365,12 +371,27 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const SORTS = ["name", "runs", "clicks"];
   // The list's filters from the address: anything that is not one of the choices is no filter.
   const ruleFilters = (params) => {
-    const trigger = String(params?.get("trigger") ?? "");
-    return { trigger: TRIGGERS.includes(trigger) ? trigger : "" };
+    const get = (k) => String(params?.get(k) ?? "");
+    const account = get("account");
+    return {
+      q: get("q").trim().slice(0, 80),
+      trigger: TRIGGERS.includes(get("trigger")) ? get("trigger") : "",
+      account: account === "*" || accounts.get(account) || store.ruleCount({ account }) > 0 ? account : "",
+      state: ["on", "off"].includes(get("state")) ? get("state") : "",
+      view: get("view") === "archived" ? "archived" : "",
+    };
+  };
+  // "<name> (copy)", or "(copy 2)" and on when that is taken too: names are unique, archived ones included.
+  const copyName = (name) => {
+    for (let i = 1; ; i++) {
+      const candidate = fill(i === 1 ? t.rules.copyName : t.rules.copyNameN, { name, n: i }).slice(0, 80);
+      if (!store.ruleByName(candidate)) return candidate;
+    }
   };
   const showRules = (res, session, { page: asked = 1, sort: wanted = "name", filters = {}, ...extra } = {}, status = 200) => {
     const sort = SORTS.includes(wanted) ? wanted : "name";
-    const f = { trigger: filters.trigger || null };
+    const archived = filters.view === "archived";
+    const f = { archived, q: filters.q || "", trigger: filters.trigger || null, account: filters.account || null, state: filters.state || null };
     const total = store.ruleCount(f);
     const pages = pageCount(total, RULES_PER_PAGE);
     const n = pageNumber(asked, pages);
@@ -381,7 +402,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const key = (r) => (sort === "runs" ? (per30.get(r.id)?.runs ?? 0) : (per30.get(r.id)?.clickRate ?? -1));
       rules = store.rulesWhere(f).sort((a, b) => key(b) - key(a) || a.name.localeCompare(b.name)).slice((n - 1) * RULES_PER_PAGE, n * RULES_PER_PAGE);
     }
-    return page(res, status, rulesPage({ ...view(session), rules, figures: per30, sort, filters: { trigger: f.trigger ?? "" }, anyRules: store.ruleCount() > 0, accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
+    const counts = { active: store.ruleCount({ archived: false }), archived: store.ruleCount({ archived: true }) };
+    return page(res, status, rulesPage({ ...view(session), rules, figures: per30, sort, filters: { q: f.q, trigger: f.trigger ?? "", account: f.account ?? "", state: f.state ?? "", view: archived ? "archived" : "" }, counts, anyRules: counts.active + counts.archived > 0, accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
   };
 
   // The rule form as text fields -> one rule ready for the store, or the errors to show next to each field.
@@ -503,12 +525,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       // Each automation with its name today, when it still exists.
       const top = topRules(store, { period, now: now() }).map((r) => {
         const current = r.ruleId > 0 ? store.rule(r.ruleId) : store.ruleByName(r.rule);
-        return { ...r, current: current ? { id: current.id, name: current.name } : null };
+        return { ...r, current: current ? { id: current.id, name: current.name, archived: Boolean(current.archived_at) } : null };
       });
       const health = { queued: store.queued() + store.queuedReplies(), lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() };
       const all = store.rules();
       // The line above the figures: who is in the inbox, what is switched on, who is waiting for a reply right now.
-      const overview = { contacts: store.contactCount(), active: all.filter((r) => r.enabled).length, replyable: store.contactCount({ filter: "window", now: now() }) };
+      const overview = { contacts: store.contactCount(), active: all.filter((r) => r.enabled && !r.archived_at).length, replyable: store.contactCount({ filter: "window", now: now() }) };
       return page(
         res,
         200,
@@ -541,7 +563,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/accounts?m=accounts.removed`);
     }
 
-    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
+    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), error: errorOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
     if (path === "/automations/new" && get) {
       const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_mode: "all", media_ids: [], dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true , posts: await postsFor() }));
@@ -579,25 +601,41 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // A new test code for this automation, replacing the one it had. Shown on its page until it expires.
     if ((m = path.match(/^\/automations\/(\d+)\/test$/)) && form) {
       const current = store.rule(m[1]);
-      if (!current || !testCodes) return notFound(res);
+      if (!current || !testCodes || current.archived_at) return notFound(res);
       const out = testCodes.issue(current.id, { userId: me.id, username: me.username });
       if (!out) return page(res, 503, messagePage({ title: t.errors.busyTitle, message: t.errors.busy, isError: true, link: { href: `${BASE}/automations/${current.id}`, label: t.rules.cancel } }), { "Retry-After": "5" });
       record(req, "rules.test_code", { name: current.name });
       log("panel", { decision: "test_code", rule: current.name, id: current.id });
       return redirect(res, `${BASE}/automations/${current.id}?m=rules.test_code#test`);
     }
-    if ((m = path.match(/^\/automations\/(\d+)\/delete$/)) && get) {
-      const current = store.rule(m[1]);
-      return current ? ask(res, session, asks.deleteRule(current)) : notFound(res);
-    }
-    if ((m = path.match(/^\/automations\/(\d+)\/(toggle|delete)$/)) && form) {
+    // A copy: the form filled with this automation, switched off and named "<name> (copy)", stored only when sent.
+    if ((m = path.match(/^\/automations\/(\d+)\/duplicate$/)) && get) {
       const current = store.rule(m[1]);
       if (!current) return notFound(res);
-      if (m[2] === "delete") store.deleteRule(current.id);
+      const copy = { ...current, id: undefined, name: copyName(current.name), enabled: false, archived_at: null, next_since: null, next_known: [] };
+      return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: copy, accounts: accountRows(), isNew: true, copyOf: current.name, posts: await postsFor() }));
+    }
+    // Deleting for good: only an archived automation, and only an administrator (see ACCESS), after asking.
+    if ((m = path.match(/^\/automations\/(\d+)\/delete$/)) && get) {
+      const current = store.rule(m[1]);
+      if (!current) return notFound(res);
+      return current.archived_at ? ask(res, session, asks.deleteRule(current)) : redirect(res, `${BASE}/automations?e=rules.not_archived`);
+    }
+    if ((m = path.match(/^\/automations\/(\d+)\/(toggle|delete|archive|restore)$/)) && form) {
+      const current = store.rule(m[1]);
+      if (!current) return notFound(res);
+      const action = m[2];
+      if (action === "delete" && !current.archived_at) return redirect(res, `${BASE}/automations?e=rules.not_archived`);
+      if (action === "delete") store.deleteRule(current.id);
+      else if (action === "archive") store.archiveRule(current.id, now());
+      else if (action === "restore") store.restoreRule(current.id, now());
       else store.setRuleEnabled(current.id, !current.enabled, now());
-      record(req, m[2] === "delete" ? "rules.removed" : current.enabled ? "rules.paused" : "rules.resumed", { name: current.name });
-      log("panel", { decision: m[2] === "delete" ? "rule_deleted" : "rule_toggled", rule: current.name, id: current.id });
-      return redirect(res, `${BASE}/automations?m=rules.${m[2] === "delete" ? "deleted" : "toggled"}`);
+      const kind = { delete: "rules.removed", archive: "rules.archived", restore: "rules.restored" }[action] ?? (current.enabled ? "rules.paused" : "rules.resumed");
+      record(req, kind, { name: current.name });
+      log("panel", { decision: `rule_${action === "toggle" ? "toggled" : action === "delete" ? "deleted" : `${action}d`}`, rule: current.name, id: current.id });
+      // Back to the list it was done from: the archive for a restore or a delete, the main list otherwise.
+      const flash = { delete: "deleted", archive: "archived", restore: "restored", toggle: "toggled" }[action];
+      return redirect(res, `${BASE}/automations?${action === "delete" ? "view=archived&" : ""}m=rules.${flash}`);
     }
 
     if (path === "/log" && get) {

@@ -72,7 +72,9 @@ test("test code: the page says it sends for real, and a code runs the automation
   const tested = p.app.store.events(10).find((e) => e.kind === "rules.tested");
   assert.equal(tested.username, "admin");
   // The log marks the runs as tests.
-  assert.match((await p.request("/panel/log")).text, /badge-test/);
+  const log = (await p.request("/panel/log")).text;
+  assert.match(log, /<span class="badge badge-test">Prueba<\/span>/);
+  assert.doesNotMatch(log, /<option value="test">/);
   // The conversation keeps the code and the answer, marked as a test.
   const thread = p.app.store.messagesOf(p.app.store.contactByUser(ACCOUNT, OWNER).id);
   assert.deepEqual(thread.map((m) => [m.direction, m.test]), [["in", 1], ["out", 1], ["in", 1], ["out", 1]]);

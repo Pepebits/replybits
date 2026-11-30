@@ -230,7 +230,9 @@ const ADDED = {
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0",
     // media_mode: all | these (media_ids, a JSON list) | next (waits for the next post: next_since is when it started
     // waiting, next_known the posts the account already had then). media_id keeps the first of media_ids.
-    media_mode: "TEXT NOT NULL DEFAULT 'all'", media_ids: "TEXT NOT NULL DEFAULT '[]'", next_since: "INTEGER", next_known: "TEXT NOT NULL DEFAULT '[]'" },
+    media_mode: "TEXT NOT NULL DEFAULT 'all'", media_ids: "TEXT NOT NULL DEFAULT '[]'", next_since: "INTEGER", next_known: "TEXT NOT NULL DEFAULT '[]'",
+    // When it was archived: it never runs, leaves the main list and keeps its name and figures. NULL: not archived.
+    archived_at: "INTEGER" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
@@ -301,6 +303,7 @@ const ruleRow = (r) => ({
   media_ids: r.media_ids ? JSON.parse(r.media_ids) : r.media_id ? [r.media_id] : [],
   next_since: r.next_since ?? null,
   next_known: r.next_known ? JSON.parse(r.next_known) : [],
+  archived_at: r.archived_at ?? null,
   track_clicks: Boolean(r.track_clicks),
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
@@ -486,11 +489,20 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
-  // WHERE for the list of automations. `trigger`: one of TRIGGERS in rules.js.
-  const ruleWhere = ({ trigger = null } = {}) => {
+  // WHERE for the list of automations. `archived`: true for the archive, false for the main list, null for both.
+  // `q`: part of the name. `trigger`: one of TRIGGERS in rules.js. `account`: an account's id, or "*" for the ones
+  // for every account. `state`: on | off.
+  const ruleWhere = ({ archived = null, q: text = "", trigger = null, account = null, state = null } = {}) => {
     const where = [];
     const args = [];
+    if (archived === true) where.push("archived_at IS NOT NULL");
+    if (archived === false) where.push("archived_at IS NULL");
+    if (text) where.push("name LIKE ? ESCAPE '\\'"), args.push(`%${String(text).replace(/[\\%_]/g, "\\$&")}%`);
     if (trigger) where.push("trigger = ?"), args.push(trigger);
+    if (account === "*") where.push("account_id IS NULL");
+    else if (account) where.push("account_id = ?"), args.push(String(account));
+    if (state === "on") where.push("enabled = 1");
+    if (state === "off") where.push("enabled = 0");
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
@@ -982,6 +994,15 @@ export function openStore(path, { box = PLAIN } = {}) {
           Number(id),
         ).changes > 0
       );
+    },
+    // Archived: out of the matching and of the main list, name and figures kept. Restored: back, switched off.
+    archiveRule(id, now) {
+      rulesVersion++;
+      return q(`UPDATE rules SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL`).run(now, now, Number(id)).changes > 0;
+    },
+    restoreRule(id, now) {
+      rulesVersion++;
+      return q(`UPDATE rules SET archived_at = NULL, enabled = 0, updated_at = ? WHERE id = ? AND archived_at IS NOT NULL`).run(now, Number(id)).changes > 0;
     },
     // A rule waiting for the next post, bound to the one that came: from now on it answers on that post alone.
     bindNextPost(id, mediaId, now) {

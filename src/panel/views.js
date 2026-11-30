@@ -358,7 +358,7 @@ function logTable(rows, accounts, id) {
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
       cell(c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : (c.text ?? html`<span class="muted">${t.log.textGone}</span>`), "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
-      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.status.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
+      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
     ]),
   });
 }
@@ -378,7 +378,7 @@ const SECRETS = {
 };
 export const asks = {
   deleteContact: (c) => ({ id: `del-contact-${c.id}`, nav: "inbox", action: `${BASE}/inbox/${c.id}/delete`, back: `${BASE}/inbox/${c.id}`, title: fill(t.inbox.deleteTitle, { name: contactName(c) }), body: t.inbox.deleteBody, confirm: t.inbox.deleteConfirm }),
-  deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
+  deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations?view=archived`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
   closeSession: (key, mine) => ({ id: `close-${key}`, nav: "account", action: `${BASE}/account/sessions/${key}/delete`, back: `${BASE}/account#sessions`, title: mine ? t.security.closeAskMine : t.security.closeAsk, body: mine ? t.security.closeBodyMine : t.security.closeBody, confirm: t.security.closeConfirm }),
@@ -788,7 +788,7 @@ ${
       )}</ul>`
     : html`<p class="empty">${t.home.noAccounts} <a href="${BASE}/accounts#connect">${t.home.connect}</a></p>`
 }`;
-  const ruleLink = (r) => (r.current ? html`<a href="${BASE}/automations/${r.current.id}">${r.current.name}</a>` : html`${r.rule} <span class="muted">${s.top.gone}</span>`);
+  const ruleLink = (r) => (r.current ? html`<a href="${BASE}/automations/${r.current.id}">${r.current.name}</a>${r.current.archived ? html` ${badge("archived", t.rules.archivedBadge)}` : ""}` : html`${r.rule} <span class="muted">${s.top.gone}</span>`);
   const topTable = top.length
     ? dataTable({
         id: "cap-top",
@@ -949,17 +949,27 @@ const ruleSwitch = (r, csrf) =>
   html`<form method="post" action="${BASE}/automations/${r.id}/toggle" class="switch-form">${csrfField(csrf)}<button type="submit" class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">${r.enabled ? t.rules.on : t.rules.off}</span><span class="sr-only">${fill(t.rules.switchName, { name: r.name })}</span></button></form>`;
 
 // `figures`: per automation id, { runs, clickRate, counts } over the last 30 days. `sort`: name | runs | clicks.
-export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: per30 = new Map(), sort = "name", filters = {}, anyRules = rules.length > 0, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
+// `filters`: { q, trigger, account, state, view }; view "archived" is the archive. `counts`: { active, archived }.
+export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: per30 = new Map(), sort = "name", filters = {}, counts = { active: rules.length, archived: 0 }, anyRules = rules.length > 0, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
+  const admin = me?.role === "admin";
+  const archive = filters.view === "archived";
   const who = (r) => (r.account_id == null ? t.rules.allAccounts : byId.has(r.account_id) ? accountName(byId.get(r.account_id)) : fill(t.rules.goneAccount, { id: r.account_id }));
-  // The list's address with its filters and sort, for the sort links and the pages.
+  // The list's address with its filters and sort, for the sort links, the tabs and the pages.
   const listHref = (more = {}) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries({ ...filters, sort, ...more })) if (v && !(k === "sort" && v === "name") && !(k === "page" && Number(v) === 1)) q.set(k, v);
     return `${BASE}/automations${q.size ? `?${q}` : ""}`;
   };
-  const filtered = Object.values(filters).some(Boolean);
+  const filtered = ["q", "trigger", "account", "state"].some((k) => filters[k]);
+  const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
   const words = (r) => (r.trigger === "story_mention" ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : r.keywords.map((k) => html`<span class="chip">${k}</span>`));
+  // A row's actions: copy and archive in the main list; restore, and delete for good (administrators), in the archive.
+  const actions = (r) =>
+    archive
+      ? html`<div class="row-actions"><form method="post" action="${BASE}/automations/${r.id}/restore">${csrfField(csrf)}<button type="submit" class="btn btn-icon">${btnContent(t.rules.restore, "restore", r.name)}</button></form>${admin ? askTrigger(asks.deleteRule(r), { label: t.rules.delete, iconName: "trash", row: r.name }) : ""}</div>
+${admin ? askDialog(asks.deleteRule(r), csrf) : ""}`
+      : html`<div class="row-actions"><a class="btn btn-icon" href="${BASE}/automations/${r.id}/duplicate">${btnContent(t.rules.duplicate, "copy", r.name)}</a><form method="post" action="${BASE}/automations/${r.id}/archive">${csrfField(csrf)}<button type="submit" class="btn btn-icon">${btnContent(t.rules.archive, "archive", r.name)}</button></form></div>`;
   return page({
     title: t.rules.title,
     nav: "rules",
@@ -971,16 +981,27 @@ export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: p
     body: html`<p><a class="btn btn-primary" href="${BASE}/automations/new">${t.rules.new}</a></p>
 ${
   anyRules
-    ? html`<search>
-<form method="get" action="${BASE}/automations" class="filters" aria-label="${t.rules.filters}">
-${sort !== "name" ? html`<input type="hidden" name="sort" value="${sort}">` : ""}
+    ? html`<nav class="tabs" aria-label="${t.rules.views}"><ul>
+<li><a href="${listHref({ view: "", page: 1 })}"${archive ? "" : raw(' aria-current="page"')}>${t.rules.viewActive} <span class="tab-count">${num(counts.active)}</span></a></li>
+<li><a href="${listHref({ view: "archived", page: 1 })}"${archive ? raw(' aria-current="page"') : ""}>${t.rules.viewArchived} <span class="tab-count">${num(counts.archived)}</span></a></li>
+</ul></nav>
+${archive ? html`<p class="hint">${admin ? t.rules.archiveNote : t.rules.archiveNoteEditor}</p>` : ""}
+<search>
+<form method="get" action="${BASE}/automations" class="filters filters-wide" aria-label="${t.rules.filters}">
+${sort !== "name" ? html`<input type="hidden" name="sort" value="${sort}">` : ""}${archive ? html`<input type="hidden" name="view" value="archived">` : ""}
+<div class="field"><label for="f-q">${t.rules.search}</label>
+<input type="search" id="f-q" name="q" value="${filters.q ?? ""}" maxlength="80" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
 <div class="field"><label for="f-trigger">${t.rules.trigger}</label>
-<select id="f-trigger" name="trigger"><option value="">${t.log.any}</option>${TRIGGERS.map((k) => html`<option value="${k}"${attr("selected", filters.trigger === k)}>${t.rules.triggers[k]}</option>`)}</select></div>
-${foot(html`${filtered ? html`<a class="btn" href="${listHref({ trigger: "" })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
+<select id="f-trigger" name="trigger">${opt("", t.log.any, filters.trigger)}${TRIGGERS.map((k) => opt(k, t.rules.triggers[k], filters.trigger))}</select></div>
+<div class="field"><label for="f-account">${t.rules.account}</label>
+<select id="f-account" name="account">${opt("", t.log.any, filters.account)}${opt("*", t.rules.allAccounts, filters.account)}${accounts.map((a) => opt(a.id, accountName(a), filters.account))}${filters.account && filters.account !== "*" && !byId.has(filters.account) ? opt(filters.account, fill(t.rules.goneAccount, { id: filters.account }), filters.account) : ""}</select></div>
+<div class="field"><label for="f-state">${t.rules.state}</label>
+<select id="f-state" name="state">${opt("", t.log.any, filters.state)}${opt("on", t.rules.on, filters.state)}${opt("off", t.rules.off, filters.state)}</select></div>
+${foot(html`${filtered ? html`<a class="btn" href="${listHref({ q: "", trigger: "", account: "", state: "", page: 1 })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${t.log.apply}</button>`)}
 </form>
 </search>
 <nav class="tabs sorts" aria-label="${t.rules.sortLabel}"><ul>${["name", "runs", "clicks"].map(
-        (k) => html`<li><a href="${listHref({ sort: k })}"${k === sort ? raw(' aria-current="page"') : ""}>${t.rules.sorts[k]}</a></li>`,
+        (k) => html`<li><a href="${listHref({ sort: k, page: 1 })}"${k === sort ? raw(' aria-current="page"') : ""}>${t.rules.sorts[k]}</a></li>`,
       )}</ul></nav>
 <p class="hint">${t.rules.figuresNote}</p>
 ${filtered ? html`<p class="muted" role="status">${fill(Number(total) === 1 ? t.rules.shownOne : t.rules.shown, { n: num(total) })}</p>` : ""}`
@@ -990,8 +1011,8 @@ ${
   rules.length
     ? dataTable({
         id: "cap-rules",
-        caption: t.rules.title,
-        cols: [t.rules.name, t.rules.trigger, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, t.rules.enabled, t.rules.actions],
+        caption: archive ? t.rules.viewArchived : t.rules.title,
+        cols: [t.rules.name, t.rules.trigger, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, archive ? t.rules.archivedOn : t.rules.enabled, t.rules.actions],
         rows: rules.map((r) => [
           cell(html`<a href="${BASE}/automations/${r.id}">${r.name}</a>`, "", true),
           cell(html`${t.rules.triggers[r.trigger] ?? r.trigger}${r.first_only ? html`<div class="muted">${t.rules.firstOnlyShort}</div>` : ""}`),
@@ -1001,15 +1022,11 @@ ${
           cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
           cell(num(per30.get(r.id)?.runs ?? 0)),
           cell(r.track_clicks || per30.get(r.id)?.linked ? rate(per30.get(r.id)?.clickRate ?? null) : html`<span class="muted">${t.rules.noClicks}</span>`, "nowrap"),
-          cell(ruleSwitch(r, csrf)),
-          cell(
-            html`<div class="row-actions">${askTrigger(asks.deleteRule(r), { label: t.rules.delete, iconName: "trash", row: r.name })}</div>
-${askDialog(asks.deleteRule(r), csrf)}`,
-            ACTIONS,
-          ),
+          cell(archive ? when(r.archived_at) : ruleSwitch(r, csrf), archive ? "nowrap" : ""),
+          cell(actions(r), ACTIONS),
         ]),
       })
-    : html`<p class="empty">${filtered ? t.rules.noneFiltered : t.rules.none}</p>`
+    : html`<p class="empty">${filtered ? t.rules.noneFiltered : archive ? t.rules.noneArchived : t.rules.none}</p>`
 }
 ${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => listHref({ page: k }) })}
 <section aria-labelledby="h-import" class="card card-measure">
@@ -1110,7 +1127,7 @@ ${error ? html`<span id="err-posts" class="field-error">${error}</span>` : ""}
 </fieldset>`;
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [] }) {
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -1126,7 +1143,12 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     actions: !isNew && f ? periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`) : "",
     flash,
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
-    body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
+    body: html`${copyOf ? html`<p class="notice notice-ok">${fill(t.rules.copyNote, { name: copyOf })}</p>` : ""}${
+      !isNew && rule.archived_at
+        ? html`<div class="notice notice-warn archived-note"><p>${raw(fill(esc(t.rules.archivedNote), { when: when(rule.archived_at) }))}</p><form method="post" action="${BASE}/automations/${rule.id}/restore">${csrfField(csrf)}<button type="submit" class="btn">${btnContent(t.rules.restore, "restore")}</button></form></div>`
+        : ""
+    }
+${!isNew && f ? ruleFigures(rule, f, links) : ""}
 <form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}
 <div class="field">
@@ -1170,10 +1192,11 @@ ${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.
 ${publicUrl ? "" : html`<span id="track-off" class="hint">${t.rules.trackNeedsUrl}</span>`}
 </div>
 <label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
-${foot(html`<a class="btn" href="${BASE}/automations">${t.rules.cancel}</a>
+${foot(html`<a class="btn" href="${BASE}/automations${rule.archived_at ? "?view=archived" : ""}">${t.rules.cancel}</a>
+${!isNew ? html`<a class="btn" href="${BASE}/automations/${rule.id}/duplicate">${btnContent(t.rules.duplicate, "copy")}</a>` : ""}
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
 </form>
-${!isNew && test && rule.id ? testPanel(rule, test, csrf) : ""}`,
+${!isNew && test && rule.id && !rule.archived_at ? testPanel(rule, test, csrf) : ""}`,
   });
 }
 
