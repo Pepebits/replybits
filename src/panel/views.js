@@ -27,7 +27,7 @@ export const html = (parts, ...vals) => new Safe(parts.reduce((out, p, i) => out
 
 const BASE = "/panel";
 // Changes when the stylesheet or the script change, so a browser never keeps an old copy of them.
-const V = createHash("sha256").update(readFileSync(new URL("./assets/panel.css", import.meta.url))).update(readFileSync(new URL("./assets/panel.js", import.meta.url))).digest("hex").slice(0, 10);
+const V = createHash("sha256").update(readFileSync(new URL("./assets/panel.css", import.meta.url))).update(readFileSync(new URL("./assets/panel.js", import.meta.url))).update(readFileSync(new URL("./assets/flow-editor.js", import.meta.url))).digest("hex").slice(0, 10);
 const attr = (name, on) => (on ? raw(` ${name}`) : "");
 
 // Dates leave the server in UTC inside <time>, written the way the page's language writes them. The page's script
@@ -107,7 +107,8 @@ const NAV_HREF = { ...Object.fromEntries(NAV.map(([key, path]) => [key, BASE + p
 // is sent already in them, with no script.
 // `unread`: open conversations with something not read yet, a number next to the inbox in the menu.
 // `actions`: controls for the whole page, in its header row (the period of the figures).
-function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false }) {
+// `editor`: the automation canvas, the one page that loads flow-editor.js.
+function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false, editor = false }) {
   const ctx = requestContext();
   const theme = THEMES.includes(ctx.theme) ? ctx.theme : "auto";
   const menu = Boolean(csrf) && !bare;
@@ -131,7 +132,8 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <link rel="preload" href="${BASE}/assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${BASE}/assets/panel.css?v=${V}">
 <script src="${BASE}/assets/panel.js?v=${V}" defer></script>
-</head>
+${editor ? html`<script src="${BASE}/assets/flow-editor.js?v=${V}" defer></script>
+` : ""}</head>
 <body${narrow ? raw(' class="narrow"') : ""}>
 <a class="skip" href="#main">${t.skip}</a>
 <div class="shell${folded ? " folded" : ""}">
@@ -1699,6 +1701,7 @@ export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasD
   return page({
     title: fill(k.editTitle, { name: rule.name }),
     nav: "rules",
+    editor: true,
     csrf,
     dryRun,
     me,
