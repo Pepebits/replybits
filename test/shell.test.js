@@ -159,8 +159,10 @@ test("menu: Salir is red with an icon, the name opens Mi cuenta, and Usuarios an
   const home = (await p.request("/panel")).text;
   const nav = home.match(/<nav id="side-nav"[\s\S]*?<\/nav>/)[0];
   assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["/panel", "/panel/inbox", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/settings"]);
-  assert.match(home, /<a class="whoami" href="\/panel\/account"><svg[^>]*>.*<\/svg><span class="side-label"><span class="whoami-caption">Mi cuenta<\/span> <strong>admin<\/strong>/);
-  assert.match(home, /<form method="post" action="\/panel\/logout"><input type="hidden" name="csrf" value="[^"]+"><button type="submit" class="btn btn-danger side-btn"><svg class="icon"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="side-label">Salir<\/span><\/button><\/form>/);
+  // One row at the foot: the initial (decorative), name and role, as a link named for what it opens; then Salir.
+  assert.match(home, /<a class="whoami" href="\/panel\/account"><span class="avatar" aria-hidden="true">A<\/span><span class="side-label"><span class="sr-only">Mi cuenta: <\/span><strong class="whoami-name">admin<\/strong><span class="sr-only">, <\/span><span class="whoami-role">Administrador<\/span><\/span><\/a>/);
+  assert.match(home, /<form method="post" action="\/panel\/logout"><input type="hidden" name="csrf" value="[^"]+"><button type="submit" class="side-icon side-out btn-icon"><svg class="icon"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="btn-label">Salir<\/span><\/button><\/form>/);
+  assert.equal(home.includes("whoami-caption"), false);
   assert.match((await p.request("/panel/account")).text, /<a class="whoami" href="\/panel\/account" aria-current="page">/);
 });
 
@@ -169,13 +171,15 @@ test("menu: the fold button keeps its name, says its state, works without script
   await p.login();
   const open = (await p.request("/panel/log?page=1")).text;
   assert.match(open, /<div class="shell">/);
-  assert.match(open, /<input type="hidden" name="nav" value="folded"><input type="hidden" name="back" value="\/panel\/log\?page=1"><button type="submit" class="btn side-btn" aria-expanded="true" aria-controls="side-nav">/);
+  // At the top, next to the brand: an icon button named for what it does.
+  assert.match(open, /<div class="side-top">\n<a class="brand"[^\n]*\n<form method="post" action="\/panel\/account\/sidebar" class="fold">/);
+  assert.match(open, /<input type="hidden" name="nav" value="folded"><input type="hidden" name="back" value="\/panel\/log\?page=1"><button type="submit" class="side-icon side-toggle btn-icon" aria-expanded="true" aria-controls="side-nav"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="btn-label">Plegar el menú<\/span><\/button>/);
   const fold = await p.post("/panel/account/sidebar", { nav: "folded", back: "/panel/log?page=1" });
   assert.equal(fold.location, "/panel/log?page=1");
   assert.match(fold.headers.getSetCookie()[0], /^replybits-nav=folded; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Lax$/);
   const folded = (await p.request("/panel/log")).text;
   assert.match(folded, /<div class="shell folded">/);
-  assert.match(folded, /name="nav" value="open">[\s\S]*?aria-expanded="false" aria-controls="side-nav">/);
+  assert.match(folded, /name="nav" value="open">[\s\S]*?aria-expanded="false" aria-controls="side-nav">[\s\S]*?<span class="btn-label">Desplegar el menú<\/span>/);
   // Every link keeps its words: the name of the link and the tooltip.
   assert.ok(folded.includes('<span class="side-label">Automatizaciones</span>'));
   assert.match((await p.post("/panel/account/sidebar", { nav: "open", back: "/panel" })).headers.getSetCookie()[0], /^replybits-nav=; .*Max-Age=0/);

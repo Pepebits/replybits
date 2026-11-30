@@ -15,11 +15,13 @@ export default {
     log: "Registro",
     simulator: "Simulador",
     settings: "Ajustes",
-    account: "Mi cuenta",
     logout: "Salir",
     label: "Secciones",
-    // The button that folds the menu to its icons. Its name stays; aria-expanded says the state.
-    sidebar: "Nombres del menú",
+    // The icon button at the top of the menu: what pressing it does. aria-expanded says the state.
+    collapse: "Plegar el menú",
+    expand: "Desplegar el menú",
+    // The link at the foot of the menu, before the user's name: only screen readers hear it.
+    account: "Mi cuenta",
   },
   footer: { product: "un producto de", srOnly: "PEPEBITS (ir a pepebits.com)" },
   // Every destructive action asks first: in a dialog, or on its own page without the page's script.

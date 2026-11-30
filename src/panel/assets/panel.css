@@ -47,6 +47,8 @@
   --solid-danger-fg: #ffffff; --solid-danger-shadow: #1c1b1b;
   /* Figures: text for a rise or a fall, and the chart's three series. Each at least 3:1 on --card. */
   --ok-text: #006b65;
+  /* Sign out on the menu, which is dark in both themes: a light red that reads on ink (7:1). */
+  --sidebar-danger: #ff8f85; --sidebar-danger-bg: #3a1014;
   --chart-received: #555252; --chart-sent: #00756f; --chart-dry: #8a6d00;
   --disabled-bg: #e6e1e1;   --disabled-fg: #5c5a5a; --disabled-border: #a29c9a;
 
@@ -136,41 +138,67 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
   position: sticky; top: 0; height: 100vh; height: 100dvh; overflow-y: auto;
   display: flex; flex-direction: column; gap: 16px; padding: 16px;
 }
-.brand { text-decoration: none; color: inherit; display: flex; align-items: center; gap: 10px; padding: 4px 4px 16px; border-bottom: 2px solid var(--sidebar-line); }
+/* The top of the menu: the brand, and a quiet icon button that folds the menu to its icons. */
+.side-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 16px; border-bottom: 2px solid var(--sidebar-line); }
+.side-top form { margin: 0; }
+.brand { text-decoration: none; color: inherit; display: flex; align-items: center; gap: 10px; padding: 4px; min-width: 0; }
 .brand img { display: block; flex: none; border: 1px solid var(--sidebar-line); }
 .brand-name { font: 800 1.3rem/1 var(--font-head); display: block; letter-spacing: -0.02em; }
 .brand-name::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.12em; background: var(--live); }
 .brand-tag { display: block; margin-top: 5px; font: 600 0.68rem/1.3 var(--font-mono); color: var(--sidebar-muted); letter-spacing: 0.06em; text-transform: uppercase; }
 .side ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.side nav a, .whoami { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border: 2px solid transparent; overflow-wrap: normal; }
-.side nav a:hover, .whoami:hover { border-color: var(--sidebar-fg); }
-.side nav a[aria-current="page"], .whoami[aria-current="page"] { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-fg); box-shadow: 3px 3px 0 var(--sidebar-line); }
+.side nav a { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border: 2px solid transparent; overflow-wrap: normal; }
+.side nav a:hover { border-color: var(--sidebar-fg); }
+.side nav a[aria-current="page"] { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-fg); box-shadow: 3px 3px 0 var(--sidebar-line); }
 .side { --focus: var(--sidebar-fg); --halo: var(--sidebar-bg); }   /* bone on ink: 16.4:1 */
-/* The foot of the menu: who is signed in (a link to Mi cuenta), Salir in red, and the button that folds the menu. */
-.side-foot { margin-top: auto; padding-top: 12px; border-top: 2px solid var(--sidebar-line); display: grid; gap: 10px; }
+
+/* The menu's icon buttons (fold, sign out): 44 px squares, never a primary action. The words are their name and
+   show to the right as a tooltip on hover and keyboard focus (Escape hides it, panel.js). */
+.side-icon {
+  position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; padding: 0; margin: 0; border: 1px solid var(--sidebar-line); border-radius: 0;
+  background: transparent; color: var(--sidebar-muted); cursor: pointer;
+}
+.side-icon:hover { color: var(--sidebar-fg); border-color: var(--sidebar-fg); }
+/* On a desk the menu is at the left edge: its tooltips open to the right, over the page. */
+@media (min-width: 901px) {
+  .side { z-index: 40; }
+  .side .side-icon .btn-label { right: auto; left: 100%; border-right: 0; border-left: 14px solid transparent; }
+}
+/* Sign out: red, as the way out, on the dark menu in either theme. */
+.side-out { color: var(--sidebar-danger); border: 2px solid var(--sidebar-danger); }
+.side-out:hover { color: var(--sidebar-danger); border-color: var(--sidebar-danger); background: var(--sidebar-danger-bg); }
+
+/* The foot of the menu, one row: who is signed in (a link to Mi cuenta) and the way out. */
+.side-foot { margin-top: auto; padding-top: 12px; border-top: 2px solid var(--sidebar-line); display: flex; align-items: center; gap: 8px; }
 .side-foot form { margin: 0; }
-.side-btn { width: 100%; justify-content: flex-start; }
-.side-btn:not(.btn-danger) { --btn-shadow: var(--sidebar-line); }
-.whoami > .side-label { min-width: 0; overflow-wrap: anywhere; }
-.whoami-caption { display: block; font: 700 0.68rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--sidebar-muted); }
-.whoami[aria-current="page"] .whoami-caption { color: inherit; }
+.whoami { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px 4px 4px; color: var(--sidebar-fg); text-decoration: none; border: 2px solid transparent; }
+.whoami:hover { border-color: var(--sidebar-line); }
+/* On Mi cuenta: a yellow bar at its edge and a yellow ring round the initial, not a yellow slab. */
+.whoami[aria-current="page"] { box-shadow: inset 4px 0 0 var(--primary-bg); border-color: var(--sidebar-line); }
+.whoami[aria-current="page"] .avatar { box-shadow: 0 0 0 2px var(--sidebar-bg), 0 0 0 4px var(--primary-bg); }
+.avatar { flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--primary-bg); color: var(--primary-fg); font: 800 1rem/1 var(--font-head); }
+.whoami > .side-label { min-width: 0; display: grid; }
+.whoami-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.whoami-role { font-size: 0.78rem; color: var(--sidebar-muted); }
 
 /* Folded, on a desk: icons only. Each word stays in the link or button, so it is still its name, and shows beside it
    as a tooltip on hover and on keyboard focus; Escape hides it (panel.js). Not on a phone, where the menu wraps. */
 @media (min-width: 901px) {
   .shell.folded { grid-template-columns: 80px minmax(0, 1fr); }
-  .folded .side { overflow: visible; padding-inline: 16px; }
-  .folded .side :is(nav a, .whoami, .side-btn, .brand) { position: relative; justify-content: center; padding-inline: 0; }
-  .folded .side-btn { width: 44px; padding: 0; }
-  .folded .brand { padding: 0 0 16px; }
+  .folded .side { overflow: visible; padding-inline: 16px; z-index: 40; }   /* tooltips over the page and its foot */
+  .folded .side-top { flex-direction: column; gap: 10px; }
+  .folded .side :is(nav a, .whoami, .brand) { position: relative; justify-content: center; padding-inline: 0; }
+  .folded .side-foot { flex-direction: column; }
+  .folded .whoami { flex: none; width: 44px; padding: 2px 0; }
+  .folded .whoami[aria-current="page"] { box-shadow: none; }
   .folded .side-label {
     position: absolute; left: 100%; top: 50%; translate: 0 -50%; z-index: 40; width: max-content; max-width: 16rem;
     border-left: 18px solid transparent; background-clip: padding-box; padding: 6px 10px; text-align: left;
     background-color: var(--text); color: var(--bg); font: 700 0.85rem/1.3 var(--font-body); white-space: nowrap;
     clip-path: inset(50%);
   }
-  .folded .brand .side-label { translate: 0 calc(-50% - 8px); }
-  .folded .side-label .brand-tag, .folded .side-label .whoami-caption { color: inherit; }
+  .folded .side-label .brand-tag, .folded .side-label .whoami-role { color: inherit; }
   .folded .side-label .brand-name::after { display: none; }
   .folded :is(a, button):focus-visible > .side-label { clip-path: none; }
   @media (hover: hover) { .folded :is(a, button):hover > .side-label { clip-path: none; } }
@@ -204,7 +232,8 @@ main { flex: 1 0 auto; }
 /* Pages without the menu: sign in and short messages. */
 .narrow .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
 .narrow .side { position: static; height: auto; flex-direction: row; border-right: 0; border-bottom: 2px solid var(--border); padding: 12px var(--pad); }
-.narrow .brand { border: 0; padding: 0; }
+.narrow .side-top { border: 0; padding: 0; }
+.narrow .brand { padding: 0; }
 .narrow .topbar, .narrow .content { width: 100%; max-width: 30rem; margin-inline: auto; }
 .narrow .topbar { background: none; border: 0; padding-top: 3.5rem; padding-bottom: 0; }
 
@@ -212,17 +241,17 @@ main { flex: 1 0 auto; }
 @media (max-width: 900px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side { position: static; height: auto; overflow: visible; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px; border-right: 0; border-bottom: 2px solid var(--border); padding: 12px 16px 14px; }
-  .brand { border: 0; padding: 0; }
+  .side-top { border: 0; padding: 0; }
+  .brand { padding: 0; }
   .side nav { order: 3; flex-basis: 100%; }
   .side ul { display: flex; flex-wrap: wrap; gap: 4px; }
   .side nav a { padding: 8px; font-size: 0.875rem; white-space: nowrap; }
   .side nav .icon { display: none; }   /* on a phone the words alone keep the menu to two rows */
-  .side-foot { margin: 0 0 0 auto; padding: 0; border: 0; display: flex; align-items: center; gap: 10px; }
-  .side-btn { width: auto; }
+  .side-foot { margin: 0 0 0 auto; padding: 0; border: 0; gap: 8px; }
   .fold { display: none; }   /* the menu does not fold on a phone */
-  .whoami { font-size: 0.875rem; padding-inline: 8px; }
-  .whoami .icon { display: none; }
-  .whoami-caption { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  .whoami { flex: none; font-size: 0.875rem; gap: 8px; }
+  .avatar { width: 32px; height: 32px; font-size: 0.9rem; }
+  .whoami-role { display: none; }   /* the link's name still says it */
   h1 { font-size: 1.6rem; }
 }
 
@@ -538,7 +567,7 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .btn { border-color: ButtonText; }
   .btn-danger { border-style: double; border-width: 4px; }
   .btn:disabled, .btn[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
-  .side nav a[aria-current="page"], .whoami[aria-current="page"], .tabs a[aria-current] { border-color: Highlight; text-decoration: underline 3px; }
+  .side nav a[aria-current="page"], .tabs a[aria-current] { border-color: Highlight; text-decoration: underline 3px; }
   .folded .side-label { border: 2px solid CanvasText; }
   .pager [aria-current="page"] { border-color: Highlight; }
   .btn-icon .btn-label { border: 2px solid CanvasText; }
@@ -556,5 +585,9 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .chart-axis { fill: CanvasText; }
   .delta { color: CanvasText; }
   .convo[aria-current="page"] { border-left: 6px solid Highlight; }
+  .side-icon { border-color: ButtonText; color: ButtonText; }
+  .side-out { border-style: double; border-width: 4px; }
+  .whoami[aria-current="page"] { border-color: Highlight; text-decoration: underline 3px; }
+  .avatar { border: 2px solid CanvasText; }
   .nav-count, .badge-count { border-color: CanvasText; }
 }

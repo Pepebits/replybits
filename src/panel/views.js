@@ -132,16 +132,22 @@ function page({ title, subtitle = null, body, before = "", nav = null, csrf = nu
 <a class="skip" href="#main">${t.skip}</a>
 <div class="shell${folded ? " folded" : ""}">
 <header class="side">
+<div class="side-top">
 <a class="brand" href="${BASE}"><img src="${BASE}/assets/icon.svg" width="40" height="40" alt=""><span class="side-label"><strong class="brand-name">${t.brand}</strong><span class="brand-tag">${t.tagline}</span></span></a>
+${
+  menu
+    ? html`<form method="post" action="${BASE}/account/sidebar" class="fold">${csrfField(csrf)}<input type="hidden" name="nav" value="${folded ? "open" : "folded"}"><input type="hidden" name="back" value="${back}"><button type="submit" class="side-icon side-toggle btn-icon" aria-expanded="${folded ? "false" : "true"}" aria-controls="side-nav">${icon(folded ? "sidebarOpen" : "sidebarFold")}<span class="btn-label">${folded ? t.nav.expand : t.nav.collapse}</span></button></form>`
+    : ""
+}
+</div>
 ${
   menu
     ? html`<nav id="side-nav" aria-label="${t.nav.label}"><ul>
 ${NAV.map(link)}
 </ul></nav>
 <div class="side-foot">
-${me ? html`<a class="whoami" href="${BASE}/account"${current("account")}>${icon("account")}<span class="side-label"><span class="whoami-caption">${t.nav.account}</span> <strong>${me.username}</strong> ${roleBadge(me.role)}</span></a>` : ""}
-<form method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn btn-danger side-btn">${icon("signOut")}<span class="side-label">${t.nav.logout}</span></button></form>
-<form method="post" action="${BASE}/account/sidebar" class="fold">${csrfField(csrf)}<input type="hidden" name="nav" value="${folded ? "open" : "folded"}"><input type="hidden" name="back" value="${back}"><button type="submit" class="btn side-btn" aria-expanded="${folded ? "false" : "true"}" aria-controls="side-nav">${icon(folded ? "sidebarOpen" : "sidebarFold")}<span class="side-label">${t.nav.sidebar}</span></button></form>
+${me ? html`<a class="whoami" href="${BASE}/account"${current("account")}><span class="avatar" aria-hidden="true">${[...me.username][0]?.toUpperCase() ?? "?"}</span><span class="side-label"><span class="sr-only">${t.nav.account}: </span><strong class="whoami-name">${me.username}</strong><span class="sr-only">, </span><span class="whoami-role">${t.users.roles[me.role] ?? me.role}</span></span></a>` : ""}
+<form method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="side-icon side-out btn-icon">${icon("signOut")}<span class="btn-label">${t.nav.logout}</span></button></form>
 </div>`
     : ""
 }
