@@ -70,14 +70,24 @@ Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`).
   ```bash
   docker compose exec replybits node src/cli.js set-webhook
   ```
-- A mano: **API setup with Unified login → Configure webhooks**. Callback URL `https://TU-DOMINIO/webhook`, tu verify token, **Verify and save** y activa el campo `comments`.
+- A mano: **API setup with Unified login → Configure webhooks**. Callback URL `https://TU-DOMINIO/webhook`, tu verify token, **Verify and save** y activa estos campos:
+
+  | Campo | Para qué |
+  | --- | --- |
+  | `comments` | Las automatizaciones: comentarios con palabra clave |
+  | `messages` | **Bandeja**: los mensajes privados que escriben a la cuenta |
+  | `message_echoes` | **Bandeja**: los que envía la cuenta, también los escritos en la app de Instagram |
+  | `messaging_seen` | Confirmaciones de lectura: la cifra «vistos, al menos» |
+  | `messaging_postbacks` | Botones que pulsan (icebreakers), que salen en la conversación |
+
+  `set-webhook` activa los mismos cinco. Sin los cuatro últimos las automatizaciones funcionan y la bandeja se queda vacía; **Cuentas** dice qué cuentas solo reciben comentarios.
 
 ## 7. Conecta la cuenta de Instagram
 
 1. Abre `https://TU-DOMINIO/panel`, entra y ve a **Cuentas → Conectar una cuenta**.
 2. Pulsa **Abrir el login de Meta**. El enlace vale 15 minutos.
 3. En el diálogo de Meta mira primero el portfolio, luego elige la cuenta de Instagram y acepta.
-4. Meta te devuelve a `https://TU-DOMINIO/auth/callback` y la página dice qué cuentas se han conectado. Cada una queda suscrita a `comments` sola.
+4. Meta te devuelve a `https://TU-DOMINIO/auth/callback` y la página dice qué cuentas se han conectado. Cada una queda suscrita a esos campos sola; una cuenta cuya app aún no tiene activados los campos de mensajes queda suscrita solo a `comments`, y **Cuentas** lo dice. El servicio lo vuelve a pedir en cada arranque hasta conseguirlos todos.
 
 > **Tropiezo: el diálogo trae otro portfolio elegido.** El diálogo de Meta suele abrirse con otro portfolio seleccionado. Cámbialo al que es dueño de la cuenta de Instagram antes de nada, o la cuenta no saldrá en la lista.
 
@@ -100,6 +110,7 @@ Cuando una cuenta de Instagram no puede ir por tu primera app, por ejemplo porqu
 
 | Qué ves | Qué mirar |
 | --- | --- |
+| **Bandeja** sigue vacía y **Cuentas** dice «Solo comentarios» | Los campos de mensajes no están activados en el webhook de la app: actívalos y reinicia el servicio |
 | No llega nada a **Registro** | La app no está publicada, el webhook no apunta a tu dominio o el campo `comments` está apagado |
 | El log dice `bad_signature` | Ninguna app de **Ajustes → Apps de Meta** tiene el secreto de la app que envía el webhook |
 | El diálogo de Meta no lista la cuenta de Instagram | Portfolio equivocado, la cuenta no está en el portfolio de la app o la configuración todavía pide Páginas |

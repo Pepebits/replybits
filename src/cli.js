@@ -10,6 +10,7 @@
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
+import { FIELDS } from "./inbox.js";
 
 const fail = (message) => {
   console.error(message);
@@ -49,8 +50,8 @@ if (cmd === "apps") {
   const found = pick();
   if (!config.publicUrl) fail("Missing in the environment: PUBLIC_URL");
   try {
-    await meta.setAppWebhook({ appId: found.app_id, appSecret: found.app_secret, callbackUrl: `${config.publicUrl}/webhook`, verifyToken: found.verify_token });
-    console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (field: comments)`);
+    await meta.setAppWebhook({ appId: found.app_id, appSecret: found.app_secret, callbackUrl: `${config.publicUrl}/webhook`, verifyToken: found.verify_token, fields: FIELDS });
+    console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (fields: ${FIELDS})`);
   } catch (e) {
     fail(`Meta refused: ${app.log.redact(String(e.message ?? e))}`);
   }

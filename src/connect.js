@@ -25,7 +25,7 @@ export const validState = (key, state, now = Date.now()) => {
 
 // Connecting an Instagram account: the login link, and what to do with the code Meta sends back. The code reaches
 // us either on /auth/callback or pasted into the panel, when the owner's browser cannot reach this server.
-export function createConnector({ config, store, meta, accounts, apps, box, log, now = Date.now }) {
+export function createConnector({ config, store, meta, accounts, apps, box, log, now = Date.now, subscribe = async (a) => (await meta.subscribeAccount(a.token, a.id), true) }) {
   const key = box.derive("login-state");
   const redirectUri = () => `${config.publicUrl}/auth/callback`;
   // What an app still needs before it can give a login link.
@@ -67,20 +67,21 @@ export function createConnector({ config, store, meta, accounts, apps, box, log,
         }
         const connected = [];
         const unsubscribed = [];
+        const partial = [];
         for (const a of shared) {
           const id = String(a.id);
           accounts.save({ id, username: a.username ?? null, token, appId: app.id });
-          try {
-            await meta.subscribeAccount(token, id);
-          } catch (e) {
-            unsubscribed.push(a.username ?? id);
-            log("login", { level: "error", decision: "subscribe_failed", account_id: id, error: String(e.message ?? e) });
+          // Comments and messages; an app without the message fields ticked keeps at least the comments.
+          if (!(await subscribe(accounts.get(id)))) {
+            const fields = store.account(id)?.subscribed_fields;
+            (fields ? partial : unsubscribed).push(a.username ?? id);
+            log("login", { level: "error", decision: "subscribe_failed", account_id: id, fields: fields ?? null });
           }
           connected.push({ id, username: a.username ?? null });
           store.addEvent("accounts.connected", { name: a.username ? `@${a.username}` : id, app: app.name }, null, now());
           log("login", { decision: "connected", account_id: id, username: a.username ?? null, app: app.name });
         }
-        return { ok: true, accounts: connected, unsubscribed };
+        return { ok: true, accounts: connected, unsubscribed, partial };
       } catch (e) {
         log("login", { level: "error", decision: "fail", error: String(e.message ?? e) });
         return { ok: false, status: 502, reason: "meta_error" };

@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { LANGS, t, fill, withRequest, validLang, DEFAULT_LANG } from "./strings/index.js";
+import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } from "./strings/index.js";
+import { replyTooLong } from "../inbox.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
@@ -34,6 +35,14 @@ export const ACCESS = [
   { method: "GET", path: /^\/automations\/\d+\/delete$/, role: "editor", sample: "/automations/1/delete" },
   { method: "POST", path: /^\/automations\/\d+\/(toggle|delete)$/, role: "editor", sample: "/automations/1/toggle" },
   { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
+  // The inbox: read and reply, editors too. Deleting a contact is for administrators.
+  { method: "GET", path: /^\/inbox$/, role: "editor", sample: "/inbox" },
+  { method: "GET", path: /^\/inbox\/state$/, role: "editor", sample: "/inbox/state" },
+  { method: "GET", path: /^\/inbox\/\d+$/, role: "editor", sample: "/inbox/1" },
+  { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen)$/, role: "editor", sample: "/inbox/1/reply" },
+  { method: "GET", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
+  { method: "POST", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
+  { method: "POST", path: /^\/simulator\/dm$/, role: "editor", sample: "/simulator/dm" },
   { method: "GET", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
   { method: "POST", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
   // Mi cuenta acts on the signed-in user only: every handler below takes session.userId.
@@ -133,7 +142,7 @@ const assetDir = fileURLToPath(new URL("./assets/", import.meta.url));
 // Sent with every panel page. No inline script or style, nothing from other origins, never inside a frame.
 const SECURITY = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
@@ -164,7 +173,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
   const users = createUsers({ store, now });
   // The installation's language: Ajustes → General, for anyone who did not pick one.
@@ -227,7 +236,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       tokenState: accounts.tokenState(a),
       sentLastHour: store.sentSince(now() - HOUR, a.id),
       budget: config.hourlyBudget,
-      queued: store.queued(a.id),
+      queued: store.queued(a.id) + store.queuedReplies(a.id),
+      subscribedFields: a.subscribed_fields ?? null,
+      subscribeError: a.subscribe_error ?? null,
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
     }));
   const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun, me: { id: session.user.id, username: session.user.username, role: session.user.role } });
@@ -253,8 +264,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "users.added": () => t.users.added,
     "users.saved": () => t.users.saved,
     "users.deleted": () => t.users.deleted,
+    "inbox.sent": () => t.inbox.queued,
+    "inbox.closed": () => t.inbox.closedOk,
+    "inbox.reopened": () => t.inbox.reopenedOk,
+    "inbox.deleted": () => t.inbox.deleted,
+    "inbox.simulated": () => t.simulator.dmDone,
   };
-  const ERR = { "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed };
+  const ERR = { "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -380,6 +396,17 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
   // What an automation's page shows besides its form: whether clicks can be counted, and (an existing one) its
   // figures for the period in the address.
+  // One conversation, with the list beside it on a wide screen.
+  const INBOX_PER_PAGE = 25;
+  const showThread = (res, session, contact, extra = {}, status = 200) => {
+    const list = store.contactsPage({}, 15, 0);
+    const a = accounts.get(contact.account_id);
+    return page(
+      res,
+      status,
+      threadPage({ ...view(session), contact, messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), windowLeft: inbox.windowLeft(contact), latest: store.inboxState().latest, ...extra }),
+    );
+  };
   const ruleExtras = (rule = null, url = null) => {
     const extras = { publicUrl: config.publicUrl, linkDays: config.linkDays };
     if (!rule) return extras;
@@ -406,6 +433,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     const me = session.user;
     let m;
+    // The number next to the inbox in the menu, for every page of this request.
+    requestContext().unread = store.inboxState().unread;
 
     if (path === "/logout" && form) return logout(req, res, session);
     if (path === "/login" || path === "/login/code" || path === "/setup" || path === "/password") return redirect(res, BASE);
@@ -418,7 +447,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         const current = r.ruleId > 0 ? store.rule(r.ruleId) : store.ruleByName(r.rule);
         return { ...r, current: current ? { id: current.id, name: current.name } : null };
       });
-      const health = { queued: store.queued(), lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() };
+      const health = { queued: store.queued() + store.queuedReplies(), lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() };
       return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }));
     }
 
@@ -430,7 +459,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const out = await connector.complete(parsed);
       if (!out.ok) return showAccounts(res, session, { error: fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail }) }, out.status);
       const names = (list) => list.map((a) => (typeof a === "string" ? a : a.username ? `@${a.username}` : a.id)).join(", ");
-      return showAccounts(res, session, { flash: fill(t.accounts.connectedOk, { names: names(out.accounts) }), error: out.unsubscribed.length ? fill(t.accounts.subscribeFailed, { names: names(out.unsubscribed) }) : null });
+      const problems = [out.unsubscribed.length ? fill(t.accounts.subscribeFailed, { names: names(out.unsubscribed) }) : "", out.partial?.length ? fill(t.accounts.messagesNotSubscribed, { names: names(out.partial) }) : ""].filter(Boolean);
+      return showAccounts(res, session, { flash: fill(t.accounts.connectedOk, { names: names(out.accounts) }), error: problems.join(" ") || null });
     }
     if ((m = path.match(/^\/accounts\/([^/]+)\/delete$/)) && get) {
       const account = accounts.get(decodeURIComponent(m[1]));
@@ -505,6 +535,61 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(res, 200, logPage({ ...view(session), rows, total, page: n, pages, per: PER_PAGE, days: config.retentionDays, filters, accounts: accountRows(), ruleNames: store.rules().map((r) => r.name) }));
     }
 
+    // ---------- inbox ----------
+    // What the page's script asks for now and then: is there something new. JSON, never cached.
+    if (path === "/inbox/state" && get) {
+      res.writeHead(200, { ...SECURITY, "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(store.inboxState()));
+    }
+    if (path === "/inbox" && get) {
+      const p = url.searchParams;
+      const filters = { filter: ["all", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64) };
+      const total = store.contactCount(filters);
+      const pages = pageCount(total, INBOX_PER_PAGE);
+      const n = pageNumber(p.get("page"), pages);
+      const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
+      return page(res, 200, inboxPage({ ...view(session), contacts, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, flash: flashOf(url), error: errorOf(url) }));
+    }
+    if ((m = path.match(/^\/inbox\/(\d+)(?:\/(reply|close|reopen|delete))?$/))) {
+      const contact = store.contact(m[1]);
+      if (!contact) return notFound(res);
+      const action = m[2] ?? null;
+      const name = contact.username ? `@${contact.username}` : contact.user_id;
+      if (!action) {
+        if (!get) return notFound(res);
+        // Opening the conversation is reading it.
+        store.markRead(contact.id);
+        requestContext().unread = store.inboxState().unread;
+        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url) });
+      }
+      if (action === "delete" && get) return ask(res, session, asks.deleteContact(contact));
+      if (!form) return notFound(res);
+      if (action === "close" || action === "reopen") {
+        store.setClosed(contact.id, action === "close");
+        return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.${action === "close" ? "closed" : "reopened"}`);
+      }
+      if (action === "delete") {
+        store.deleteContact(contact.id);
+        record(req, "inbox.deleted", { name });
+        log("panel", { decision: "contact_deleted" });
+        return redirect(res, `${BASE}/inbox?m=inbox.deleted`);
+      }
+      // A reply: text only, within Instagram's limit, and only while the person's 24-hour window is open, as the
+      // server sees it now. It goes out through the queue, with the private replies and their hourly budget.
+      const text = String(form.get("text") ?? "").replace(/\r\n/g, "\n").trim();
+      let problem = null;
+      if (inbox.windowLeft(contact) <= 0) problem = contact.last_in_at ? t.inbox.windowClosed : t.inbox.windowNever;
+      else if (!text) problem = t.inbox.err.empty;
+      else if (replyTooLong(text)) problem = t.inbox.err.long;
+      if (problem) return showThread(res, session, contact, { draft: text, errors: { text: problem }, error: problem }, 422);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      inbox.queueReply(contact, text, me.username);
+      record(req, "inbox.reply", { name });
+      log("panel", { decision: "reply_queued", account_id: contact.account_id });
+      setImmediate(() => processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) })));
+      return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.sent`);
+    }
+
     if (path === "/simulator" && get) return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows() }));
     if (path === "/simulator" && form) {
       const input = { text: String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: String(form.get("media") ?? "").trim(), user: String(form.get("user") ?? "").trim() };
@@ -513,17 +598,27 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
     }
 
+    // An incoming message, made up: stored as a real one from a made-up person, marked simulated, then shown.
+    if (path === "/simulator/dm" && form) {
+      const accountId = String(form.get("account") ?? "");
+      const text = String(form.get("text") ?? "").trim().slice(0, 1000);
+      const typed = String(form.get("username") ?? "").trim().replace(/^@/, "");
+      if (!accounts.get(accountId) || !text) return redirect(res, `${BASE}/simulator?e=simulator.dm`);
+      const contact = inbox.simulate({ accountId, username: /^[\w.]{1,30}$/.test(typed) ? typed : null, text });
+      return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.simulated`);
+    }
+
     // ---------- settings: a page per tab ----------
     const TAB_PATHS = { "/settings": "general", "/settings/apps": "apps", "/settings/notifications": "notify", "/settings/log": "log" };
     if (Object.hasOwn(TAB_PATHS, path) && get) return showSettings(res, session, TAB_PATHS[path], { flash: flashOf(url), error: errorOf(url) });
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "linkDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "linkDays", "conversationDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
-      const logOnly = keys.length > 0 && keys.every((k) => k === "retentionDays" || k === "linkDays");
+      const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
       const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("language") ? "language" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
@@ -920,7 +1015,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return res.end(asset(name));
       }
       auth.visitor(req); // notes a proxy header that TRUST_PROXY does not trust, for the warning on Ajustes
-      const session = auth.session(req);
+      // The inbox's background check does not count as using the session: an open tab does not keep it alive.
+      const session = auth.session(req, { touch: url.pathname !== `${BASE}/inbox/state` });
       return withRequest(contextFor(req, url, session), () => route(req, res, url, session));
     },
   };

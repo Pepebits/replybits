@@ -70,14 +70,24 @@ Make up the verify token if you have not yet (`openssl rand -hex 16`). It is `ME
   ```bash
   docker compose exec replybits node src/cli.js set-webhook
   ```
-- By hand: **API setup with Unified login → Configure webhooks**. Callback URL `https://YOUR-DOMAIN/webhook`, your verify token, **Verify and save**, and switch on the `comments` field.
+- By hand: **API setup with Unified login → Configure webhooks**. Callback URL `https://YOUR-DOMAIN/webhook`, your verify token, **Verify and save**, and switch on these fields:
+
+  | Field | What for |
+  | --- | --- |
+  | `comments` | The automations: comments with a keyword |
+  | `messages` | **Bandeja**: direct messages people send to the account |
+  | `message_echoes` | **Bandeja**: messages the account sends, also those typed in the Instagram app |
+  | `messaging_seen` | Read receipts: the "seen, at least" figure |
+  | `messaging_postbacks` | Buttons people tap (icebreakers), shown in the conversation |
+
+  `set-webhook` switches on the same five. Without the last four the automations work and the inbox stays empty; **Cuentas** says which accounts only get comments.
 
 ## 7. Connect the Instagram account
 
 1. Open `https://YOUR-DOMAIN/panel`, sign in, and go to **Cuentas → Conectar una cuenta**.
 2. Click **Abrir el login de Meta**. The link is valid for 15 minutes.
 3. In Meta's dialog, check the portfolio first, then choose the Instagram account and accept.
-4. Meta sends you back to `https://YOUR-DOMAIN/auth/callback`, and the page says which accounts were connected. Each one is subscribed to `comments` by itself.
+4. Meta sends you back to `https://YOUR-DOMAIN/auth/callback`, and the page says which accounts were connected. Each one is subscribed to those fields by itself; an account whose app does not have the message fields on yet is subscribed to `comments` alone, and **Cuentas** says so. The service asks again at every start until it gets them all.
 
 > **Pitfall: the dialog preselects another portfolio.** Meta's dialog often opens with a different portfolio selected. Change it to the one that owns the Instagram account before anything else, or the account will not be in the list.
 
@@ -100,6 +110,7 @@ When an Instagram account cannot go through your first app, for example because 
 
 | What you see | What to check |
 | --- | --- |
+| **Bandeja** stays empty, **Cuentas** says "Solo comentarios" | The `messages` fields are not on in the app's webhook: switch them on and restart the service |
 | Nothing arrives in **Registro** | The app is not published, the webhook does not point at your domain, or the `comments` field is off |
 | The log says `bad_signature` | None of the apps under **Ajustes → Apps de Meta** has the secret of the app that sends the webhook |
 | Meta's dialog does not list the Instagram account | Wrong portfolio selected, the account is not in the app's portfolio, or the configuration still asks for Pages |

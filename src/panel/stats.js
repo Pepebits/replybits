@@ -82,6 +82,8 @@ export function figures(store, { period, now, ruleId = null }) {
       failed: tile(n(cur, "failed") + n(cur, "expired"), prev && n(prev, "failed") + n(prev, "expired")),
       clicks: tile(n(cur, "clicks"), prev && n(prev, "clicks")),
       clickers: tile(n(cur, "clickers"), prev && n(prev, "clickers")),
+      // A lower bound: only read receipts count.
+      opened: tile(n(cur, "opened"), prev && n(prev, "opened")),
     },
     chart: buckets(store.statDays(where(r.current)), r.current.from, r.current.to),
   };

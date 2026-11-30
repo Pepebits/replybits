@@ -38,7 +38,7 @@ test("i18n: Spanish and English have the same keys and the same placeholders in 
   assert.deepEqual(differ, []);
   // Nothing left in Spanish by accident: the texts that are the same in both are names and symbols.
   const same = [...es].filter(([k, v]) => en.get(k).text === v.text).map(([k]) => k);
-  const allowed = /^(brand|langNames › |confirm › row|accounts › (lastHourOf|token)|apps › appId|settings › (errors › dsn|tabs › general)|rules › name|users › (roles › editor|off)$)/;
+  const allowed = /^(brand|langNames › |confirm › row|accounts › (lastHourOf|token)|apps › appId|settings › (errors › dsn|tabs › general)|rules › name|users › (roles › editor|off)$|inbox › (hours|minutes)$)/;
   assert.deepEqual(same.filter((k) => !allowed.test(k)), []);
 });
 
@@ -158,7 +158,7 @@ test("menu: Salir is red with an icon, the name opens Mi cuenta, and Usuarios an
   await p.login();
   const home = (await p.request("/panel")).text;
   const nav = home.match(/<nav id="side-nav"[\s\S]*?<\/nav>/)[0];
-  assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["/panel", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/settings"]);
+  assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["/panel", "/panel/inbox", "/panel/accounts", "/panel/automations", "/panel/log", "/panel/simulator", "/panel/settings"]);
   assert.match(home, /<a class="whoami" href="\/panel\/account"><svg[^>]*>.*<\/svg><span class="side-label"><span class="whoami-caption">Mi cuenta<\/span> <strong>admin<\/strong>/);
   assert.match(home, /<form method="post" action="\/panel\/logout"><input type="hidden" name="csrf" value="[^"]+"><button type="submit" class="btn btn-danger side-btn"><svg class="icon"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="side-label">Salir<\/span><\/button><\/form>/);
   assert.match((await p.request("/panel/account")).text, /<a class="whoami" href="\/panel\/account" aria-current="page">/);

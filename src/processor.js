@@ -2,6 +2,7 @@ import { findRule, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
 import { classify } from "./meta.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
+import { WINDOW_MS } from "./store.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -13,7 +14,7 @@ const AUTH_HOLD_MS = 10 * MIN;
 // 2, 4, 8 ... minutes, capped at an hour.
 export const backoffMs = (attempts) => Math.min(HOUR, 2 ** attempts * MIN);
 
-export function createProcessor({ store, meta, accounts, getRules, notifier, config, log, now = Date.now, random = Math.random, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createProcessor({ store, meta, accounts, getRules, notifier, inbox = null, config, log, now = Date.now, random = Math.random, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   // Per account: until when it must not call Meta, and which accounts already logged "over budget".
   const holds = new Map();
   const overBudget = new Set();
@@ -112,8 +113,10 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
       return log("dm", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
     try {
-      const sent = await meta.privateReply(account.token, account.id, job.comment_id, withCountedLinks(job, rule, dm));
+      const text = withCountedLinks(job, rule, dm);
+      const sent = await meta.privateReply(account.token, account.id, job.comment_id, text);
       store.markSent(job.comment_id, now());
+      inbox?.recordAutomationDm(job, sent, text);
       hold.strikes = 0;
       if (!account.token_ok) accounts.setTokenOk(account.id, true);
       log("dm", { ...base, decision: "sent", message_id: sent.messageId, attempts: job.attempts + 1 });
@@ -127,6 +130,55 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
       log("public_reply", { ...base, decision: "sent" });
     } catch (e) {
       log("public_reply", { ...base, level: "error", decision: "fail", error: String(e.message ?? e) });
+    }
+  }
+
+  // A reply typed in the inbox. Simulated in dry run and for a simulated contact; refused once the person's 24-hour
+  // window has closed, whatever the page said when it was typed.
+  async function sendReply(m, account) {
+    const base = { account_id: m.account_id, message: m.id };
+    const contact = store.contact(m.contact_id);
+    if (!contact) {
+      store.replyDone(m.id, "failed", { error: "contact deleted" });
+      return log("reply", { ...base, decision: "fail", reason: "contact_deleted" });
+    }
+    if (config.dryRun || contact.simulated) {
+      store.replyDone(m.id, "dry_run");
+      return log("reply", { ...base, decision: "dry_run" });
+    }
+    if (now() - (contact.last_in_at ?? 0) > WINDOW_MS) {
+      store.replyDone(m.id, "failed", { error: "window_closed" });
+      return log("reply", { ...base, decision: "fail", reason: "window_closed" });
+    }
+    const hold = holdOf(account.id);
+    if (!account.token) {
+      hold.until = now() + AUTH_HOLD_MS;
+      return log("reply", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
+    }
+    try {
+      const sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text);
+      store.replyDone(m.id, "sent", { mid: sent.messageId, at: now() });
+      hold.strikes = 0;
+      log("reply", { ...base, decision: "sent", attempts: m.attempts + 1 });
+    } catch (e) {
+      const kind = classify(e);
+      const error = log.redact(String(e.message ?? e)).slice(0, 300);
+      if (kind === "auth") {
+        hold.until = now() + AUTH_HOLD_MS;
+        accounts.setTokenOk(account.id, false);
+        return log("reply", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
+      }
+      if (kind === "hold") {
+        hold.strikes++;
+        hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
+      }
+      const attempts = m.attempts + 1;
+      if (kind === "fatal" || attempts >= config.maxAttempts) {
+        store.replyDone(m.id, "failed", { error });
+        return log("reply", { ...base, level: "error", decision: "fail", attempts, error });
+      }
+      store.replyRetry(m.id, attempts, now() + (kind === "throttled" ? HOUR : backoffMs(attempts)), error);
+      log("reply", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
     }
   }
 
@@ -180,7 +232,17 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, con
       const expired = store.expire(now() - REPLY_WINDOW_MS);
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
       for (;;) {
-        const job = store.nextDue(now(), blocked());
+        const stop = blocked();
+        const job = store.nextDue(now(), stop);
+        // A reply typed in the inbox shares the queue and the hourly budget: the older of the two goes first.
+        const reply = store.nextReplyDue(now(), stop);
+        if (reply && (!job || reply.at < job.created_at)) {
+          const account = accounts.get(reply.account_id);
+          if (!account) store.replyDone(reply.id, "failed", { error: "account removed" });
+          else await sendReply(reply, account);
+          if (config.sendGapMs > 0 && !config.dryRun) await sleep(config.sendGapMs);
+          continue;
+        }
         if (!job) break;
         const account = job.account_id ? accounts.get(job.account_id) : null;
         if (!account) {
