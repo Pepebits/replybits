@@ -2215,7 +2215,7 @@ function secretInput({ id, label, state, hint = "", error = null, ask = null }) 
 const typedOr = (values, typed) => (key) => typed[key] ?? values[key].value ?? "";
 
 // Ajustes · General: dry run, how fast it sends, the panel's language, and where the encryption key lives.
-export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, values, keySource, refused = null, errors = {}, typed = {}, flash = null, error = null }) {
+export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, address = null, values, keySource, refused = null, errors = {}, typed = {}, flash = null, error = null }) {
   const v = typedOr(values, typed);
   const s = t.settings;
   const dryOn = Boolean(values.dryRun.value);
@@ -2284,7 +2284,18 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 <h2 id="h-key" class="with-icon">${titled("lock", s.key.title)}</h2>
 <p${keySource === "file" ? raw(' class="notice notice-warn"') : ""}>${s.key[keySource] ?? s.key.env}</p>
 <p class="hint">${s.envOnly}</p>
-</section>`,
+</section>
+${
+  address
+    ? html`
+<section id="address" class="card card-measure" aria-labelledby="h-address">
+<h2 id="h-address" class="with-icon">${titled("globe", s.address.title)}</h2>
+<p>${s.address.seen} <strong class="mono">${address.ip}</strong></p>
+<p>${fill(s.address.from[address.source] ?? s.address.from.connection, { header: address.header ?? "", hop: String(address.hop ?? 1) })}</p>
+<p class="hint">${s.address.hint}</p>
+</section>`
+    : ""
+}`,
   });
 }
 

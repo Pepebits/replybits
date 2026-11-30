@@ -48,8 +48,16 @@ export function loadConfig(env = process.env) {
     // The first user's password, and the way back in: a new value resets the password of PANEL_USERNAME.
     panelPassword: str(env.PANEL_PASSWORD),
     panelUsername: str(env.PANEL_USERNAME).toLowerCase() || "admin",
-    // true when a reverse proxy sets X-Forwarded-For, so the login limit counts per visitor.
-    trustProxy: bool(env.TRUST_PROXY),
+    // true (or a number of proxies) when a reverse proxy sets X-Forwarded-For, so the login limit counts per visitor.
+    // true is one proxy: the last entry of X-Forwarded-For is the visitor. N: the Nth entry from the end (Cloudflare,
+    // then Caddy: 2).
+    trustProxy: bool(env.TRUST_PROXY) || /^[1-9]$/.test(str(env.TRUST_PROXY)),
+    proxyHops: /^[1-9]$/.test(str(env.TRUST_PROXY)) ? Number(str(env.TRUST_PROXY)) : 1,
+    // With TRUST_PROXY: a header the proxy sets to the visitor's address (X-Real-IP, CF-Connecting-IP), read instead of
+    // X-Forwarded-For when the request comes from the proxy (TRUSTED_PROXIES, by default this machine or a private
+    // network, where a proxy on the same host or Docker network connects from).
+    clientIpHeader: str(env.CLIENT_IP_HEADER).toLowerCase(),
+    trustedProxies: str(env.TRUSTED_PROXIES).split(",").map((v) => v.trim()).filter(Boolean),
     // The push services browser notifications may go to: domains, comma-separated (a name matches itself and any name
     // under it). Empty: the browsers' own (see PUSH_HOSTS in push.js). "*": any public name.
     pushHosts: str(env.PUSH_HOSTS).split(",").map((h) => h.trim().toLowerCase().replace(/^\*?\./, "")).filter(Boolean),
@@ -89,6 +97,9 @@ export function loadConfig(env = process.env) {
   if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");
   if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(c.panelUsername)) throw new Error("PANEL_USERNAME: 3 to 32 of a-z, 0-9, dot, dash and underscore, starting with a letter or a digit");
+  if (c.clientIpHeader && !/^[a-z0-9-]{1,64}$/.test(c.clientIpHeader)) throw new Error("CLIENT_IP_HEADER: a header name, such as X-Real-IP or CF-Connecting-IP");
+  if (c.clientIpHeader && !c.trustProxy) throw new Error("CLIENT_IP_HEADER needs TRUST_PROXY=true: the header is only read from your proxy");
+  for (const p of c.trustedProxies) if (!/^[0-9a-f.:]+(\/\d{1,3})?$/i.test(p)) throw new Error(`TRUSTED_PROXIES: "${p}" is not an address or a range such as 172.16.0.0/12`);
   if (c.notifyWebhookUrl && !/^https?:\/\//i.test(c.notifyWebhookUrl)) throw new Error("NOTIFY_WEBHOOK_URL must start with http:// or https://");
   return c;
 }

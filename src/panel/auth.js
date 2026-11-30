@@ -1,4 +1,5 @@
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import { BlockList, isIP } from "node:net";
 import * as totp from "../totp.js";
 
 const MIN = 60_000;
@@ -164,15 +165,52 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
   // A session cookie: it goes when the browser closes. The server ends it on its own clock anyway.
   const cookie = (req, value, gone = false) => `${cookieName(req)}=${value}; Path=/; HttpOnly; SameSite=Lax${gone ? "; Max-Age=0" : ""}${isHttps(req) ? "; Secure" : ""}`;
   let warned = false;
-  // The address, as the history and the sessions show it.
-  const visitor = (req) => {
+  // Where the proxy connects from: TRUSTED_PROXIES, else this machine or a private network (a proxy on the same host, or
+  // in the same Docker network, which is how the container sees one on the host).
+  const proxies = new BlockList();
+  const ranges = config.trustedProxies?.length ? config.trustedProxies : ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"];
+  for (const r of ranges) {
+    const [net, bits] = r.split("/");
+    const family = isIP(net) === 6 ? "ipv6" : "ipv4";
+    if (!isIP(net)) continue;
+    if (bits === undefined) proxies.addAddress(net, family);
+    else proxies.addSubnet(net, Number(bits), family);
+  }
+  const fromProxy = (peer) => {
+    const a = String(peer ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+    return isIP(a) ? proxies.check(a, isIP(a) === 6 ? "ipv6" : "ipv4") : false;
+  };
+  const anIp = (v) => {
+    const a = String(v ?? "").trim().replace(/^\[(.*)\]$/, "$1");
+    return isIP(a) ? a : null;
+  };
+  // The visitor's address and where it was read: { ip, source, hop }. source is "header" (CLIENT_IP_HEADER, sent by
+  // the proxy), "forwarded" (X-Forwarded-For, the entry `hop` places from the end, as TRUST_PROXY says), or
+  // "connection" (whoever connected: without TRUST_PROXY, or when the headers say nothing usable).
+  // A header is only believed with TRUST_PROXY on: anybody can send one, only the proxy's copy counts. CLIENT_IP_HEADER
+  // only from the proxy's own address; X-Forwarded-For as before, from anyone, unless TRUSTED_PROXIES is set.
+  const clientAddress = (req) => {
+    const peer = req.socket?.remoteAddress ?? null;
     if (!config.trustProxy && !warned && req.headers["x-forwarded-for"]) {
       warned = true;
       log("panel", { level: "warn", decision: "note", reason: "x_forwarded_for_without_TRUST_PROXY: every visitor counts as one, set TRUST_PROXY=true behind your proxy" });
     }
-    const forwarded = config.trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").pop().trim() : "";
-    return (forwarded || req.socket?.remoteAddress || "unknown").slice(0, 64);
+    if (config.trustProxy) {
+      if (config.clientIpHeader && fromProxy(peer)) {
+        const ip = anIp(String(req.headers[config.clientIpHeader] ?? "").split(",")[0]);
+        if (ip) return { ip, source: "header", header: config.clientIpHeader };
+      }
+      if (!config.trustedProxies?.length || fromProxy(peer)) {
+        const list = String(req.headers["x-forwarded-for"] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+        const hops = Math.max(1, Number(config.proxyHops) || 1);
+        const ip = list.length ? anIp(list[Math.max(0, list.length - hops)]) : null;
+        if (ip) return { ip, source: "forwarded", hop: hops };
+      }
+    }
+    return { ip: String(peer ?? "unknown").slice(0, 64), source: "connection" };
   };
+  // The address, as the history, the sessions and the sign-in limits use it.
+  const visitor = (req) => clientAddress(req).ip.slice(0, 64);
 
   // ---------- failed sign-ins ----------
   const attempt = (key) => {
@@ -278,6 +316,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
   return {
     enabled: () => store.userCount() > 0,
     visitor,
+    clientAddress,
     isHttps,
     // True once a request came with X-Forwarded-For while TRUST_PROXY is off, since the start.
     proxyWarning: () => warned,

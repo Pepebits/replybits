@@ -1043,6 +1043,16 @@ export default {
       testOk: "Evento de prueba enviado. Debería aparecer en tu proyecto en unos segundos.",
       testFailed: "El servidor de errores no aceptó el evento de prueba. Revisa el DSN.",
     },
+    address: {
+      title: "Tu dirección",
+      seen: "El servidor ve esta página pedida desde",
+      from: {
+        header: "Leída de la cabecera {header}, que pone tu proxy (CLIENT_IP_HEADER).",
+        forwarded: "Leída de X-Forwarded-For: la entrada {hop} contando desde el final (TRUST_PROXY).",
+        connection: "Es la de la conexión: TRUST_PROXY está apagado, o tu proxy no ha enviado una cabecera que sirva.",
+      },
+      hint: "Si no es la dirección desde la que navegas (por ejemplo, una de Cloudflare, que empieza por 104.16 a 104.31, 172.64 a 172.71, 162.158, 162.159 o 141.101), los límites de inicio de sesión cuentan a todos los visitantes como uno solo. El README explica cómo configurarlo con Caddy y Cloudflare.",
+    },
     key: {
       title: "Cifrado",
       env: "Los tokens y secretos se guardan cifrados con la clave de REPLYBITS_SECRET_KEY. Guarda una copia de esa clave fuera del servidor: sin ella la base de datos no se puede leer.",
