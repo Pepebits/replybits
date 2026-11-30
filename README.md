@@ -143,9 +143,22 @@ Off by default. With a DSN under **Ajustes → Avisos → Aviso de errores** (or
 
 ### Figures
 
-**Resumen** shows the last 7, 30 or 90 days, or all time: comments received, different people who commented, private messages sent (with the ones simulated in dry run apart), the delivery rate (sent out of those sent, failed or too late), failures, and clicks when an automation counts them. Each figure says how it compares with the same number of days just before, or that there is nothing to compare with. A chart shows comments and messages per day (per week past 120 days), with the same numbers as a table, then the automations with most messages out, and the service's state (queue, last webhook, pending notifications, accounts) apart. Each automation's page has the same figures for that automation alone, and its clicks per link.
+**Resumen** covers the last 7, 30 or 90 days, or all time, chosen in the page's title row. A line on top counts the contacts, the automations switched on and the conversations waiting for a reply inside Instagram's 24 hours, each a link to its page. Eight figures follow, each compared with the same number of days just before (an arrow and words, never colour alone):
 
-The figures are counted when each comment arrives and when each message goes out, in the same write, and are kept per day for good: shortening the log does not change them. On the first start after an upgrade they are filled once from what the log still holds. Days are UTC. Different people are counted from a keyed hash of each commenter's id, never the id, kept 180 days, so "all time" counts the people of those last 180 days.
+| Figure | What it counts |
+| --- | --- |
+| Messages received | Direct messages people wrote to the account |
+| People who wrote | Distinct people among them |
+| New contacts | People who wrote, or got a message, for the first time |
+| Comments | Comments received by webhook |
+| Automation reach | Distinct people who got a real automated message (dry run is not a message) |
+| Reply rate | Of the people reached, those who wrote a direct message that day or later; compared in points |
+| Click rate | Of the people who got a counted link, those who opened it; "—" with the reason when nobody got one or no automation counts clicks |
+| Failures | Private replies Meta refused or that ran out of time |
+
+Then a chart of messages per day (per week past 120 days): received (comments and direct messages) and sent (real direct messages) as lines, simulated ones dashed. Pointing at a day, or moving through the days with the arrow keys, shows its numbers; without the page's script every day takes the focus on its own, and the same numbers are in a table. A card follows what people did with the automated messages (got one, saw it, opened a link, wrote back), another what set the automations off, then the automations with people reached, seen, clicks and click rate, the service's state and the latest comments. **Automatizaciones** lists each automation's runs and click rate over the last 30 days and sorts by them. Each automation's own page has the same figures for it alone, and its clicks per link.
+
+"Seen" is a minimum: only people who share read receipts send one. Everything is counted when it happens, in the same write, and kept per day for good: shortening the log or the inbox does not change it. On the first start after an upgrade it is filled once from what the log and the inbox still hold. Days are UTC. People are counted from a keyed hash of their id, never the id, kept 180 days, so "all time" counts the people of those days. The reply rate matches the person who got the automated message with the person who wrote, by the id Instagram gives in its messages; the click rate matches the person who got the link with the one who opened it, by the commenter's id.
 
 ### Counting clicks
 

@@ -58,49 +58,111 @@ export function buckets(rows, from, to) {
   return { size, list: out };
 }
 
+// A share, or null when there is nobody to take it from.
+export const share = (part, whole) => (whole > 0 ? part / whole : null);
+
+// The chart's three series from the day's counters: received is comments plus direct messages in; sent is private
+// replies plus messages sent from the inbox or the Instagram app (automated ones are already in the first); simulated
+// is whatever dry run or the simulator kept instead of sending.
+export const chartRows = (rows) =>
+  rows.flatMap((r) => {
+    if (r.metric === "received" || (r.metric === "dm_in" && r.trigger === "inbox")) return [{ day: r.day, metric: "received", n: r.n }];
+    if (r.metric === "sent" || (r.metric === "dm_out" && r.trigger === "inbox")) return [{ day: r.day, metric: "sent", n: r.n }];
+    if (r.metric === "dry_run") return [{ day: r.day, metric: "dry_run", n: r.n }];
+    return [];
+  });
+
 // Everything a page of figures shows. `ruleId`: one automation's figures, else the whole installation.
+// People are distinct keyed hashes from daily_people (180 days kept). Rates leave dry run out: a simulated message
+// reached nobody.
 export function figures(store, { period, now, ruleId = null }) {
   const r = ranges(period, now, store.firstStatDay(ruleId));
-  const where = (range) => ({ ...range, ...(ruleId != null ? { ruleId } : {}) });
-  const cur = store.statTotals(where(r.current));
-  const prev = r.previous ? store.statTotals(where(r.previous)) : null;
-  // Per automation, the comments that set it off; for the whole installation, every comment.
-  const inbound = (m) => (ruleId != null ? (m.matched ?? 0) + (m.repeat ?? 0) : (m.received ?? 0));
-  const previousHasData = Boolean(prev && inbound(prev) > 0);
-  const people = store.people(where(r.current));
-  const tile = (value, before, opts = {}) => ({ value, delta: compare(value, before, { previousHasData, ...opts }) });
+  const where = (range, extra = {}) => ({ ...range, ...(ruleId != null ? { ruleId } : {}), ...extra });
+  const totals = (range) => (range ? store.statTotals(where(range)) : null);
+  const people = (range, trigger) => (range ? store.people(where(range, { trigger })) : null);
   const n = (m, k) => m?.[k] ?? 0;
+  const cur = totals(r.current);
+  const prev = totals(r.previous);
+  // Per automation, the comments that set it off; for the whole installation, every comment and message in.
+  const runs = (m) => n(m, "matched") + n(m, "repeat");
+  const inbound = (m) => (ruleId != null ? runs(m) : n(m, "received") + n(m, "dm_in"));
+  const previousHasData = Boolean(prev && inbound(prev) > 0);
+  const tile = (value, before, opts = {}) => ({ value, delta: compare(value, before, { previousHasData, ...opts }) });
+  // The steps after an automated message, for one period.
+  const steps = (range) => {
+    if (!range) return null;
+    const reached = people(range, "reached");
+    const linked = people(range, "linked");
+    return {
+      reached,
+      seen: people(range, "seen"),
+      linked,
+      clicked: people(range, "clicked"),
+      replied: store.repliedAfterReach(where(range)),
+    };
+  };
+  const now_ = steps(r.current);
+  const before = steps(r.previous);
+  const replyRate = (s) => (s ? share(s.replied, s.reached) : null);
+  const clickRate = (s) => (s ? share(s.clicked, s.linked) : null);
   return {
     period,
     range: r,
     tiles: {
-      received: tile(inbound(cur), prev && inbound(prev)),
-      people: tile(people, prev && store.people(where(r.previous))),
+      comments: tile(ruleId != null ? runs(cur) : n(cur, "received"), prev && (ruleId != null ? runs(prev) : n(prev, "received"))),
+      messages: tile(n(cur, "dm_in"), prev && n(prev, "dm_in")),
+      writers: tile(people(r.current, "inbox"), people(r.previous, "inbox")),
+      newContacts: tile(n(cur, "new_contact"), prev && n(prev, "new_contact")),
+      reach: tile(now_.reached, before?.reached),
       sent: tile(n(cur, "sent"), prev && n(prev, "sent")),
       dryRun: n(cur, "dry_run"),
-      rate: tile(deliveryRate(cur), prev && deliveryRate(prev), { points: true }),
+      seen: tile(now_.seen, before?.seen),
+      replyRate: tile(replyRate(now_), replyRate(before), { points: true }),
+      clickRate: tile(clickRate(now_), clickRate(before), { points: true }),
+      clickers: tile(now_.clicked, before?.clicked),
       failed: tile(n(cur, "failed") + n(cur, "expired"), prev && n(prev, "failed") + n(prev, "expired")),
-      clicks: tile(n(cur, "clicks"), prev && n(prev, "clicks")),
-      clickers: tile(n(cur, "clickers"), prev && n(prev, "clickers")),
-      // A lower bound: only read receipts count.
-      opened: tile(n(cur, "opened"), prev && n(prev, "opened")),
     },
-    chart: buckets(store.statDays(where(r.current)), r.current.from, r.current.to),
+    funnel: now_,
+    chart: buckets(chartRows(store.statDaysBy(where(r.current))), r.current.from, r.current.to),
   };
 }
 
-// The automations with most messages out in the period, then most comments in.
+// Each automation with what came of it in the period: people reached, how many of them saw it (at least), clicked
+// and wrote back. The ones with most people reached first, then most runs.
 export function topRules(store, { period, now, limit = 10 }) {
   const r = ranges(period, now, store.firstStatDay());
-  const out = (x) => (x.metrics.sent ?? 0) + (x.metrics.dry_run ?? 0);
-  return store
-    .statRules(r.current)
-    .sort((a, b) => out(b) - out(a) || (b.metrics.matched ?? 0) - (a.metrics.matched ?? 0) || a.rule.localeCompare(b.rule))
+  const people = store.peopleByRule(r.current);
+  // Figures kept under an automation's name alone (written before it had an id here) join that automation, when one
+  // with that name exists now. Their counts add up; their people may then be counted twice, at most.
+  const merged = new Map();
+  for (const x of store.statRules(r.current)) {
+    const id = x.ruleId > 0 ? x.ruleId : (store.ruleByName(x.rule)?.id ?? 0);
+    const key = id > 0 ? `id:${id}` : x.key;
+    const p = people[x.key] ?? {};
+    const had = merged.get(key);
+    if (!had) merged.set(key, { ...x, key, ruleId: id || x.ruleId, metrics: { ...x.metrics }, p: { ...p } });
+    else {
+      for (const [k, v] of Object.entries(x.metrics)) had.metrics[k] = (had.metrics[k] ?? 0) + v;
+      for (const [k, v] of Object.entries(p)) had.p[k] = (had.p[k] ?? 0) + v;
+      had.people += x.people;
+    }
+  }
+  return [...merged.values()]
+    .map(({ p, ...x }) => {
+      const reached = p.reached ?? 0;
+      return { ...x, runs: (x.metrics.matched ?? 0) + (x.metrics.repeat ?? 0), reached, seen: p.seen ?? 0, seenRate: share(p.seen ?? 0, reached), clicked: p.clicked ?? 0, clickRate: share(p.clicked ?? 0, p.linked ?? 0), linked: p.linked ?? 0 };
+    })
+    .sort((a, b) => b.reached - a.reached || b.runs - a.runs || a.rule.localeCompare(b.rule))
     .slice(0, limit);
 }
 
-// Comments in per trigger in the period, { trigger: n }.
+// Automation runs per trigger in the period, { trigger: n }: the comments that set one off. Messages written to the
+// inbox are not runs.
 export function byTrigger(store, { period, now }) {
   const r = ranges(period, now, store.firstStatDay());
-  return Object.fromEntries(Object.entries(store.statTriggers(r.current)).map(([k, m]) => [k, m.received ?? 0]));
+  return Object.fromEntries(
+    Object.entries(store.statTriggers(r.current))
+      .filter(([k]) => k !== "inbox")
+      .map(([k, m]) => [k, (m.matched ?? 0) + (m.repeat ?? 0)]),
+  );
 }

@@ -353,11 +353,22 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     return null;
   }
-  const showRules = (res, session, { page: asked = 1, ...extra } = {}, status = 200) => {
+  // The automations, with their runs and click rate over the last 30 days. Sorted by name in the database, a page
+  // at a time; by a figure, all of them sorted here and then cut into pages.
+  const SORTS = ["name", "runs", "clicks"];
+  const showRules = (res, session, { page: asked = 1, sort: wanted = "name", ...extra } = {}, status = 200) => {
+    const sort = SORTS.includes(wanted) ? wanted : "name";
     const total = store.ruleCount();
     const pages = pageCount(total, RULES_PER_PAGE);
     const n = pageNumber(asked, pages);
-    return page(res, status, rulesPage({ ...view(session), rules: store.rulesPage(RULES_PER_PAGE, (n - 1) * RULES_PER_PAGE), accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
+    const per30 = new Map(topRules(store, { period: "30", now: now(), limit: Infinity }).filter((r) => r.ruleId > 0).map((r) => [r.ruleId, r]));
+    let rules;
+    if (sort === "name") rules = store.rulesPage(RULES_PER_PAGE, (n - 1) * RULES_PER_PAGE);
+    else {
+      const key = (r) => (sort === "runs" ? (per30.get(r.id)?.runs ?? 0) : (per30.get(r.id)?.clickRate ?? -1));
+      rules = store.rules().sort((a, b) => key(b) - key(a) || a.name.localeCompare(b.name)).slice((n - 1) * RULES_PER_PAGE, n * RULES_PER_PAGE);
+    }
+    return page(res, status, rulesPage({ ...view(session), rules, figures: per30, sort, accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
   };
 
   // The rule form as text fields -> one rule ready for the store, or the errors to show next to each field.
@@ -455,7 +466,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return { ...r, current: current ? { id: current.id, name: current.name } : null };
       });
       const health = { queued: store.queued() + store.queuedReplies(), lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() };
-      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }));
+      const all = store.rules();
+      // The line above the figures: who is in the inbox, what is switched on, who is waiting for a reply right now.
+      const overview = { contacts: store.contactCount(), active: all.filter((r) => r.enabled).length, replyable: store.contactCount({ filter: "window", now: now() }) };
+      return page(
+        res,
+        200,
+        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }),
+      );
     }
 
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url) });
@@ -483,7 +501,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/accounts?m=accounts.removed`);
     }
 
-    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page") });
+    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort") });
     if (path === "/automations/new" && get) {
       const blank = { name: "", account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true }));
@@ -550,7 +568,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if (path === "/inbox" && get) {
       const p = url.searchParams;
-      const filters = { filter: ["all", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64) };
+      const filters = { filter: ["all", "window", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64), now: now() };
       const total = store.contactCount(filters);
       const pages = pageCount(total, INBOX_PER_PAGE);
       const n = pageNumber(p.get("page"), pages);
