@@ -27,8 +27,9 @@ export function loadConfig(env = process.env) {
     maxAttempts: int(env.MAX_ATTEMPTS, 12),
     // Comment text and usernames are kept this long for the panel's log.
     retentionDays: int(env.LOG_RETENTION_DAYS, 30),
-    // The panel is off without a password.
+    // The first user's password, and the way back in: a new value resets the password of PANEL_USERNAME.
     panelPassword: str(env.PANEL_PASSWORD),
+    panelUsername: str(env.PANEL_USERNAME).toLowerCase() || "admin",
     // true when a reverse proxy sets X-Forwarded-For, so the login limit counts per visitor.
     trustProxy: bool(env.TRUST_PROXY),
     notifyWebhookUrl: str(env.NOTIFY_WEBHOOK_URL),
@@ -56,6 +57,7 @@ export function loadConfig(env = process.env) {
   };
   if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");
+  if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(c.panelUsername)) throw new Error("PANEL_USERNAME: 3 to 32 of a-z, 0-9, dot, dash and underscore, starting with a letter or a digit");
   if (c.notifyWebhookUrl && !/^https?:\/\//i.test(c.notifyWebhookUrl)) throw new Error("NOTIFY_WEBHOOK_URL must start with http:// or https://");
   return c;
 }

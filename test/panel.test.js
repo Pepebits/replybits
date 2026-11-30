@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MAX_FAILS } from "../src/panel/auth.js";
 import { ACCOUNT, UNIFIED_TOKEN, commentPayload, makeApp } from "./helpers.js";
-import { PASSWORD, panel } from "./panel-helper.js";
+import { PASSWORD, adminId, panel } from "./panel-helper.js";
 
 const OTHER = "17841400000000002";
 
@@ -57,7 +57,7 @@ test("panel: the second step is off until the owner turns it on, and the panel s
   const back = await p.request("/panel/setup/cancel", { method: "POST", form: { csrf: p.field(setup, "csrf") } });
   assert.equal(back.location, "/panel/security");
   assert.equal((await p.request("/panel")).status, 200);
-  assert.equal(p.app.panel.auth.totp.enabled(), false);
+  assert.equal(p.app.panel.auth.totp.enabled(adminId(p)), false);
 
   p.dropCookie();
   const done = await p.login(); // signs in and turns it on
@@ -428,8 +428,8 @@ test("log: after the retention time a row goes, unless a waiting period, a repea
   assert.equal(store.insert({ commentId: "recent", userId: "x", mediaId: null }, "none", "queued", now), false);
 });
 
-test("store: the history keeps 180 days and at most 2000 entries", async () => {
-  const { openStore } = await import("../src/store.js");
+test("store: the history keeps 180 days, and a flood of noisy entries never pushes out the other changes", async () => {
+  const { openStore, EVENT_NOISY_MAX } = await import("../src/store.js");
   const store = openStore(":memory:");
   const DAY = 24 * 60 * 60 * 1000;
   const now = Date.UTC(2026, 10, 29);
@@ -437,10 +437,13 @@ test("store: the history keeps 180 days and at most 2000 entries", async () => {
   store.addEvent("settings.changed", { name: "month" }, null, now - 30 * DAY);
   for (let i = 0; i < 2100; i++) store.addEvent("auth.locked", {}, null, now - 1000);
   store.pruneEvents(now);
-  assert.equal(store.eventCount(), 2000);
-  store.pruneEvents(now, { max: 5000 });
   const all = store.events(5000);
+  assert.equal(all.filter((e) => e.kind === "auth.locked").length, EVENT_NOISY_MAX);
+  assert.ok(all.some((e) => e.args.name === "month"));
   assert.equal(all.some((e) => e.args.name === "old"), false);
+  for (let i = 0; i < 2100; i++) store.addEvent("settings.changed", { name: `n${i}` }, null, now);
+  store.pruneEvents(now);
+  assert.equal(store.events(5000).filter((e) => e.kind === "settings.changed").length, 2000);
   store.close();
 });
 

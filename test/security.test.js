@@ -14,7 +14,7 @@ import { base32Decode, base32Encode, codeAt, verify } from "../src/totp.js";
 import { qrMatrix, qrSvgPath } from "../src/qr.js";
 import { MAX_FAILS, hashPasswordSync, verifyPassword } from "../src/panel/auth.js";
 import { ACCOUNT, SECRET, UNIFIED_TOKEN, commentPayload, makeApp } from "./helpers.js";
-import { PASSWORD, panel } from "./panel-helper.js";
+import { PASSWORD, adminId, panel } from "./panel-helper.js";
 
 const KEY = "another-master-key-0123456789abcdefgh";
 const SECOND = { name: "tienda", app_id: "7654321", app_secret: "second-app-secret-0123456789", verify_token: "second-verify-token-01", login_config_id: "88888" };
@@ -153,7 +153,7 @@ test("security page: sessions are listed and closed one by one, and new recovery
   const keys = [...new Set([...page.matchAll(/\/panel\/security\/sessions\/([0-9a-f]{16})\/delete/g)].map((m) => m[1]))];
   assert.equal(keys.length, 2);
   assert.equal(page.includes(p.cookie().split("=")[1]), false); // the page never carries a session id
-  const mine = p.app.panel.auth.sessions().find((s) => s.lastSeen === Math.max(...p.app.panel.auth.sessions().map((x) => x.lastSeen))).key;
+  const mine = p.app.panel.auth.sessions(adminId(p)).find((s) => s.lastSeen === Math.max(...p.app.panel.auth.sessions(adminId(p)).map((x) => x.lastSeen))).key;
   await p.post(`/panel/security/sessions/${keys.find((k) => k !== mine)}/delete`);
   assert.equal((await p.request("/panel", { headers: { Cookie: first } })).status, 303);
   assert.equal((await p.request("/panel")).status, 200);
@@ -165,7 +165,7 @@ test("security page: sessions are listed and closed one by one, and new recovery
   const codes = [...fresh.text.matchAll(/<li>([0-9a-f]{5}-[0-9a-f]{5})<\/li>/g)].map((m) => m[1]);
   assert.equal(codes.length, 10);
   assert.equal(codes.includes(before), false);
-  assert.equal(p.app.panel.auth.totp.useRecoveryCode(before), false);
+  assert.equal(p.app.panel.auth.totp.useRecoveryCode(adminId(p), before), false);
   assert.equal(JSON.stringify(raw === null ? [] : p.app.store.events()).includes(codes[0]), false);
 });
 
@@ -181,12 +181,12 @@ test("security page: another authenticator app needs the password and a code, an
   const page = (await p.request("/panel/setup")).text;
   const next = page.match(/class="secret mono">([A-Z2-7 ]+)</)[1].replaceAll(" ", "");
   assert.notEqual(next, old);
-  assert.equal(p.app.panel.auth.totp.check(p.code()), true); // the old app, still
+  assert.equal(p.app.panel.auth.totp.check(adminId(p), p.code()), true); // the old app, still
   p.state.secret = next;
   const done = await p.request("/panel/setup", { method: "POST", form: { csrf: p.field(page, "csrf"), code: p.code() } });
   assert.equal(done.status, 200);
   p.state.secret = old;
-  assert.equal(p.app.panel.auth.totp.check(p.code()), false);
+  assert.equal(p.app.panel.auth.totp.check(adminId(p), p.code()), false);
   assert.ok(p.app.store.events().some((e) => e.kind === "auth.totp_replaced"));
 });
 
@@ -202,17 +202,27 @@ test("failed sign-ins lock the visitor, the lock survives a restart, and wrong c
   p.app.server.close();
   p.app.store.close();
 
+  // A new process, the same lock: the password still passes, that user's code step does not.
   const again = await panel(t, { dbPath: path, start: p.app.clock.t });
-  assert.equal((await again.password()).status, 429); // a new process, the same lock
+  again.state.secret = p.state.secret;
+  assert.equal((await again.password()).location, "/panel/login/code");
+  const codePage = (await again.request("/panel/login/code")).text;
+  assert.equal((await again.request("/panel/login/code", { method: "POST", form: { csrf: again.field(codePage, "csrf"), code: again.code() } })).status, 429);
   again.app.clock.t += 15 * 60_000 + 1;
-  assert.equal((await again.password()).status, 303);
-  // The second lock of the same visitor lasts an hour.
   again.dropCookie();
-  for (let i = 0; i < MAX_FAILS; i++) await again.password("wrong-password-" + i);
-  again.app.clock.t += 15 * 60_000 + 1;
+  await again.password();
+  const fresh = (await again.request("/panel/login/code")).text;
+  assert.equal((await again.request("/panel/login/code", { method: "POST", form: { csrf: again.field(fresh, "csrf"), code: again.code() } })).location, "/panel");
+  // Wrong passwords for that name from this visitor: 15 minutes, and the second time an hour.
+  for (let round = 0; round < 2; round++) {
+    again.dropCookie();
+    for (let i = 0; i < MAX_FAILS; i++) await again.password("wrong-password-" + i);
+    assert.equal((await again.password()).status, 429);
+    again.app.clock.t += 15 * 60_000 + 1;
+  }
   assert.equal((await again.password()).status, 429);
   again.app.clock.t += 45 * 60_000;
-  assert.equal((await again.password()).status, 303);
+  assert.equal((await again.password()).location, "/panel/login/code");
   assert.ok(again.app.store.events().filter((e) => e.kind === "auth.locked").length >= 2);
 });
 
@@ -573,11 +583,11 @@ test("turning the second step off takes the password and a code, and is written 
   await p.login();
   assert.equal((await p.post("/panel/security/two-step/off", { password: PASSWORD, code: "000000" })).status, 422);
   assert.equal((await p.post("/panel/security/two-step/off", { password: "wrong-wrong-wrong", code: p.code() })).status, 422);
-  assert.equal(p.app.panel.auth.totp.enabled(), true);
+  assert.equal(p.app.panel.auth.totp.enabled(adminId(p)), true);
   const off = await p.post("/panel/security/two-step/off", { password: PASSWORD, code: p.code() });
   assert.equal(off.location, "/panel/security?m=security.off");
   assert.equal((await p.request("/panel")).status, 200); // the session that asked stays
-  assert.equal(p.app.panel.auth.totp.useRecoveryCode(p.state.recovery[0]), false);
+  assert.equal(p.app.panel.auth.totp.useRecoveryCode(adminId(p), p.state.recovery[0]), false);
   assert.ok(p.app.store.events().some((e) => e.kind === "auth.totp_disabled"));
   p.dropCookie();
   assert.equal((await p.password()).location, "/panel"); // password alone again

@@ -4,7 +4,8 @@ import { strings, fill } from "./strings.js";
 import { WORDMARK } from "./wordmark.js";
 import { iconSvg } from "./icons.js";
 import { pageWindow } from "./paging.js";
-import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX } from "../store.js";
+import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX } from "../store.js";
+import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
@@ -34,6 +35,7 @@ const when = (ms) => (ms ? html`<time datetime="${new Date(Number(ms)).toISOStri
 const accountName = (a) => (a?.username ? `@${a.username}` : a?.id === PENDING_ID ? t.accounts.pendingId : (a?.id ?? ""));
 const badge = (kind, label) => html`<span class="badge badge-${kind}">${label}</span>`;
 const statusBadge = (s) => badge(s, t.status[s] ?? s);
+const roleBadge = (role) => badge(role === "admin" ? "admin" : "editor", t.users.roles[role] ?? role);
 const csrfField = (csrf) => html`<input type="hidden" name="csrf" value="${csrf}">`;
 const icon = (name, size) => raw(iconSvg(name, size));
 // A card's footer strip: its actions at the right, the main one last; `note` sits at the left.
@@ -73,8 +75,11 @@ const browser = (ua) => {
 };
 
 // `bare` is a signed-in step that is not the panel yet: no menu, only a way out.
-function page({ title, body, nav = null, csrf = null, dryRun = false, flash = null, error = null, narrow = false, bare = false }) {
-  const link = (key, href) => html`<li><a href="${href}"${nav === key ? raw(' aria-current="page"') : ""}>${icon(key)}<span>${t.nav[key]}</span></a></li>`;
+// `me` is the signed-in user ({ username, role }): the menu shows only what that role can open. The server checks
+// it again on every request; hiding a link is only for the eye.
+function page({ title, body, nav = null, csrf = null, dryRun = false, me = null, flash = null, error = null, narrow = false, bare = false }) {
+  const admin = me?.role === "admin";
+  const link = (key, href, adminOnly = false) => (adminOnly && !admin ? "" : html`<li><a href="${href}"${nav === key ? raw(' aria-current="page"') : ""}>${icon(key)}<span>${t.nav[key]}</span></a></li>`);
   return html`<!doctype html>
 <html lang="${t.lang}">
 <head>
@@ -96,9 +101,9 @@ function page({ title, body, nav = null, csrf = null, dryRun = false, flash = nu
 ${
   csrf && !bare
     ? html`<nav aria-label="${t.nav.label}"><ul>
-${link("home", BASE)}${link("accounts", `${BASE}/accounts`)}${link("rules", `${BASE}/rules`)}${link("log", `${BASE}/log`)}${link("simulator", `${BASE}/simulator`)}${link("settings", `${BASE}/settings`)}${link("security", `${BASE}/security`)}
+${link("home", BASE)}${link("accounts", `${BASE}/accounts`, true)}${link("rules", `${BASE}/rules`)}${link("log", `${BASE}/log`)}${link("simulator", `${BASE}/simulator`)}${link("settings", `${BASE}/settings`, true)}${link("users", `${BASE}/users`, true)}${link("security", `${BASE}/security`)}
 </ul></nav>
-<form class="logout" method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn">${t.nav.logout}</button></form>`
+<div class="logout">${me ? html`<p class="whoami"><span class="sr-only">${t.nav.signedInAs} </span><strong>${me.username}</strong> ${roleBadge(me.role)}</p>` : ""}<form method="post" action="${BASE}/logout">${csrfField(csrf)}<button type="submit" class="btn">${t.nav.logout}</button></form></div>`
     : ""
 }
 </header>
@@ -106,7 +111,7 @@ ${link("home", BASE)}${link("accounts", `${BASE}/accounts`)}${link("rules", `${B
 <main id="main">
 <div class="topbar"><h1>${title}</h1>${csrf && !bare ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
 <div class="content">
-${dryRun && csrf && !bare ? html`<p class="notice notice-warn">${t.dryRun.note}</p>` : ""}
+${dryRun && csrf && !bare ? html`<p class="notice notice-warn">${admin ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
 ${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
 ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
 ${body}
@@ -124,7 +129,8 @@ ${body}
 
 // ---------- pages without a session ----------
 
-export const loginPage = ({ formToken, error = null }) =>
+// The name comes back after a failed attempt, so only the password is typed again.
+export const loginPage = ({ formToken, error = null, username = "" }) =>
   page({
     title: t.login.title,
     narrow: true,
@@ -132,8 +138,12 @@ export const loginPage = ({ formToken, error = null }) =>
     body: html`<form method="post" action="${BASE}/login" class="card form">
 <input type="hidden" name="form" value="${formToken}">
 <div class="field">
+<label for="username">${t.login.username}</label>
+<input type="text" id="username" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required maxlength="64" enterkeyhint="next" value="${username}"${attr("autofocus", !username)}>
+</div>
+<div class="field">
 <label for="password">${t.login.password}</label>
-<input type="password" id="password" name="password" autocomplete="current-password" required autofocus enterkeyhint="go">
+<input type="password" id="password" name="password" autocomplete="current-password" required enterkeyhint="go"${attr("autofocus", Boolean(username))}>
 </div>
 ${foot(html`<button type="submit" class="btn btn-primary">${t.login.submit}</button>`)}
 </form>`,
@@ -207,14 +217,38 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.setup.submit}</but
 <form method="post" action="${BASE}/setup/cancel" class="way-out">${csrfField(csrf)}<button type="submit" class="btn">${t.setup.cancel}</button></form>`,
   });
 
+// A password somebody else chose (the first one, or one an administrator set) is replaced before the panel opens.
+// The name goes with the form, hidden, so a password manager saves the new password under the right user.
+export const forcedPasswordPage = ({ csrf, username, error = null, errors = {} }) =>
+  page({
+    title: t.forced.title,
+    narrow: true,
+    bare: true,
+    csrf,
+    error,
+    body: html`<form method="post" action="${BASE}/password" class="card form">
+${csrfField(csrf)}
+<p id="forced-intro">${t.forced.intro}</p>
+<input type="text" name="username" value="${username}" autocomplete="username" hidden>
+<div class="field">
+<label for="new">${t.security.new}</label>
+<input type="password" id="new" name="new" autocomplete="new-password" minlength="${PASSWORD_MIN}" maxlength="256" required autofocus aria-describedby="new-hint${errors.new ? " err-new" : ""}"${errors.new ? raw(' aria-invalid="true"') : ""}>
+<span id="new-hint" class="hint">${fill(t.users.passwordHint, { min: PASSWORD_MIN })}</span>${errors.new ? html`<span id="err-new" class="field-error">${errors.new}</span>` : ""}
+</div>
+${foot(html`<button type="submit" class="btn btn-primary">${t.forced.submit}</button>`)}
+</form>
+${wayOut(csrf)}`,
+  });
+
 // Right after the second step is set up there is a new session and no menu yet (`first`).
-export const recoveryCodesPage = ({ csrf = null, dryRun = false, codes, first = false }) =>
+export const recoveryCodesPage = ({ csrf = null, dryRun = false, me = null, codes, first = false }) =>
   page({
     title: t.recovery.title,
     narrow: first,
     nav: first ? null : "security",
     csrf,
     dryRun,
+    me,
     body: html`<div class="card">
 <p>${t.recovery.intro}${first ? "" : ` ${t.recovery.replaced}`}</p>
 <ul class="codes mono" aria-label="${t.recovery.caption}">${codes.map((c) => html`<li>${c}</li>`)}</ul>
@@ -316,11 +350,25 @@ ${input({ id: "off-code", name: "code", label: t.security.code, error: errors.of
     nav: "settings",
     action: `${BASE}/settings/behaviour`,
     back: `${BASE}/settings#behaviour`,
-    title: fill(t.settings.behaviour.retentionAsk, { to }),
-    body: fill(n === 1 ? t.settings.behaviour.retentionAskOne : t.settings.behaviour.retentionAskMany, { n, to }),
+    title: fill(t.settings.behaviour.retentionAsk, { days: dayCount(to) }),
+    body: fill(n === 1 ? t.settings.behaviour.retentionAskOne : t.settings.behaviour.retentionAskMany, { n, days: dayCount(to) }),
     confirm: t.settings.behaviour.retentionConfirm,
     hidden: { dryRun: typed.dryRun ?? "", hourlyBudget: typed.hourlyBudget ?? "", retentionDays: typed.retentionDays ?? "", confirm: "1" },
   }),
+  // An administrator acting on another user: the acting administrator's own password (and code, when their second
+  // step is on) goes with the answer. `meTotp`: whether to ask for the code. `errors.me`: the re-entry was wrong.
+  userRole: (u, meTotp, errors = {}) =>
+    userAsk(u, "role", meTotp, errors, html`<div class="field">
+<label for="role-new-${u.id}">${t.users.roleNew}</label>
+<select id="role-new-${u.id}" name="role">${ROLE_LIST.map((r) => html`<option value="${r}"${attr("selected", r !== u.role)}>${t.users.roles[r]}</option>`)}</select>
+</div>`),
+  userPassword: (u, meTotp, errors = {}) =>
+    userAsk(u, "password", meTotp, errors, html`${input({ id: `pw-new-${u.id}`, name: "new", label: fill(t.users.passwordNew, { name: u.username }), type: "password", hint: fill(t.users.passwordHint, { min: PASSWORD_MIN }), error: errors.new, extra: ` autocomplete="new-password" minlength="${PASSWORD_MIN}" maxlength="256"`, required: true })}
+${input({ id: `pw-confirm-${u.id}`, name: "confirm", label: t.users.confirm, type: "password", error: errors.confirm, extra: ` autocomplete="new-password" minlength="${PASSWORD_MIN}" maxlength="256"`, required: true })}`),
+  userTwoStep: (u, meTotp, errors = {}) => userAsk(u, "two-step", meTotp, errors),
+  userDelete: (u, meTotp, errors = {}) => userAsk(u, "delete", meTotp, errors),
+  userDisable: (u, meTotp, errors = {}) => userAsk(u, "disable", meTotp, errors),
+  userEnable: (u, meTotp, errors = {}) => userAsk(u, "enable", meTotp, errors),
   dryRunOff: (values) => ({
     id: "dry-run-off",
     nav: "settings",
@@ -333,6 +381,38 @@ ${input({ id: "off-code", name: "code", label: t.security.code, error: errors.of
     hidden: { dryRun: "", hourlyBudget: values.hourlyBudget?.value ?? "", retentionDays: values.retentionDays?.value ?? "" },
   }),
 };
+
+const dayCount = (n) => (Number(n) === 1 ? t.settings.behaviour.oneDay : fill(t.settings.behaviour.manyDays, { n }));
+const ROLE_LIST = ["admin", "editor"];
+const USER_ASK = {
+  role: { title: "roleAsk", body: "roleBody", confirm: "roleConfirm" },
+  password: { title: "passwordAsk", body: "passwordBody", confirm: "passwordConfirm" },
+  "two-step": { title: "twoStepAsk", body: "twoStepBody", confirm: "twoStepConfirm" },
+  delete: { title: "deleteAsk", body: "deleteBody", confirm: "deleteConfirm" },
+  disable: { title: "disableAsk", body: "disableBody", confirm: "disableConfirm" },
+  enable: { title: "enableAsk", body: "enableBody", confirm: "enableConfirm" },
+};
+// The acting administrator's own password (and code), in a block of its own: it is not the user's.
+const proveIt = (id, meTotp, errors = {}) => html`<fieldset class="prove">
+<legend>${t.users.proveTitle}</legend>
+${input({ id: `${id}-me`, name: "me_password", label: t.users.me, type: "password", error: errors.me, extra: ' autocomplete="current-password"', required: true })}
+${meTotp ? input({ id: `${id}-code`, name: "me_code", label: t.users.meCode, extra: CODE, required: true }) : ""}
+</fieldset>`;
+function userAsk(u, kind, meTotp, errors, fields = "") {
+  const id = `user-${kind}-${u.id}`;
+  const w = USER_ASK[kind];
+  return {
+    id,
+    nav: "users",
+    action: `${BASE}/users/${u.id}/${kind}`,
+    back: `${BASE}/users/${u.id}`,
+    title: fill(t.users[w.title], { name: u.username }),
+    body: t.users[w.body],
+    confirm: t.users[w.confirm],
+    fields: html`${fields}
+${proveIt(id, meTotp, errors)}`,
+  };
+}
 
 // The form that does it. In the dialog, Cancel closes it and has the first focus; on the page, it goes back.
 function askForm(a, csrf, inDialog) {
@@ -365,8 +445,8 @@ function askTrigger(a, { label, iconName = null, row = null, cls = "btn btn-dang
 }
 
 // The same question as a page of its own.
-export function confirmPage({ csrf, dryRun, ask, error = null }) {
-  return page({ title: ask.title, nav: ask.nav, csrf, dryRun, error, body: html`<div class="card card-danger ask-page">${askForm(ask, csrf, false)}</div>` });
+export function confirmPage({ csrf, dryRun, me = null, ask, error = null }) {
+  return page({ title: ask.title, nav: ask.nav, csrf, dryRun, me, error, body: html`<div class="card card-danger ask-page">${askForm(ask, csrf, false)}</div>` });
 }
 
 // The share of the draws each message gets, from the weights: [3, 1] -> [75, 25].
@@ -428,22 +508,9 @@ const period = (days) => (Number(days) === 1 ? t.period.one : fill(t.period.many
 
 // ---------- signed-in pages ----------
 
-export function homePage({ csrf, dryRun, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications, days = 30 }) {
-  const tile = (label, n, hint, kind = "") => html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${n}</span><span class="hint">${hint}</span></dd></div>`;
-  return page({
-    title: t.home.title,
-    nav: "home",
-    csrf,
-    dryRun,
-    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/security#two-step">${t.security.twoOffLink}</a></p>`}<p class="muted">${period(days)}</p>
-<dl class="stats">
-${tile(t.home.comments, counts.comments, t.home.commentsHint)}
-${tile(t.home.sent, counts.sent, dryRun && counts.dryRun ? fill(t.home.sentDry, { n: counts.dryRun }) : t.home.sentHint, "stat-sent")}
-${tile(t.home.failed, counts.failed, t.home.failedHint, counts.failed ? "stat-failed" : "")}
-${tile(t.home.queued, counts.queued, t.home.queuedHint)}
-</dl>
-<p class="muted">${lastWebhook ? raw(fill(esc(t.home.lastWebhook), { when: when(lastWebhook) })) : t.home.noWebhook}${pendingNotifications ? html` · ${fill(t.home.notifications, { n: pendingNotifications })}` : ""}</p>
-<section aria-labelledby="h-accounts">
+export function homePage({ csrf, dryRun, me = null, twoStep = true, counts, accounts, recent, lastWebhook, pendingNotifications, days = 30 }) {
+  // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
+  const accountTiles = () => html`<section aria-labelledby="h-accounts">
 <h2 id="h-accounts">${t.home.accounts}</h2>
 ${
   accounts.length
@@ -454,7 +521,23 @@ ${
       )}</ul>`
     : html`<p class="empty">${t.home.noAccounts} <a href="${BASE}/accounts#connect">${t.home.connect}</a></p>`
 }
-</section>
+</section>`;
+  const tile = (label, n, hint, kind = "") => html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${n}</span><span class="hint">${hint}</span></dd></div>`;
+  return page({
+    title: t.home.title,
+    nav: "home",
+    csrf,
+    dryRun,
+    me,
+    body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/security#two-step">${t.security.twoOffLink}</a></p>`}<p class="muted">${period(days)}</p>
+<dl class="stats">
+${tile(t.home.comments, counts.comments, t.home.commentsHint)}
+${tile(t.home.sent, counts.sent, dryRun && counts.dryRun ? fill(t.home.sentDry, { n: counts.dryRun }) : t.home.sentHint, "stat-sent")}
+${tile(t.home.failed, counts.failed, t.home.failedHint, counts.failed ? "stat-failed" : "")}
+${tile(t.home.queued, counts.queued, t.home.queuedHint)}
+</dl>
+<p class="muted">${lastWebhook ? raw(fill(esc(t.home.lastWebhook), { when: when(lastWebhook) })) : t.home.noWebhook}${pendingNotifications ? html` · ${fill(t.home.notifications, { n: pendingNotifications })}` : ""}</p>
+${me?.role === "admin" ? accountTiles() : ""}
 <section aria-labelledby="h-recent">
 <h2 id="h-recent">${t.home.recent}</h2>
 ${logTable(recent, accounts, "cap-recent")}
@@ -463,7 +546,7 @@ ${logTable(recent, accounts, "cap-recent")}
   });
 }
 
-export function accountsPage({ csrf, dryRun, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
+export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
   const ready = links.filter((l) => l.url);
   const rows = accounts.map((a) => [
     cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
@@ -483,6 +566,7 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
     nav: "accounts",
     csrf,
     dryRun,
+    me,
     flash,
     error,
     body: html`${
@@ -529,7 +613,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.accounts.pasteSubm
 const ruleSwitch = (r, csrf) =>
   html`<form method="post" action="${BASE}/rules/${r.id}/toggle" class="switch-form">${csrfField(csrf)}<button type="submit" class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">${r.enabled ? t.rules.on : t.rules.off}</span><span class="sr-only">${fill(t.rules.switchName, { name: r.name })}</span></button></form>`;
 
-export function rulesPage({ csrf, dryRun, rules, accounts, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
+export function rulesPage({ csrf, dryRun, me = null, rules, accounts, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const who = (r) => (r.account_id == null ? t.rules.allAccounts : byId.has(r.account_id) ? accountName(byId.get(r.account_id)) : fill(t.rules.goneAccount, { id: r.account_id }));
   return page({
@@ -537,6 +621,7 @@ export function rulesPage({ csrf, dryRun, rules, accounts, flash = null, error =
     nav: "rules",
     csrf,
     dryRun,
+    me,
     flash,
     error,
     body: html`<p><a class="btn btn-primary" href="${BASE}/rules/new">${t.rules.new}</a></p>
@@ -582,7 +667,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.rules.importSubmit
   });
 }
 
-export function ruleFormPage({ csrf, dryRun, rule, accounts, errors = {}, isNew }) {
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -594,6 +679,7 @@ export function ruleFormPage({ csrf, dryRun, rule, accounts, errors = {}, isNew 
     nav: "rules",
     csrf,
     dryRun,
+    me,
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
     body: html`<form method="post" action="${isNew ? `${BASE}/rules` : `${BASE}/rules/${rule.id}`}" class="card form">
 ${csrfField(csrf)}
@@ -634,7 +720,7 @@ ${foot(html`<a class="btn" href="${BASE}/rules">${t.rules.cancel}</a>
   });
 }
 
-export function logPage({ csrf, dryRun, rows, total, page: n, pages, per = 50, filters, accounts, ruleNames, days = 30 }) {
+export function logPage({ csrf, dryRun, me = null, rows, total, page: n, pages, per = 50, filters, accounts, ruleNames, days = 30 }) {
   const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
   const qs = (p) => {
     const u = new URLSearchParams();
@@ -647,6 +733,7 @@ export function logPage({ csrf, dryRun, rows, total, page: n, pages, per = 50, f
     nav: "log",
     csrf,
     dryRun,
+    me,
     body: html`<search>
 <form method="get" action="${BASE}/log" class="filters" aria-label="${t.log.filters}">
 <div class="field"><label for="f-account">${t.log.account}</label>
@@ -672,7 +759,7 @@ function draws(list) {
   return html`<ul class="draws">${list.map((v, i) => html`<li><p class="bubble">${v.text}</p>${list.length > 1 ? html`<span class="hint">${fill(t.rules.chance, { pct: pct[i] })}</span>` : ""}</li>`)}</ul>`;
 }
 
-export function simulatorPage({ csrf, dryRun, accounts, input = {}, result = null }) {
+export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null }) {
   const s = t.simulator;
   const outcome = () => {
     if (!result) return "";
@@ -695,6 +782,7 @@ ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.leng
     nav: "simulator",
     csrf,
     dryRun,
+    me,
     body: html`<p>${s.intro}</p>
 <form method="post" action="${BASE}/simulator" class="card form">
 ${csrfField(csrf)}
@@ -746,7 +834,7 @@ function secretInput({ id, label, state, hint = "", error = null, ask = null }) 
   }`;
 }
 
-export function settingsPage({ csrf, dryRun, values, apps, keySource, webhookUrl, reporting, errors = {}, typed = {}, flash = null, error = null }) {
+export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, values, apps, keySource, webhookUrl, reporting, errors = {}, typed = {}, flash = null, error = null }) {
   const v = (key) => typed[key] ?? values[key].value ?? "";
   const s = t.settings;
   const dryOn = Boolean(values.dryRun.value);
@@ -767,9 +855,10 @@ ${askDialog(asks.removeApp(a), csrf)}`,
     nav: "settings",
     csrf,
     dryRun,
+    me,
     flash,
     error,
-    body: html`<section id="dry-run" class="card">
+    body: html`${proxyWarning ? html`<p class="notice notice-error" role="alert">${s.proxyWarning}</p>` : ""}<section id="dry-run" class="card">
 <h2 class="with-icon">${titled("simulator", s.behaviour.dryRun, html` ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${dryOn ? s.behaviour.dryRunOn : s.behaviour.dryRunOff}</p>
 ${foot(
@@ -836,7 +925,7 @@ ${clear.errorDsn ? askDialog(clear.errorDsn, csrf) : ""}
   });
 }
 
-export function appFormPage({ csrf, dryRun, app, errors = {}, isNew, webhookUrl, callbackUrl }) {
+export function appFormPage({ csrf, dryRun, me = null, app, errors = {}, isNew, webhookUrl, callbackUrl }) {
   const a = t.apps;
   const keep = isNew ? "" : ` ${t.settings.secretKeep}`;
   return page({
@@ -844,6 +933,7 @@ export function appFormPage({ csrf, dryRun, app, errors = {}, isNew, webhookUrl,
     nav: "settings",
     csrf,
     dryRun,
+    me,
     error: Object.keys(errors).length ? t.settings.notSaved : null,
     body: html`<form method="post" action="${isNew ? `${BASE}/settings/apps` : `${BASE}/settings/apps/${app.id}`}" class="card form">
 ${csrfField(csrf)}
@@ -861,7 +951,7 @@ ${foot(html`<a class="btn" href="${BASE}/settings#apps">${a.back}</a>
 
 const CODE = ' class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7"';
 
-export function securityPage({ csrf, dryRun, twoStep = true, sessions, currentKey, recoveryLeft, events, eventPage = 1, eventPages = 1, eventTotal = events.length, eventsPer = 25, errors = {}, flash = null, error = null }) {
+export function securityPage({ csrf, dryRun, me = null, twoStep = true, sessions, currentKey, recoveryLeft, events, eventPage = 1, eventPages = 1, eventTotal = events.length, eventsPer = 25, errors = {}, flash = null, error = null }) {
   const s = t.security;
   const sessionRows = sessions.map((x) => [
     cell(html`${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}`, "mono"),
@@ -873,11 +963,33 @@ ${askDialog(asks.closeSession(x.key, x.key === currentKey), csrf)}`, ACTIONS),
   ]);
   const recovery = asks.newRecovery();
   const off = asks.twoStepOff();
+  // The install-wide history, for administrators only: an editor does not see what others did.
+  const historyCard = () => html`<section id="history" class="card">
+<h2 id="h-history" class="with-icon">${titled("history", s.historyTitle)}</h2>
+<p class="hint">${fill(s.historyNote, { days: EVENT_DAYS, max: EVENT_MAX, noisy: EVENT_NOISY_MAX })}</p>
+${
+  events.length
+    ? dataTable({
+        id: "cap-history",
+        caption: s.historyTitle,
+        cols: [s.when, s.who, s.what, s.from],
+        rows: events.map((e) => [
+          cell(when(e.at), "nowrap"),
+          cell(e.username ?? html`<span class="muted">${e.ip ? s.nobody : s.system}</span>`),
+          cell(fill(t.events[e.kind] ?? e.kind, e.args)),
+          cell(e.ip ?? html`<span class="muted">${s.system}</span>`, "mono"),
+        ]),
+      })
+    : html`<p class="empty">${s.historyNone}</p>`
+}
+${pager({ label: s.historyPages, page: eventPage, pages: eventPages, total: eventTotal, per: eventsPer, href: (k) => `${BASE}/security${k > 1 ? `?h=${k}` : ""}#history` })}
+</section>`;
   return page({
     title: s.title,
     nav: "security",
     csrf,
     dryRun,
+    me,
     flash,
     error,
     body: html`<section id="password" class="card">
@@ -944,20 +1056,119 @@ ${dataTable({ id: "cap-sessions", caption: s.sessionsTitle, cols: [s.sessionFrom
 ${sessions.length > 1 ? html`${foot(askTrigger(asks.closeOthers(), { label: s.closeOthers }))}${askDialog(asks.closeOthers(), csrf)}` : ""}
 </section>
 
-<section id="history" class="card">
-<h2 id="h-history" class="with-icon">${titled("history", s.historyTitle)}</h2>
-<p class="hint">${fill(s.historyNote, { days: EVENT_DAYS, max: EVENT_MAX })}</p>
-${
-  events.length
-    ? dataTable({
-        id: "cap-history",
-        caption: s.historyTitle,
-        cols: [s.when, s.what, s.from],
-        rows: events.map((e) => [cell(when(e.at), "nowrap"), cell(fill(t.events[e.kind] ?? e.kind, e.args)), cell(e.ip ?? html`<span class="muted">${s.system}</span>`, "mono")]),
-      })
-    : html`<p class="empty">${s.historyNone}</p>`
+${me?.role === "admin" ? historyCard() : ""}`,
+  });
 }
-${pager({ label: s.historyPages, page: eventPage, pages: eventPages, total: eventTotal, per: eventsPer, href: (k) => `${BASE}/security${k > 1 ? `?h=${k}` : ""}#history` })}
+
+
+// ---------- users ----------
+
+export function usersPage({ csrf, dryRun, me = null, meTotp = false, users, page: n = 1, pages = 1, total = users.length, per = 50, typed = {}, errors = {}, flash = null, error = null }) {
+  const u = t.users;
+  const rows = users.map((x) => [
+    cell(html`<a href="${BASE}/users/${x.id}">${x.username}</a>${x.id === me?.id ? html` <span class="muted">(${u.you})</span>` : ""}`, "", true),
+    cell(roleBadge(x.role)),
+    cell(x.totp_secret ? badge("on", u.on) : badge("off", u.off)),
+    cell(x.disabled ? badge("failed", u.disabled) : badge("on", u.active)),
+    cell(when(x.last_login), "nowrap"),
+    cell(x.sessions),
+    cell(html`<div class="row-actions"><a class="btn btn-icon" href="${BASE}/users/${x.id}">${btnContent(u.manage, "edit", x.username)}</a></div>`, ACTIONS),
+  ]);
+  return page({
+    title: u.title,
+    nav: "users",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    body: html`<p>${u.intro}</p>
+${dataTable({ id: "cap-users", caption: u.title, cols: [u.username, u.role, u.twoStep, u.state, u.lastLogin, u.sessions, u.actions], rows })}
+${pager({ label: u.pages, page: n, pages, total, per, href: (k) => `${BASE}/users${k > 1 ? `?page=${k}` : ""}` })}
+<section id="add" class="card">
+<h2 class="with-icon">${titled("users", u.addTitle)}</h2>
+<p>${u.addIntro}</p>
+<form method="post" action="${BASE}/users" class="form">
+${csrfField(csrf)}
+${input({ id: "username", label: u.username, value: typed.username ?? "", hint: u.usernameHint, error: errors.username, extra: ' autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32"', required: true })}
+<div class="field">
+<label for="role">${u.role}</label>
+<select id="role" name="role">${ROLE_LIST.map((r) => html`<option value="${r}"${attr("selected", (typed.role ?? "editor") === r)}>${u.roles[r]}</option>`)}</select>
+</div>
+${input({ id: "password", label: u.password, type: "password", hint: fill(u.passwordHint, { min: PASSWORD_MIN }), error: errors.password, extra: ` autocomplete="new-password" minlength="${PASSWORD_MIN}" maxlength="256"`, required: true })}
+${input({ id: "confirm", label: u.confirm, type: "password", error: errors.confirm, extra: ` autocomplete="new-password" minlength="${PASSWORD_MIN}" maxlength="256"`, required: true })}
+${proveIt("add", meTotp, errors)}
+${foot(html`<button type="submit" class="btn btn-primary">${u.add}</button>`)}
+</form>
+</section>`,
+  });
+}
+
+// One user, and what an administrator can do to them. Their own password and second step are not here when it is
+// the administrator's own account: those go through Seguridad, with the current password.
+export function userPage({ csrf, dryRun, me = null, user: x, meTotp = false, sessions = 0, now = Date.now(), flash = null, error = null }) {
+  const u = t.users;
+  const self = x.id === me?.id;
+  const role = asks.userRole(x, meTotp);
+  const pw = asks.userPassword(x, meTotp);
+  const two = asks.userTwoStep(x, meTotp);
+  const del = asks.userDelete(x, meTotp);
+  const dis = asks.userDisable(x, meTotp);
+  const ena = asks.userEnable(x, meTotp);
+  return page({
+    title: x.username,
+    nav: "users",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    body: html`<section class="card">
+<h2 class="with-icon">${titled("users", x.username, html` ${roleBadge(x.role)}${x.disabled ? html` ${badge("failed", u.disabled)}` : ""}`)}</h2>
+<dl class="facts">
+<div><dt>${u.lastLogin}</dt><dd>${when(x.last_login)}</dd></div>
+<div><dt>${u.sessions}</dt><dd>${sessions}</dd></div>
+<div><dt>${u.twoStep}</dt><dd>${x.totp_secret ? u.on : u.off}</dd></div>
+</dl>
+${self ? html`<p class="notice notice-warn">${u.youNote}</p>` : ""}
+</section>
+
+<section id="role" class="card">
+<h2 class="with-icon">${titled("shield", u.roleTitle)}</h2>
+<p>${u.roleText[x.role]}</p>
+${foot(askTrigger(role, { label: u.roleOpen, cls: "btn" }))}
+${askDialog(role, csrf)}
+</section>
+${
+  self
+    ? ""
+    : html`<div class="group-grid">
+<section id="password" class="card">
+<h2 class="with-icon">${titled("key", u.passwordTitle)}</h2>
+<p>${u.passwordIntro}</p>
+${x.must_change ? html`<p class="notice notice-warn">${x.must_change_until != null && x.must_change_until < now ? u.firstExpired : raw(fill(esc(u.firstPending), { when: when(x.must_change_until) }))}</p>` : ""}
+${foot(askTrigger(pw, { label: u.passwordOpen }))}
+${askDialog(pw, csrf)}
+</section>
+<section id="two-step" class="card">
+<h2 class="with-icon">${titled("ticket", u.twoStepTitle)}</h2>
+<p>${x.totp_secret ? u.twoStepOnText : u.twoStepOffText}</p>
+${x.totp_secret ? html`${foot(askTrigger(two, { label: u.twoStepOpen }))}${askDialog(two, csrf)}` : ""}
+</section>
+</div>`
+}
+<section id="state" class="card">
+<h2 class="with-icon">${titled("lock", u.stateTitle)}</h2>
+<p>${x.disabled ? u.stateOffText : u.stateOnText}</p>
+${foot(x.disabled ? askTrigger(ena, { label: u.enableOpen, cls: "btn btn-primary" }) : askTrigger(dis, { label: u.disableOpen }))}
+${askDialog(x.disabled ? ena : dis, csrf)}
+</section>
+
+<section id="delete" class="card card-danger">
+<h2 class="with-icon">${titled("danger", u.deleteTitle)}</h2>
+<p>${u.deleteIntro}</p>
+${foot(askTrigger(del, { label: u.deleteOpen }))}
+${askDialog(del, csrf)}
 </section>`,
   });
 }

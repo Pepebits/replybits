@@ -9,7 +9,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Keyword rules.** A rule has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
 - **Several messages per rule.** Give a rule more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. A rule applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
-- **A web panel** behind a password and, when you turn it on, a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, kept for the days you choose, four numbers over those days (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
+- **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, rules, a log of comments and decisions with filters, kept for the days you choose, four numbers over those days (comments, replies sent, failures, queue), a simulator that runs a comment you type through the rules without sending anything, and the settings.
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
@@ -70,7 +70,8 @@ Two kinds of values. Secrets are never logged.
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `PUBLIC_URL` | | The public address of the service, without a trailing slash |
-| `PANEL_PASSWORD` | | The panel's first password, 12 characters or more. Without it (and without a password already set) the panel is off. See [Signing in](#signing-in) |
+| `PANEL_PASSWORD` | | The first user's password, 12 characters or more. Without it (and without a user already there) the panel is off. A new value later resets the password of `PANEL_USERNAME`. See [Signing in](#signing-in) |
+| `PANEL_USERNAME` | `admin` | The user `PANEL_PASSWORD` is for: created as an administrator if it does not exist, made an active administrator if it was an editor or disabled |
 | `REPLYBITS_SECRET_KEY` | | The key that seals tokens and secrets in the database, 32 characters or more (`openssl rand -base64 32`). Keep a copy outside the server |
 | `PORT` | `8787` | Port to listen on |
 | `DATA_DIR` | `./data` | Where the SQLite database lives (`/data` in the image) |
@@ -111,13 +112,26 @@ docker compose exec replybits node src/cli.js set-webhook "my shop"
 
 ### Signing in
 
-The panel asks for the password. Turn on the second step right after the first sign-in, under **Seguridad → Verificación en dos pasos**: from then on it also asks for a 6-digit code from an authenticator app (1Password, Google Authenticator, Aegis...). Setting it up is scanning a QR code, typing the code, and saving the ten recovery codes it shows once. It is optional and can be turned off again with the password and a code, but until it is on the password is the only lock, and the panel keeps saying so.
+The panel asks for a username and a password. The first user is `admin` (or `PANEL_USERNAME`), with `PANEL_PASSWORD`. An install from before users keeps working: its password becomes the password of `admin`, with the same second step, recovery codes and open sessions.
 
-- **Sessions** end after 30 minutes without use and after 12 hours at most. **Seguridad** lists them and closes them one by one.
-- **Five wrong passwords** lock that visitor for 15 minutes, then for an hour. **Five wrong codes**, from anywhere, lock the second step for 15 minutes, then an hour, then a day: getting that far takes the password, so nobody without it can lock you out. The locks survive a restart.
+Each user turns on their own second step under **Seguridad → Verificación en dos pasos**: from then on the panel also asks them for a 6-digit code from an authenticator app (1Password, Google Authenticator, Aegis...). Setting it up is scanning a QR code, typing the code, and saving the ten recovery codes it shows once. It is optional, but until it is on the password is the only lock, and the panel keeps saying so.
+
+| | Administrador | Editor |
+| --- | --- | --- |
+| Resumen, Reglas, Registro, Simulador | yes | yes |
+| Their own password, second step, recovery codes and sessions (Seguridad) | yes | yes |
+| Cuentas, Ajustes, Apps de Meta, Usuarios, the history of changes | yes | no |
+
+The server checks the role on every request; an editor gets "No permitido" for anything else. Under **Usuarios** an administrator adds users (with a first password the user replaces at their first sign-in), changes roles, sets a new password, removes a user's second step, disables and deletes. Changing someone's role, password or second step, or deleting them, asks for the administrator's own password (and code). There is always at least one active administrator: the last one cannot be demoted, disabled or deleted.
+
+- **Usernames:** 3 to 32 of `a-z`, `0-9`, `.`, `-`, `_`, kept lower-case. No e-mail addresses.
+- **Sessions** end after 30 minutes without use and after 12 hours at most. **Seguridad** lists a user's own sessions and closes them one by one. A change of role, a disable or a delete ends that user's sessions at once.
+- **Five wrong passwords for one name from one visitor** lock that name for that visitor for 15 minutes, then an hour; signing in as somebody else does not wipe them. **Twenty wrong passwords from one visitor**, whatever the names, lock that visitor. **Ten wrong passwords for one name**, from anywhere, lock that name for 15 minutes, except at an address that user signed in from in the last 30 days. **Five wrong codes** lock that user's second step for 15 minutes, then an hour, then a day. An IPv6 visitor counts as its whole /64. An unknown username gets the same answer, after the same work, as a wrong password. The locks survive a restart.
+- **A first password** chosen by an administrator works once, to choose one's own, and stops working after 7 days unused.
+- **Administrators prove it is them:** adding a user, and changing, disabling, enabling or deleting one, asks for the administrator's own password (and code), and a wrong one counts as a failed sign-in.
 - **Lost phone:** use a recovery code. Each one works once.
-- **Lost phone and recovery codes:** `docker compose exec replybits node src/cli.js reset-2fa` turns the second step off. Turn it on again from the panel.
-- **Lost password:** put a new value in `PANEL_PASSWORD` and restart. The second step stays as it was.
+- **Lost phone and recovery codes:** an administrator removes the second step under **Usuarios**, or `docker compose exec replybits node src/cli.js reset-2fa <username>` (without a name: `admin`). Turn it on again from the panel.
+- **Lost password:** an administrator sets a new one under **Usuarios**. Locked out of every administrator: put a new value in `PANEL_PASSWORD` (and the name in `PANEL_USERNAME` if it is not `admin`) and restart. That user gets the password, becomes an active administrator if they were not, and their sessions end; the second step stays as it was. `node src/cli.js users` lists the users and `node src/cli.js set-role <username> admin|editor` changes a role.
 
 ### Error reporting
 
@@ -196,9 +210,10 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 
 - Webhooks without a valid `X-Hub-Signature-256` from one of your apps get a `401` and nothing else happens. A delivery signed by one app is ignored for accounts connected through another.
 - A signed-in session can change where notifications and error reports are sent, and the server will call whatever address it is given. Keep the panel behind HTTPS and sign out on shared computers.
-- The panel: a password kept as a scrypt hash, an optional second step with an authenticator app, sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
+- The panel: users with two roles, checked on the server for every page; passwords kept as scrypt hashes; an optional second step with an authenticator app per user; sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
 - Account tokens, app secrets and the secrets set in the panel are sealed with AES-256-GCM. The key is `REPLYBITS_SECRET_KEY`. Without that variable a key is made and kept in the data folder (`.secret_key`), which protects nothing if the whole folder is copied: the panel warns about it. To move to the variable, copy that file's content into `REPLYBITS_SECRET_KEY` (`docker compose exec replybits cat /data/.secret_key`), restart, and delete the file. Keep the key outside the server too, because without it the database cannot be read.
-- **Seguridad → Historial** records what was changed and from which address, never the values. It keeps 180 days, and never more than the last 2000 entries.
+- **Seguridad → Historial** (administrators only) records what was changed, by whom and from which address, never the values. It keeps 180 days: at most the last 2000 changes (users, roles, passwords, second steps, settings, apps), and apart from them the last 1000 sign-ins, locks and rule edits, so a flood of those never pushes the changes out.
+- **Behind a reverse proxy, set `TRUST_PROXY=true`.** Without it every visitor counts as one address: five wrong passwords for a name lock that name for everyone, and twenty from anyone lock sign-in for everyone, for 15 minutes. The service logs a warning, and shows one on **Ajustes**, when it sees `X-Forwarded-For` without it.
 - The log keeps `LOG_RETENTION_DAYS` days. Deleted rows are overwritten in the database file (`secure_delete`), and the write-ahead log is reset after each clean-up, so they do not linger in free pages.
 - The image runs as a non-root user and works with a read-only root filesystem.
 

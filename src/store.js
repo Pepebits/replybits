@@ -81,6 +81,27 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   lock_count   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS recovery_codes (code_hash TEXT PRIMARY KEY, used_at INTEGER);
+CREATE TABLE IF NOT EXISTS users (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  username       TEXT NOT NULL UNIQUE,
+  password       TEXT NOT NULL,
+  role           TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+  disabled       INTEGER NOT NULL DEFAULT 0,
+  must_change    INTEGER NOT NULL DEFAULT 0,
+  totp_secret    TEXT,
+  totp_pending   TEXT,
+  totp_last_step INTEGER NOT NULL DEFAULT 0,
+  last_login     INTEGER,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+-- Where each user signed in from lately. Kept apart from the history, so nothing written there can push it out.
+CREATE TABLE IF NOT EXISTS known_addresses (
+  user_id INTEGER NOT NULL,
+  ip      TEXT NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, ip)
+);
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -91,7 +112,18 @@ CREATE TABLE IF NOT EXISTS events (
 `;
 
 // Columns added after the first release. An older database gets them on start.
-const ADDED = { comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" }, rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" }, accounts: { app_id: "INTEGER" } };
+const ADDED = {
+  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT" },
+  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'" },
+  accounts: { app_id: "INTEGER" },
+  // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
+  sessions: { user_id: "INTEGER" },
+  users: { must_change_until: "INTEGER" },
+  recovery_codes: { user_id: "INTEGER" },
+  events: { user_id: "INTEGER", username: "TEXT" },
+};
+// The single owner of older versions, kept under these settings until it becomes the first user.
+const OWNER_KEYS = ["panel_pw", "totp_secret", "totp_pending", "totp_last_step"];
 
 const DAY = 24 * 60 * 60 * 1000;
 // A comment row stays at least this long, whatever the log's retention: Meta can deliver a webhook again, and the
@@ -101,6 +133,7 @@ export const DEDUP_DAYS = 8;
 // The history of changes: this long, and never more than this many entries.
 export const EVENT_DAYS = 180;
 export const EVENT_MAX = 2000;
+export const EVENT_NOISY_MAX = 1000;
 
 // Without a box (tests of the queue alone) values are stored as they come.
 const PLAIN = { seal: (v) => v, open: (v) => v, tryOpen: (v) => v, isSealed: () => true };
@@ -137,6 +170,45 @@ export function openStore(path, { box = PLAIN } = {}) {
     for (const [name, type] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec("CREATE INDEX IF NOT EXISTS comments_account ON comments (account_id, created_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)");
+
+  // Several writes that stand or fall together. Inside another transaction it simply joins it.
+  let depth = 0;
+  const tx = (work) => {
+    if (depth > 0) return work();
+    db.exec("BEGIN IMMEDIATE");
+    depth++;
+    try {
+      const out = work();
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    } finally {
+      depth--;
+    }
+  };
+
+  // From one owner to users: the owner becomes "admin", an administrator with the same password hash, the same
+  // authenticator secret (moved sealed, as it was), its recovery codes and its open sessions. Then the old settings
+  // go, so nothing reads a stale copy. Once, in one transaction.
+  const setting = (key) => db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key)?.value ?? null;
+  // With users already there (an older version ran again in between), the owner's settings are only a stale copy.
+  if (db.prepare(`SELECT COUNT(*) AS n FROM users`).get().n > 0) for (const key of OWNER_KEYS) db.prepare(`DELETE FROM settings WHERE key = ?`).run(key);
+  if (setting("panel_pw") !== null && db.prepare(`SELECT COUNT(*) AS n FROM users`).get().n === 0) {
+    tx(() => {
+      const at = Date.now();
+      const id = Number(
+        db
+          .prepare(`INSERT INTO users (username, password, role, totp_secret, totp_pending, totp_last_step, created_at, updated_at) VALUES ('admin', ?, 'admin', ?, ?, ?, ?, ?)`)
+          .run(setting("panel_pw"), setting("totp_secret"), setting("totp_pending"), Number(setting("totp_last_step") ?? 0), at, at).lastInsertRowid,
+      );
+      db.prepare(`UPDATE sessions SET user_id = ? WHERE user_id IS NULL`).run(id);
+      db.prepare(`UPDATE recovery_codes SET user_id = ? WHERE user_id IS NULL`).run(id);
+      for (const key of OWNER_KEYS) db.prepare(`DELETE FROM settings WHERE key = ?`).run(key);
+    });
+  }
 
   const cache = new Map();
   const q = (sql) => {
@@ -157,6 +229,12 @@ export function openStore(path, { box = PLAIN } = {}) {
   // A token sealed with another key reads as missing: the account shows up as needing a new login.
   const accountRow = (a) => (a ? { ...a, token: a.token ? box.tryOpen(a.token) : null } : null);
   const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
+
+  // History kinds anybody can write many of. See pruneEvents.
+  const NOISY = "kind LIKE 'rules.%' OR kind LIKE 'auth.locked%' OR kind IN ('auth.login', 'auth.recovery_used', 'auth.session_closed', 'auth.sessions_closed')";
+  const isNoisy = (kind) => /^rules\./.test(kind) || /^auth\.locked/.test(kind) || ["auth.login", "auth.recovery_used", "auth.session_closed", "auth.sessions_closed"].includes(kind);
+  let noisyWritten = 0;
+  const pruneNoisy = (max) => db.prepare(`DELETE FROM events WHERE (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
 
   // WHERE for the log page and its counter. `since`: rows older than that are past the log's retention, kept only
   // for a waiting period or to spot a repeated delivery, and are not shown; a queued comment always is.
@@ -349,13 +427,18 @@ export function openStore(path, { box = PLAIN } = {}) {
     accountsOfApp: (id) => q(`SELECT COUNT(*) AS n FROM accounts WHERE app_id = ?`).get(Number(id)).n,
 
     // ---------- panel sessions ----------
-    insertSession: (s) => q(`INSERT INTO sessions (id_hash, stage, csrf, created_at, last_seen, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(s.idHash, s.stage, s.csrf, s.now, s.now, s.ip ?? null, s.userAgent ?? null),
+    // Every session belongs to one user. The queries below that take a user never reach another user's sessions.
+    insertSession: (s) =>
+      q(`INSERT INTO sessions (id_hash, stage, csrf, created_at, last_seen, ip, user_agent, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(s.idHash, s.stage, s.csrf, s.now, s.now, s.ip ?? null, s.userAgent ?? null, s.userId),
     session: (idHash) => q(`SELECT * FROM sessions WHERE id_hash = ?`).get(idHash) ?? null,
     touchSession: (idHash, now) => q(`UPDATE sessions SET last_seen = ? WHERE id_hash = ?`).run(now, idHash),
     deleteSession: (idHash) => q(`DELETE FROM sessions WHERE id_hash = ?`).run(idHash).changes > 0,
-    deleteOtherSessions: (idHash) => q(`DELETE FROM sessions WHERE id_hash != ?`).run(idHash ?? "").changes,
-    deleteSessionsBefore: (lastSeen, created) => q(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`).run(lastSeen, created).changes,
-    sessions: () => q(`SELECT * FROM sessions WHERE stage = 'full' ORDER BY last_seen DESC`).all(),
+    // A user's sessions, all of them or all but one (`keep`, an id hash).
+    deleteUserSessions: (userId, keep = null) => q(`DELETE FROM sessions WHERE user_id = ? AND id_hash != ?`).run(userId, keep ?? "").changes,
+    deleteSessionsBefore: (lastSeen, created) => q(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ? OR user_id IS NULL`).run(lastSeen, created).changes,
+    // Signed-in sessions: of one user, or of everybody (`null`).
+    sessions: (userId = null) =>
+      userId === null ? q(`SELECT * FROM sessions WHERE stage = 'full' ORDER BY last_seen DESC`).all() : q(`SELECT * FROM sessions WHERE stage = 'full' AND user_id = ? ORDER BY last_seen DESC`).all(userId),
 
     // ---------- failed sign-ins ----------
     attempt: (key) => q(`SELECT * FROM login_attempts WHERE key = ?`).get(key) ?? null,
@@ -366,23 +449,80 @@ export function openStore(path, { box = PLAIN } = {}) {
     pruneAttempts: (before) => q(`DELETE FROM login_attempts WHERE first_at < ? AND (locked_until IS NULL OR locked_until < ?)`).run(before, before),
 
     // ---------- recovery codes ----------
-    replaceRecoveryCodes(hashes) {
-      q(`DELETE FROM recovery_codes`).run();
-      for (const h of hashes) q(`INSERT INTO recovery_codes (code_hash) VALUES (?)`).run(h);
+    // A user's codes. Each hash is keyed with the user's id, so two users never share one.
+    replaceRecoveryCodes(userId, hashes) {
+      tx(() => {
+        q(`DELETE FROM recovery_codes WHERE user_id = ?`).run(userId);
+        for (const h of hashes) q(`INSERT INTO recovery_codes (code_hash, user_id) VALUES (?, ?)`).run(h, userId);
+      });
     },
-    // True once per code.
-    useRecoveryCode: (hash, now) => q(`UPDATE recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL`).run(now, hash).changes > 0,
-    recoveryCodesLeft: () => q(`SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NULL`).get().n,
+    // True once per code, and only for its own user. `hashes`: the forms a code may have been kept in.
+    useRecoveryCode: (userId, hashes, now) =>
+      hashes.some((h) => q(`UPDATE recovery_codes SET used_at = ? WHERE code_hash = ? AND user_id = ? AND used_at IS NULL`).run(now, h, userId).changes > 0),
+    recoveryCodesLeft: (userId) => q(`SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NULL AND user_id = ?`).get(userId).n,
+
+    // ---------- panel users ----------
+    // Usernames are stored lower-cased; every lookup lower-cases too.
+    users: () => q(`SELECT * FROM users ORDER BY username`).all(),
+    usersPage: (limit, offset) => q(`SELECT * FROM users ORDER BY username LIMIT ? OFFSET ?`).all(limit, offset),
+    userCount: () => q(`SELECT COUNT(*) AS n FROM users`).get().n,
+    activeAdmins: () => q(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0`).get().n,
+    user: (id) => q(`SELECT * FROM users WHERE id = ?`).get(Number(id)) ?? null,
+    userByName: (name) => q(`SELECT * FROM users WHERE username = ?`).get(String(name).toLowerCase()) ?? null,
+    // `mustChangeUntil`: when a first password chosen by somebody else stops working.
+    insertUser: (u, now) =>
+      Number(
+        q(`INSERT INTO users (username, password, role, must_change, must_change_until, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+          String(u.username).toLowerCase(),
+          u.password,
+          u.role,
+          u.mustChange ? 1 : 0,
+          u.mustChange ? (u.mustChangeUntil ?? null) : null,
+          now,
+          now,
+        ).lastInsertRowid,
+      ),
+    // Only these columns can be changed, one call at a time.
+    updateUser(id, fields, now) {
+      const allowed = ["password", "role", "disabled", "must_change", "must_change_until", "totp_secret", "totp_pending", "totp_last_step", "last_login"];
+      const keys = Object.keys(fields).filter((k) => allowed.includes(k));
+      if (!keys.length) return false;
+      return db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => fields[k]), now, Number(id)).changes > 0;
+    },
+    // The user, their sessions and their recovery codes go together.
+    deleteUser: (id) =>
+      tx(() => {
+        q(`DELETE FROM sessions WHERE user_id = ?`).run(Number(id));
+        q(`DELETE FROM recovery_codes WHERE user_id = ?`).run(Number(id));
+        q(`DELETE FROM known_addresses WHERE user_id = ?`).run(Number(id));
+        return q(`DELETE FROM users WHERE id = ?`).run(Number(id)).changes > 0;
+      }),
+    sessionCount: (userId) => q(`SELECT COUNT(*) AS n FROM sessions WHERE stage = 'full' AND user_id = ?`).get(userId).n,
+    tx,
 
     // ---------- history of what was changed, never with the values ----------
-    addEvent: (kind, args, ip, now) => q(`INSERT INTO events (at, kind, args, ip) VALUES (?, ?, ?, ?)`).run(now, kind, JSON.stringify(args ?? {}), ip ?? null),
+    // `who`: an address, or { ip, id, username } when a signed-in user did it. The username is copied, so the
+    // history still reads after that user is deleted.
+    addEvent: (kind, args, who, now) => {
+      const w = who !== null && typeof who === "object" ? who : { ip: who ?? null };
+      q(`INSERT INTO events (at, kind, args, ip, user_id, username) VALUES (?, ?, ?, ?, ?, ?)`).run(now, kind, JSON.stringify(args ?? {}), w.ip ?? null, w.id ?? null, w.username ?? null);
+      // A burst of noisy entries is trimmed as it comes, not only at the hourly clean-up.
+      if (isNoisy(kind) && ++noisyWritten % 100 === 0) pruneNoisy(EVENT_NOISY_MAX);
+    },
     events: (limit = 50, offset = 0) => q(`SELECT * FROM events ORDER BY id DESC LIMIT ? OFFSET ?`).all(limit, offset).map((e) => ({ ...e, args: JSON.parse(e.args) })),
     eventCount: () => q(`SELECT COUNT(*) AS n FROM events`).get().n,
-    // Kept EVENT_DAYS days, and never more than EVENT_MAX entries: a burst cannot push out last month's changes
-    // unless it is larger than that.
-    pruneEvents: (now, { days = EVENT_DAYS, max = EVENT_MAX } = {}) => {
+    // Where a user signed in from, and when last.
+    rememberAddress: (userId, ip, now) =>
+      q(`INSERT INTO known_addresses (user_id, ip, last_at) VALUES (?, ?, ?) ON CONFLICT (user_id, ip) DO UPDATE SET last_at = excluded.last_at`).run(userId, String(ip), now),
+    knownAddress: (userId, ip, since) => Boolean(q(`SELECT 1 FROM known_addresses WHERE user_id = ? AND ip = ? AND last_at >= ?`).get(userId, String(ip), since)),
+    pruneKnownAddresses: (before) => q(`DELETE FROM known_addresses WHERE last_at < ?`).run(before).changes,
+    // Kept EVENT_DAYS days. Within that, the noisy kinds (rule edits, sign-ins, locks: anyone signed in, or anyone
+    // at all, can make many) keep their own EVENT_NOISY_MAX latest, and everything else (users, roles, passwords,
+    // second steps, settings, apps) its own EVENT_MAX: a flood of one never pushes out the other.
+    pruneEvents: (now, { days = EVENT_DAYS, max = EVENT_MAX, noisyMax = EVENT_NOISY_MAX } = {}) => {
       q(`DELETE FROM events WHERE at < ?`).run(now - days * DAY);
-      q(`DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM events) - ?`).run(max);
+      pruneNoisy(noisyMax);
+      q(`DELETE FROM events WHERE NOT (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE NOT (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
     },
 
     // ---------- settings ----------
