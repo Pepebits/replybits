@@ -1,9 +1,10 @@
-import { findRule, parseRules, pickVariant } from "./rules.js";
+import { findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
 import { MetaError, classify } from "./meta.js";
 import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
+import { strings } from "./panel/strings/index.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -14,6 +15,13 @@ const AUTH_HOLD_MS = 10 * MIN;
 // Automated messages one person may get from one account in a day, whatever set them off, when the setting is not
 // there: the guard against two automated accounts answering each other for ever.
 export const DEFAULT_DAILY_CAP = 5;
+// Over the hourly budget (see askToWrite): minutes a comment waits before it is asked about, and public replies per
+// hour and account, when the settings are not there.
+export const DEFAULT_OVER_LIMIT_MINUTES = 30;
+export const DEFAULT_PUBLIC_REPLY_BUDGET = 20;
+// How long a person asked to write is waited for: a private message with the keyword in this time is that
+// automation's run. The same 7 days Instagram allows for a private reply to the comment.
+export const ASKED_MS = 7 * DAY;
 // What a message in the inbox can set off, by its kind. Any other kind (a photo, a voice note, a button) sets off
 // nothing.
 const MESSAGE_TRIGGER = { text: "dm", story_reply: "story_reply", story_mention: "story_mention" };
@@ -35,6 +43,10 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   const unrecordedReply = new Map();
 
   const dailyCap = () => (Number.isInteger(config.personDailyCap) && config.personDailyCap > 0 ? config.personDailyCap : DEFAULT_DAILY_CAP);
+  const overLimitMinutes = () => (Number.isInteger(config.overLimitMinutes) && config.overLimitMinutes > 0 ? config.overLimitMinutes : DEFAULT_OVER_LIMIT_MINUTES);
+  const publicReplyBudget = () => (Number.isInteger(config.publicReplyBudget) && config.publicReplyBudget > 0 ? config.publicReplyBudget : DEFAULT_PUBLIC_REPLY_BUDGET);
+  // Public replies asking for a private message that Meta took but whose bookkeeping failed: never posted again.
+  const unrecordedAsk = new Set();
 
   // What one comment or message would do, without storing or sending anything. The simulator and ingest() share it.
   // `c.trigger`: what it is (comment when missing). `c.first`: a direct message from someone who never wrote before.
@@ -61,6 +73,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (!trigger || e.type !== "message") return false;
     const c = { trigger, first, accountId: e.accountId, commentId: `m:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: e.text ?? "", own: e.userId === e.accountId };
     const base = { account_id: c.accountId, user_id: c.userId, trigger };
+    // Someone asked under their comment to write the keyword: this message is that automation's run.
+    if (trigger === "dm" && !c.own) {
+      const asked = fromAsked(c, base);
+      if (asked !== null) return asked;
+    }
     const d = decide(c);
     if (!d.status || d.status === "ignored") {
       if (d.reason !== "no_rule_matched") log("message_trigger", { ...base, decision: d.decision, reason: d.reason, ...(d.rule ? { rule: d.rule.name } : {}) });
@@ -71,6 +88,103 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (d.decision !== "queue") return false;
     setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
     return true;
+  }
+
+  // A private message from someone a comment of theirs asked to write (see askToWrite), with one of that automation's
+  // keywords: it runs that automation for them, as a message, once. The automation must still be there, switched on
+  // and not archived. The daily cap counts as for any automated message; a conversation answered by hand is left to
+  // the person answering it. null when no asked comment fits: the message then goes on as any other.
+  function fromAsked(c, base) {
+    if (!c.accountId) return null;
+    const rows = store.askedFor(c.accountId, c.userId, now() - ASKED_MS);
+    if (!rows.length) return null;
+    const rules = getRules();
+    for (const row of rows) {
+      const rule = (row.rule_id ? rules.find((r) => r.id === row.rule_id) : null) ?? rules.find((r) => r.id == null && r.name === row.rule);
+      if (!rule || rule.trigger !== "comment" || !rule.keywords.some((k) => matchesKeyword(k, c.text))) continue;
+      if (store.manualReplySince(c.accountId, c.userId, now() - DAY)) {
+        log("message_trigger", { ...base, rule: rule.name, decision: "skip", reason: "manual_conversation" });
+        return false;
+      }
+      const capped = store.automatedSince(c.accountId, c.userId, now() - DAY) >= dailyCap();
+      const status = capped ? "limited" : "queued";
+      if (!store.claimAsked(row.comment_id, { ...c, ruleId: rule.id ?? row.rule_id ?? 0, askedOf: row.comment_id }, rule.name, status, now())) return false;
+      log("message_trigger", { ...base, rule: rule.name, decision: capped ? "skip" : "queue", reason: capped ? "daily_cap" : "asked_wrote", asked_comment: row.comment_id });
+      if (capped) return false;
+      setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
+      return true;
+    }
+    return null;
+  }
+
+  // The public reply that asks for a private message: one of the automation's texts, or the default one, with
+  // {keyword} as its first keyword.
+  function askText(rule) {
+    const keyword = rule.keywords[0] ?? "";
+    const text = pickVariant(rule.overLimitVariants ?? [], random) ?? strings(config.language).rules.overLimit.defaultText;
+    return text.replaceAll("{keyword}", keyword);
+  }
+
+  // Over the hourly budget: a comment of an automation that allows it, queued longer than the threshold, gets a public
+  // reply asking the person to write the keyword by private message, and leaves the queue as "asked". Those public
+  // replies have their own budget per hour and account; past it, comments stay queued and expire as before. Never in
+  // dry run (nothing is sent, so the queue never reaches the budget). A public reply Meta took is never posted again;
+  // one that failed is never tried again.
+  async function askToWrite() {
+    for (const id of unrecordedAsk) {
+      try {
+        store.markAsked(id, now());
+        unrecordedAsk.delete(id);
+      } catch {}
+    }
+    if (config.dryRun) return;
+    const names = getRules().filter((r) => r.trigger === "comment" && r.overLimit).map((r) => r.name);
+    if (!names.length) return;
+    const byName = new Map(getRules().map((r) => [r.name, r]));
+    for (const a of accounts.list()) {
+      const hold = holdOf(a.id);
+      if (!a.token || hold.until > now()) continue;
+      if (store.sentSince(now() - HOUR, a.id) < config.hourlyBudget) continue;
+      let left = publicReplyBudget() - store.askedSince(a.id, now() - HOUR);
+      if (left <= 0) continue;
+      for (const row of store.overdue(a.id, now() - overLimitMinutes() * MIN, names, left)) {
+        if (left <= 0 || holdOf(a.id).until > now()) break;
+        if (unrecordedAsk.has(row.comment_id)) continue;
+        const rule = byName.get(row.rule);
+        if (!rule) continue;
+        const base = { account_id: a.id, comment_id: row.comment_id, user_id: row.user_id, media_id: row.media_id, rule: row.rule };
+        left--;
+        try {
+          await meta.publicReply(a.token, row.comment_id, askText(rule));
+        } catch (e) {
+          const kind = classify(e);
+          const error = log.redact(String(e.message ?? e)).slice(0, 300);
+          if (kind === "auth") {
+            hold.until = now() + AUTH_HOLD_MS;
+            accounts.setTokenOk(a.id, false);
+            log("over_limit", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
+            break;
+          }
+          if (kind === "hold") {
+            hold.strikes++;
+            hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
+            log("over_limit", { ...base, level: "warn", decision: "wait", reason: "hold", error });
+            break;
+          }
+          // Anything else, a timeout included, may or may not have been posted: it is not tried again.
+          store.askFailed(row.comment_id, error);
+          log("over_limit", { ...base, level: "warn", decision: "fail", error });
+          continue;
+        }
+        try {
+          store.markAsked(row.comment_id, now());
+        } catch (e) {
+          unrecordedAsk.add(row.comment_id);
+          log("over_limit", { ...base, level: "error", decision: "asked", reason: "not_recorded", error: String(e.message ?? e) });
+        }
+        log("over_limit", { ...base, decision: "asked", waited_min: Math.round((now() - row.created_at) / MIN) });
+      }
+    }
   }
 
   // A test code that matched (see testcodes.js): the automation runs for the code's sender, as a message inside their
@@ -555,12 +669,14 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return true;
   }
 
-  // The accounts that cannot send right now: held by Meta, or at the hour's budget.
+  // The accounts that cannot send right now: held by Meta, or at the hour's budget. `held`: only the ones Meta holds.
   function blocked() {
     const out = [];
+    const held = [];
     for (const a of accounts.list()) {
       if (holdOf(a.id).until > now()) {
         out.push(a.id);
+        held.push(a.id);
         continue;
       }
       if (config.dryRun) continue;
@@ -570,6 +686,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         out.push(a.id);
       } else overBudget.delete(a.id);
     }
+    out.held = held;
     return out;
   }
 
@@ -581,9 +698,12 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       const seenRuns = new Map();
       const expired = store.expire(now() - REPLY_WINDOW_MS, now() - WINDOW_MS);
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
+      await askToWrite();
       for (;;) {
         const stop = blocked();
-        const job = store.nextDue(now(), stop);
+        // A person who wrote because a public reply asked them to started the conversation: the hourly budget of private
+        // replies does not hold their message back, only Meta's own holds do.
+        const job = store.nextDue(now(), stop) ?? store.nextAskedDue(now(), stop.held);
         // A reply typed in the inbox shares the queue and the hourly budget: the older of the two goes first.
         const reply = store.nextReplyDue(now(), stop);
         if (reply && (!job || reply.at < job.created_at)) {
@@ -622,6 +742,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   return {
     ingest,
     fromMessage,
+    askToWrite,
     runTest,
     onPostback,
     stepRun,

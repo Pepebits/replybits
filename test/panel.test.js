@@ -248,6 +248,9 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       flow_version: 1,
       has_draft: false,
       flow_rev: 1,
+      // Over the hourly limit: off unless the form asks for it.
+      over_limit: false,
+      over_limit_variants: [],
       track_clicks: false,
       enabled: true,
       updated_at: 0,

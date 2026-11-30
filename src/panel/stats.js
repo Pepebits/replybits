@@ -122,6 +122,9 @@ export function figures(store, { period, now, ruleId = null }) {
       clickers: tile(now_.clicked, before?.clicked),
       failed: tile(n(cur, "failed") + n(cur, "expired"), prev && n(prev, "failed") + n(prev, "expired")),
     },
+    // Over the hourly limit: comments answered with a public reply asking for a private message, and how many of those
+    // people then wrote the keyword. Both counted on the day the comment came in.
+    asked: { asked: n(cur, "asked"), wrote: n(cur, "asked_wrote") },
     funnel: now_,
     chart: buckets(chartRows(store.statDaysBy(where(r.current))), r.current.from, r.current.to),
   };

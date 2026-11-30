@@ -5,7 +5,8 @@ import { MAX_TAGS, MAX_CONTACT_TAGS, TAGGED_DAYS_MAX, cleanTag } from "./tags.js
 import { TAP_WAIT_MS, firstMessage, graphFromVariants, graphJson, isSimple, parseGraph } from "./flows.js";
 
 // comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | limited (the person's
-// automated messages for the day are used up) | queued | sent | dry_run | failed | expired
+// automated messages for the day are used up) | queued | sent | dry_run | failed | expired | asked (over the hourly
+// budget, the person was asked in a public reply to write the keyword by private message)
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS comments (
   comment_id TEXT PRIMARY KEY,
@@ -288,7 +289,12 @@ const ADDED = {
   // trigger: what set the row off (see TRIGGERS in rules.js); NULL is a comment, as every row was before. A row of
   // another trigger stands for a direct message, a story reply or a mention: its text stays in the inbox, sealed.
   // test: 1 for a run asked for with a test code. It is kept out of every figure and of the waiting periods.
-  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT", test: "INTEGER NOT NULL DEFAULT 0" },
+  comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT", test: "INTEGER NOT NULL DEFAULT 0",
+    // Over the hourly budget: when the public reply asking the person to write went out, whether it could not (it is
+    // never tried twice), and when that person then wrote the keyword by private message.
+    asked_at: "INTEGER", ask_failed: "INTEGER NOT NULL DEFAULT 0", wrote_at: "INTEGER",
+    // The private message such a person then wrote: the asked comment it answers.
+    asked_of: "TEXT" },
   // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
   // any_reply (story_reply): any reply, without keywords.
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0",
@@ -299,7 +305,10 @@ const ADDED = {
     archived_at: "INTEGER",
     // The published version of its steps (flow_versions), the draft being edited (canonical JSON, NULL when there is
     // none) and the draft's revision, which tells one tab's save from another's.
-    flow_version: "INTEGER", flow_draft: "TEXT", flow_rev: "INTEGER NOT NULL DEFAULT 0" },
+    flow_version: "INTEGER", flow_draft: "TEXT", flow_rev: "INTEGER NOT NULL DEFAULT 0",
+    // Comments only: over the hourly budget, ask in a public reply for a private message (over_limit), with these
+    // texts to draw from ([{ text, weight }], empty for the default one).
+    over_limit: "INTEGER NOT NULL DEFAULT 0", over_limit_replies: "TEXT NOT NULL DEFAULT '[]'" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
@@ -336,8 +345,10 @@ export const PEOPLE_DAYS = 180;
 // time by its person. limited: it matched, but the person's automated messages for the day were used up (the loop
 // guard). dm_in / dm_out: inbox messages received and sent (trigger "inbox"). opened: a message sent by
 // the account and seen, by a read receipt, on the day it was seen; only people who share read receipts send one, so
-// it is a lower bound. new_contact: someone wrote or was written to for the first time.
-export const STAT_METRICS = ["received", "matched", "repeat", "limited", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
+// it is a lower bound. new_contact: someone wrote or was written to for the first time. asked: a queued comment that
+// waited too long over the hourly budget got a public reply asking for a private message, counted on the day the
+// comment arrived; asked_wrote: that person then wrote the keyword, counted on the same day as its "asked".
+export const STAT_METRICS = ["received", "matched", "repeat", "limited", "sent", "dry_run", "failed", "expired", "asked", "asked_wrote", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
 // What daily_people records, besides commenting (see the table).
 export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "linked", "clicked"];
 export const TRIGGERS = ["comment_keyword", "dm_keyword", "story_reply", "story_mention", "inbox"];
@@ -377,6 +388,8 @@ const ruleRow = (r) => ({
   has_draft: r.flow_draft != null,
   flow_rev: r.flow_rev ?? 0,
   track_clicks: Boolean(r.track_clicks),
+  over_limit: Boolean(r.over_limit),
+  over_limit_variants: r.over_limit_replies ? asVariants(r.over_limit_replies) : [],
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
 });
@@ -391,6 +404,7 @@ const firstPost = (r) => (r.mediaMode === "next" ? null : (r.mediaIds?.[0] ?? r.
 // A rule as parseRules() returns it, or a shorter one with only dmText / publicReplies.
 const dmOf = (r) => r.dmVariants ?? [{ text: r.dmText, weight: 1 }];
 const publicOf = (r) => r.publicVariants ?? (r.publicReplies ?? []).map((text) => ({ text, weight: 1 }));
+const overOf = (r) => [r.trigger === "comment" || r.trigger == null ? (r.overLimit ? 1 : 0) : 0, JSON.stringify(r.trigger === "comment" || r.trigger == null ? (r.overLimitVariants ?? []) : [])];
 
 // `box` seals what must not be readable in a copy of the file: account tokens, app secrets and the secret settings.
 export function openStore(path, { box = PLAIN } = {}) {
@@ -478,7 +492,7 @@ export function openStore(path, { box = PLAIN } = {}) {
   const pruneNoisy = (max) => db.prepare(`DELETE FROM events WHERE (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
 
   // ---------- figures ----------
-  const OUTCOMES = ["sent", "dry_run", "failed", "expired"];
+  const OUTCOMES = ["sent", "dry_run", "failed", "expired", "asked"];
   // A commenter as daily_people keeps them: a keyed hash, cut short. Without a box (tests of the queue alone), a plain
   // hash.
   const personOf = (userId) => (box.mac ? box.mac("stats-person", String(userId)) : createHash("sha256").update(String(userId)).digest("base64url")).slice(0, 16);
@@ -616,6 +630,33 @@ export function openStore(path, { box = PLAIN } = {}) {
   };
   // An automated message counts under what set its automation off; anything else under the inbox.
   const outTrigger = (source, trigger = null) => (source === "automation" ? statTrigger(trigger ?? "comment") : "inbox");
+
+  // The comment and its figures, together: a stored comment is always counted, a repeated delivery never. False when
+  // the comment was already there. `c.trigger`: what set it off, when it was not a comment; such a row keeps no text,
+  // the message is in the inbox. Inside a transaction (see insert).
+  const insertComment = (c, rule, status, now) => {
+    const ruleId = c.ruleId ?? ruleIdOf(rule);
+    const trigger = c.trigger && c.trigger !== "comment" ? String(c.trigger) : null;
+    const added =
+      q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger, test, asked_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        c.commentId,
+        c.userId,
+        c.mediaId,
+        rule,
+        status,
+        status === "queued" ? now : null,
+        now,
+        c.accountId ?? null,
+        c.username ?? null,
+        trigger === null ? (c.text ?? null) : null,
+        ruleId,
+        trigger,
+        c.test ? 1 : 0,
+        c.askedOf ?? null,
+      ).changes > 0;
+    if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger, test: c.test }, { people: true });
+    return added;
+  };
 
   backfillStats();
   backfillPeople();
@@ -955,29 +996,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     // False when the comment was already there: a re-delivered webhook.
     // The comment and its figures, together: a stored comment is always counted, a repeated delivery never.
     // `c.trigger`: what set it off, when it was not a comment. Such a row keeps no text: the message is in the inbox.
-    insert: (c, rule, status, now) =>
-      tx(() => {
-        const ruleId = c.ruleId ?? ruleIdOf(rule);
-        const trigger = c.trigger && c.trigger !== "comment" ? String(c.trigger) : null;
-        const added =
-          q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-            c.commentId,
-            c.userId,
-            c.mediaId,
-            rule,
-            status,
-            status === "queued" ? now : null,
-            now,
-            c.accountId ?? null,
-            c.username ?? null,
-            trigger === null ? (c.text ?? null) : null,
-            ruleId,
-            trigger,
-            c.test ? 1 : 0,
-          ).changes > 0;
-        if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger, test: c.test }, { people: true });
-        return added;
-      }),
+    insert: (c, rule, status, now) => tx(() => insertComment(c, rule, status, now)),
     get: (id) => q(`SELECT * FROM comments WHERE comment_id = ?`).get(id) ?? null,
     hasRecent: (userId, rule, since, exceptId) =>
       Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND test = 0 AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
@@ -1004,6 +1023,45 @@ export function openStore(path, { box = PLAIN } = {}) {
         ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ?`).get(since).n
         : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n +
           q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
+    // ---------- over the hourly budget ----------
+    // The queued comments of one account that came in before `before`, oldest first, of these automations (by name),
+    // never asked about before. Messages, story replies, mentions and tests are never among them.
+    overdue: (accountId, before, rules, limit = 50) =>
+      rules.length
+        ? db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND trigger IS NULL AND test = 0 AND ask_failed = 0 AND account_id = ? AND created_at <= ? AND rule IN (${rules.map(() => "?").join(",")}) ORDER BY created_at LIMIT ?`).all(String(accountId), before, ...rules, limit)
+        : [],
+    // The oldest queued message of a person who wrote because they were asked to, leaving out the accounts Meta holds.
+    nextAskedDue(now, held = []) {
+      const skip = held.length ? `AND account_id NOT IN (${held.map(() => "?").join(",")})` : "";
+      return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND asked_of IS NOT NULL AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...held) ?? null;
+    },
+    // Public replies asking for a private message, from one account since then: they have their own budget.
+    askedSince: (accountId, since) => q(`SELECT COUNT(*) AS n FROM comments WHERE asked_at >= ? AND account_id = ?`).get(since, String(accountId)).n,
+    // The public reply went out: the comment leaves the queue as "asked", counted with the change.
+    markAsked: (id, now) =>
+      tx(() => {
+        const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
+        if (before?.status !== "queued") return false;
+        q(`UPDATE comments SET status = 'asked', asked_at = ?, retry_at = NULL, error = NULL WHERE comment_id = ?`).run(now, id);
+        if (!before.test) bump(before.created_at, before, "asked");
+        return true;
+      }),
+    // The public reply could not go out: it is never tried again, and the comment stays queued as before.
+    askFailed: (id, error) => q(`UPDATE comments SET ask_failed = 1, error = ? WHERE comment_id = ?`).run(error, id),
+    // The comments of this person on this account that asked them to write, since then, not answered yet, newest first.
+    askedFor: (accountId, userId, since) =>
+      q(`SELECT * FROM comments WHERE status = 'asked' AND wrote_at IS NULL AND account_id = ? AND user_id = ? AND asked_at >= ? ORDER BY asked_at DESC`).all(String(accountId), String(userId), since),
+    // The person wrote the keyword: the asked comment is answered, once, and the message's own row (`c`, a dm
+    // trigger) is stored with `status`, together. False when another delivery got there first.
+    claimAsked: (askedId, c, rule, status, now) =>
+      tx(() => {
+        const before = q(`SELECT * FROM comments WHERE comment_id = ? AND status = 'asked' AND wrote_at IS NULL`).get(askedId);
+        if (!before) return false;
+        if (!insertComment(c, rule, status, now)) return false;
+        q(`UPDATE comments SET wrote_at = ? WHERE comment_id = ?`).run(now, askedId);
+        if (!before.test) bump(before.created_at, before, "asked_wrote");
+        return true;
+      }),
     queued: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued' AND account_id = ?`).get(accountId).n,
     // What came of a queued comment, counted with the change. Only a change from "queued" counts, so nothing is
@@ -1168,7 +1226,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       rulesVersion++;
       return tx(() => {
         const id = Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known, over_limit, over_limit_replies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1185,6 +1243,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.firstOnly ? 1 : 0,
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
+          ...overOf(r),
         ).lastInsertRowid,
         );
         // Its steps: a start and its message. A graph given with it (a copy) is that graph instead.
@@ -1202,7 +1261,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       if (published && !simple) r = { ...r, dmVariants: firstMessage(published)?.variants?.length ? firstMessage(published).variants : [{ text: "", weight: 1 }] };
       return tx(() => {
         const changed =
-          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ? WHERE id = ?`).run(
+          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ?, over_limit = ?, over_limit_replies = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1218,6 +1277,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.firstOnly ? 1 : 0,
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
+          ...overOf(r),
           Number(id),
         ).changes > 0;
         if (changed && simple && JSON.stringify(firstMessage(published).variants) !== JSON.stringify(dmOf(r).map((v) => ({ text: v.text, weight: v.weight ?? 1 })))) {
