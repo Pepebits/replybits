@@ -1385,6 +1385,9 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.dmSubmit}</button>
 
 // Who a contact is: their username, or the end of their id until Instagram tells us the name.
 const contactName = (c) => (c.username ? `@${c.username}` : fill(t.inbox.unknown, { id: String(c.user_id).slice(-4) }));
+// The same, short enough for a table cell: "No name · …2791" on one line; the full form is what is read out.
+const shortContactName = (c) =>
+  c.username ? `@${c.username}` : html`<span class="one-line" aria-hidden="true">${fill(t.inbox.unknownShort, { id: String(c.user_id).slice(-4) })}</span><span class="sr-only">${contactName(c)}</span>`;
 // What a message says: its text, or what it holds when it is not text. Media is never shown from Meta's servers.
 const messageBody = (m) => {
   const what = Object.hasOwn(t.inbox.kinds, m.kind) ? t.inbox.kinds[m.kind] : t.inbox.kinds.other;
@@ -1789,6 +1792,7 @@ export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasD
 <p class="hint" data-flow-intro hidden>${k.editor.intro}</p>
 <p class="notice notice-warn" data-flow-noscript>${k.editor.noScript} <a href="${flowBase(rule)}/form">${k.editForm}</a></p>
 <p class="sr-only" role="status" data-flow-status></p>
+<template data-flow-icons>${["plus", "zoomOut", "zoomReset", "zoomIn"].map((n) => html`<span data-icon="${n}">${icon(n)}</span>`)}</template>
 <div class="flow-static" data-flow-static>
 <div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(graph, { id: "flow-draft", rule, bad })}</div>
 <section class="card" aria-labelledby="h-flow-draft-list">
@@ -1992,7 +1996,7 @@ export function contactsPage({ csrf, dryRun, me = null, contacts, tagsOf, automa
   const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
   const exportAsk = asks.exportContacts(filters);
   const rows = contacts.map((c) => [
-    cell(html`<a href="${BASE}/contacts/${c.id}">${contactName(c)}</a>${c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : ""}`, "", true),
+    cell(html`<a href="${BASE}/contacts/${c.id}">${shortContactName(c)}</a>${c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : ""}`, "", true),
     cell(byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : c.account_id, "nowrap"),
     cell(when(c.first_at), "nowrap"),
     cell(when(c.last_at), "nowrap"),

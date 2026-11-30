@@ -3,10 +3,13 @@
 // place), while the answer keeps coming and fills the cache for the next look.
 export const CACHE_MS = 5 * 60_000;
 export const WAIT_MS = 1500;
+// After a failed answer, the account is not asked again for this long.
+export const FAILED_MS = 60_000;
 
 export function createMediaList({ accounts, meta, log, now = Date.now, wait = WAIT_MS }) {
   const cache = new Map(); // account id -> { at, list }
   const pending = new Map(); // account id -> promise of the list
+  const failed = new Map(); // account id -> when its last ask failed
   const fetchFor = (a) => {
     if (pending.has(a.id)) return pending.get(a.id);
     const p = meta
@@ -16,6 +19,7 @@ export function createMediaList({ accounts, meta, log, now = Date.now, wait = WA
         return list;
       })
       .catch((err) => {
+        failed.set(a.id, now());
         log("media_list", { level: "warn", account_id: a.id, decision: "fallback", error: log.redact(String(err.message ?? err)).slice(0, 300) });
         return null;
       })
@@ -38,7 +42,7 @@ export function createMediaList({ accounts, meta, log, now = Date.now, wait = WA
         const a = accounts.get(id);
         if (!a) return;
         let list = fresh(id);
-        if (!list && a.token) list = (await Promise.race([fetchFor(a), timeout(wait)])) ?? null;
+        if (!list && a.token && !(now() - (failed.get(id) ?? -Infinity) < FAILED_MS)) list = (await Promise.race([fetchFor(a), timeout(wait)])) ?? null;
         out.push({ account: { id: a.id, username: a.username ?? null }, list });
       }),
     );

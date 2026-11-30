@@ -157,6 +157,7 @@ export default {
     all: "All conversations",
     back: "Back to the inbox",
     unknown: "Unnamed person (…{id})",
+    unknownShort: "No name · …{id}",
     unreadCount: "{n} unread",
     unreadNav: "unread conversations",
     closedBadge: "Closed",
@@ -198,7 +199,7 @@ export default {
     simulatedReply: "Simulated conversation: what you reply is kept as simulated and not sent.",
     who: { you: "You", youShort: "You:", user: "{name} (from the panel)", automation: "Automation “{rule}”", instagram: "From the Instagram app" },
     status: { queued: "Queued", sent: "Sent", dry_run: "Simulated", failed: "Failed", seen: "Seen" },
-    errors: { "human_agent_refused": "Meta refused the reply after 24 hours: the app does not have the Human Agent feature approved. Replies up to 7 days have been switched off.", window_closed: "The 24-hour window closed before it could be sent.", "contact deleted": "The conversation was deleted.", "account removed": "The account was disconnected." },
+    errors: { "may_have_been_sent": "Meta did not answer: it may have been sent, so it is not tried again.", "human_agent_refused": "Meta refused the reply after 24 hours: the app does not have the Human Agent feature approved. Replies up to 7 days have been switched off.", window_closed: "The 24-hour window closed before it could be sent.", "contact deleted": "The conversation was deleted.", "account removed": "The account was disconnected." },
     // What a message holds when it is not text. Media is never shown here: it is opened in Instagram.
     kinds: {
       text: "Message",
@@ -400,7 +401,7 @@ export default {
     mediaHints: {
       all: "Comments on any post or reel of the account.",
       these: "Pick them from your latest posts, or type their ids.",
-      next: "It waits: the first comment on a post published after you save it ties it to that post, which then shows here as its post.",
+      next: "It waits: the first comment with one of its keywords on a post of the account published after you save it (Instagram confirms it) ties it to that post, which then shows here as its post.",
     },
     mediaNext: "Next post",
     postsCount: "{n} posts",
@@ -481,10 +482,10 @@ export default {
     test: {
       title: "Test on the real account",
       intro: "See the message arrive on a phone, buttons and link preview included. Ask for a code, then send it by private message to the account from any other Instagram account: this automation answers that sender.",
-      real: "It sends for real, even with dry run on and with this automation off. Only to whoever sends the code.",
+      real: "It sends for real: the message reaches Instagram even with dry run on and with this automation switched off. Only to whoever sends the code, and it counts in the messages per hour.",
       code: "Code",
-      sendTo: "Send it by private message to {account}. It works as many times as you want until {when}.",
-      sendToAny: "Send it by private message to the account. It works as many times as you want until {when}.",
+      sendTo: "Send it by private message to {account}. It works until {when}, 3 times at most, and only for the first account that uses it.",
+      sendToAny: "Send it by private message to the account. It works until {when}, 3 times at most, and only for the first account that uses it.",
       after: "A test is kept out of the figures, does not start the waiting days and is written to the history with your name. For a comment automation the message goes as an ordinary direct message.",
       none: "No code right now.",
       noAccounts: "No account is connected yet: there is nowhere to send a code.",
@@ -582,7 +583,7 @@ export default {
       noScript: "Without scripts this is the draft as it is, read only. You can change all of it with the form.",
       draft: "Draft",
       add: "Add a step",
-      addType: "Add: {type}",
+      zoom: "Canvas zoom",
       zoomIn: "Zoom in",
       zoomOut: "Zoom out",
       zoomReset: "Normal size",

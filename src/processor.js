@@ -23,6 +23,11 @@ export const DEFAULT_PUBLIC_REPLY_BUDGET = 20;
 // How long a person asked to write is waited for: a private message with the keyword in this time is that
 // automation's run. The same 7 days Instagram allows for a private reply to the comment.
 export const ASKED_MS = 7 * DAY;
+// What a message whose send got no answer from Meta is marked with: it may have gone out, so it is never sent again.
+export const MAY_HAVE_BEEN_SENT = "may_have_been_sent";
+// A run taken for sending whose bookkeeping never came back (the service stopped in between) is given up after this:
+// it may have been sent, so it is never sent again.
+const CLAIM_STALE_MS = HOUR;
 // What a message in the inbox can set off, by its kind. Any other kind (a photo, a voice note, a button) sets off
 // nothing.
 const MESSAGE_TRIGGER = { text: "dm", story_reply: "story_reply", story_mention: "story_mention" };
@@ -42,6 +47,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // Messages Meta took whose bookkeeping failed here: never sent again, only written down again on the next turn.
   const unrecordedDm = new Set();
   const unrecordedReply = new Map();
+  // Step messages Meta took whose bookkeeping failed, by run: the arguments to write them down with.
+  const unrecordedRun = new Map();
 
   const dailyCap = () => (Number.isInteger(config.personDailyCap) && config.personDailyCap > 0 ? config.personDailyCap : DEFAULT_DAILY_CAP);
   const overLimitMinutes = () => (Number.isInteger(config.overLimitMinutes) && config.overLimitMinutes > 0 ? config.overLimitMinutes : DEFAULT_OVER_LIMIT_MINUTES);
@@ -191,8 +198,18 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // A test code that matched (see testcodes.js): the automation runs for the code's sender, as a message inside their
   // window, marked as a test. It skips the waiting period and the daily cap, and is kept out of every figure. The
   // history says who asked for the code.
-  function runTest(e, { match, rule }) {
+  // A test sends for real and counts in the hourly budget, as Meta counts it: with less than a tenth of the budget left,
+  // no new test starts, so a test never takes what the queue needs. `use`: takes one use of the code for its sender.
+  function runTest(e, { match, rule }, use = () => true) {
     if (rule.archived_at) return false;
+    if (!config.dryRun && store.sentSince(now() - HOUR, e.accountId) >= config.hourlyBudget * 0.9) {
+      log("test_run", { account_id: e.accountId, rule: rule.name, decision: "skip", reason: "hourly_budget_low" });
+      return false;
+    }
+    if (!use(match, e.userId)) {
+      log("test_run", { account_id: e.accountId, rule: rule.name, decision: "skip", reason: "code_used_up" });
+      return false;
+    }
     const trigger = rule.trigger === "comment" ? "dm" : rule.trigger;
     const c = { trigger, test: true, ruleId: rule.id, accountId: e.accountId, commentId: `t:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: "" };
     if (!store.insert(c, rule.name, "queued", now())) return false;
@@ -202,17 +219,63 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return true;
   }
 
-  // Automations waiting for the next post: the first comment on a post the service had not seen when they started
-  // waiting (not among the account's posts then, no comment on it before) binds every one of them to that post. Any
-  // comment binds, keyword or not: it only says the post is new.
+  // Automations waiting for the next post: a comment with one of their keywords, on a post Instagram confirms is the
+  // account's own and was published after they started waiting, binds them to that post; then that comment is
+  // matched again and answered. The check is asked to Instagram beside the webhook, never in its way. When it cannot be
+  // made (no token, an error, no answer in time) nothing is bound and the automation does not run: the log says why.
+  const checks = new Map(); // media id -> promise of its info, for a few minutes
+  const pendingChecks = new Set();
   function bindNext(c) {
     if (!c.mediaId) return;
-    for (const r of getRules()) {
-      if (r.mediaMode !== "next" || r.trigger !== "comment" || r.id == null || (r.accountId != null && r.accountId !== c.accountId)) continue;
-      if (r.nextKnown.includes(c.mediaId) || store.mediaSeenBefore(c.mediaId, r.nextSince ?? 0)) continue;
+    const waiting = getRules().filter((r) => r.mediaMode === "next" && r.trigger === "comment" && r.id != null && (r.accountId == null || r.accountId === c.accountId) && !r.nextKnown.includes(c.mediaId) && r.keywords.some((k) => matchesKeyword(k, c.text)));
+    if (!waiting.length) return;
+    const p = confirmNext(c, waiting.map((r) => r.id))
+      .catch((err) => log("rule_bound", { level: "error", account_id: c.accountId, media_id: c.mediaId, decision: "skip", reason: "error", error: String(err.message ?? err) }))
+      .finally(() => pendingChecks.delete(p));
+    pendingChecks.add(p);
+  }
+  const mediaInfo = (account, mediaId) => {
+    const hit = checks.get(mediaId);
+    if (hit && now() - hit.at < 10 * MIN) return hit.p;
+    const p = meta.mediaInfo(account.token, mediaId);
+    checks.set(mediaId, { at: now(), p });
+    if (checks.size > 500) checks.delete(checks.keys().next().value);
+    return p;
+  };
+  async function confirmNext(c, ruleIds) {
+    const base = { account_id: c.accountId, media_id: c.mediaId, comment_id: c.commentId };
+    const account = accounts.get(c.accountId);
+    if (!account?.token || config.dryRun) {
+      // Dry run sends nothing and asks nothing; a post it cannot check is never taken as the next one.
+      return log("rule_bound", { ...base, decision: "skip", reason: account?.token ? "dry_run" : "no_access_token" });
+    }
+    let info = null;
+    try {
+      info = await mediaInfo(account, c.mediaId);
+    } catch (e) {
+      return log("rule_bound", { ...base, level: "warn", decision: "skip", reason: "check_failed", error: log.redact(String(e.message ?? e)).slice(0, 200) });
+    }
+    if (!info) return log("rule_bound", { ...base, decision: "skip", reason: "unreadable_post" });
+    if (info.owner !== String(account.id)) return log("rule_bound", { ...base, decision: "skip", reason: "not_the_accounts_post" });
+    let bound = false;
+    for (const id of ruleIds) {
+      const r = store.rule(id);
+      if (!r || r.media_mode !== "next" || r.archived_at || !r.enabled) continue;
+      if (info.timestamp < (r.next_since ?? Infinity)) {
+        log("rule_bound", { ...base, rule: r.name, decision: "skip", reason: "published_before" });
+        continue;
+      }
       if (!store.bindNextPost(r.id, c.mediaId, now())) continue;
+      bound = true;
       store.addEvent("rules.bound", { name: r.name }, null, now());
-      log("rule_bound", { account_id: c.accountId, rule: r.name, media_id: c.mediaId });
+      log("rule_bound", { ...base, rule: r.name, decision: "bound" });
+    }
+    if (!bound) return;
+    // The comment that showed the post is answered now, as if the automation had been bound when it came.
+    const d = decide(c);
+    if (d.status === "queued" && store.rematch(c.commentId, d.rule.name, now())) {
+      log("comment", { ...base, user_id: c.userId, rule: d.rule.name, decision: "queue", reason: "post_bound" });
+      setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
     }
   }
 
@@ -336,6 +399,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       const body = buttons.length ? { text, buttons } : text;
       sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, body) : await privateReplyWithButtons(account, job, body, base);
     } catch (e) {
+      // An ordinary message that timed out or lost its connection may have reached Meta: it is never sent again. (A
+      // private reply to a comment keeps retrying: Meta refuses a second one for the same comment.)
+      if (message && !(e instanceof MetaError)) return mayHaveBeenSent(job, base, e, { step, runId });
       return onError(job, base, e, account, { step, runId });
     }
     // Meta took it: it is sent. What follows is bookkeeping; a local error there is logged, never a reason to send
@@ -421,6 +487,10 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
+      if (!(e instanceof MetaError)) {
+        store.replyDone(m.id, "failed", { error: MAY_HAVE_BEEN_SENT });
+        return log("reply", { ...base, level: "error", decision: "fail", reason: "may_have_been_sent", error });
+      }
       if (tag && kind !== "auth" && tagRefused(e)) {
         humanAgentRefused(error);
         store.replyDone(m.id, "failed", { error: "human_agent_refused" });
@@ -452,6 +522,15 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       log("reply", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
     }
     log("reply", { ...base, decision: "sent", attempts: m.attempts + 1, ...(tag ? { tag: "human_agent" } : {}) });
+  }
+
+  // A message whose send ended without an answer from Meta (a timeout, a dropped connection): it may have gone out, so
+  // it is final, written down as such and never tried again.
+  function mayHaveBeenSent(job, base, e, { step = null, runId = null } = {}) {
+    const error = log.redact(String(e.message ?? e)).slice(0, 300);
+    store.markDone(job.comment_id, "failed", MAY_HAVE_BEEN_SENT, { flow: step, at: now() });
+    if (runId) store.moveRun(runId, { status: "failed", due_at: null, error: MAY_HAVE_BEEN_SENT }, { now: now() });
+    return log("dm", { ...base, level: "error", decision: "fail", reason: "may_have_been_sent", error });
   }
 
   function onError(job, base, e, account, { step = null, runId = null } = {}) {
@@ -545,9 +624,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const at = now();
     const end = (status, extra = {}, opts = {}) => store.moveRun(run.id, { status, due_at: null, ...extra }, { now: at, ...opts });
     const rule = store.rule(run.rule_id);
-    if (!rule || rule.archived_at) {
+    // Archived, deleted or switched off: the run stops where it is. A test run goes on while its automation is off, as
+    // the test itself does.
+    if (!rule || rule.archived_at || (!rule.enabled && !run.test)) {
       end("stopped");
-      return log("run", { ...base, decision: "stop", reason: "rule_gone" });
+      return log("run", { ...base, decision: "stop", reason: rule && !rule.archived_at ? "rule_off" : "rule_gone" });
     }
     if (run.status === "waiting") {
       end("done");
@@ -627,18 +708,29 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       hold.until = at + AUTH_HOLD_MS;
       return log("run", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
+    // The run is taken for this message before Meta is called: while it is "sending" nothing else picks it, and only
+    // the run as it was read here can take it (a tap since then moved it on).
+    const claimed = store.claimRun(run.id, run.rev, at);
+    if (!claimed) return log("run", { ...base, decision: "skip", reason: "moved" });
     const text = withCountedLinks(job, parsed, variant);
     const buttons = buttonsOf(s, run.id, job, parsed);
+    // Back to "active" for another try later; or ended.
+    const release = (fields, bumps = []) => store.moveRun(run.id, { status: "active", ...fields }, { bumps, now: now(), expectRev: claimed.rev });
     let sent;
     try {
       sent = await meta.sendMessage(account.token, account.id, contact.user_id, buttons.length ? { text, buttons } : text);
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
+      // No answer from Meta: it may have gone out, so it is never sent again.
+      if (!(e instanceof MetaError)) {
+        release({ status: "failed", due_at: null, error: MAY_HAVE_BEEN_SENT }, [[s.id, "reached"], [s.id, "failed"]]);
+        return log("run", { ...base, level: "error", decision: "fail", reason: "may_have_been_sent", error });
+      }
       if (kind === "auth") {
         hold.until = now() + AUTH_HOLD_MS;
         accounts.setTokenOk(account.id, false);
-        store.moveRun(run.id, { due_at: now() + AUTH_HOLD_MS }, { now: now() });
+        release({ due_at: now() + AUTH_HOLD_MS });
         return log("run", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
       }
       if (kind === "hold") {
@@ -647,16 +739,19 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       }
       const attempts = run.attempts + 1;
       if (kind === "fatal" || attempts >= config.maxAttempts) {
-        store.moveRun(run.id, { status: "failed", due_at: null, attempts, error }, { bumps: [[s.id, "reached"], [s.id, "failed"]], now: now() });
+        release({ status: "failed", due_at: null, attempts, error }, [[s.id, "reached"], [s.id, "failed"]]);
         return log("run", { ...base, level: "error", decision: "fail", attempts, error });
       }
-      store.moveRun(run.id, { attempts, error, due_at: now() + (kind === "throttled" ? HOUR : backoffMs(attempts)) }, { now: now() });
+      release({ attempts, error, due_at: now() + (kind === "throttled" ? HOUR : backoffMs(attempts)) });
       return log("run", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
     }
+    // Meta took it: it is sent. If writing it down fails, the next turn only writes it down; it is never sent again.
     hold.strikes = 0;
+    const record = [claimed, { mid: sent.messageId, text, status: "sent", rule: rule.name }, { ...after, last_sent_at: now() }, { bumps: [[s.id, "reached"], [s.id, "sent"]], now: now() }];
     try {
-      store.runMessage(run, { mid: sent.messageId, text, status: "sent", rule: rule.name }, { ...after, last_sent_at: now() }, { bumps: [[s.id, "reached"], [s.id, "sent"]], now: now() });
+      store.runMessage(...record);
     } catch (e) {
+      unrecordedRun.set(run.id, record);
       log("run", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
     }
     log("run", { ...base, decision: "sent", message_id: sent.messageId });
@@ -670,7 +765,10 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const run = store.run(p.runId);
     const contact = run?.contact_id ? store.contact(run.contact_id) : null;
     const base = { account_id: e.accountId, run: p.runId };
-    if (!run || !contact || run.account_id !== String(e.accountId) || contact.user_id !== String(e.userId) || ["stopped", "failed"].includes(run.status)) {
+    // Only a run still going: a finished, stopped, failed or too late one is never brought back by a tap. Nor is one of
+    // an automation switched off, archived or deleted since (a test run goes on while it is off).
+    const rule = run ? store.rule(run.rule_id) : null;
+    if (!run || !contact || run.account_id !== String(e.accountId) || contact.user_id !== String(e.userId) || !["active", "waiting", "sending"].includes(run.status) || !rule || rule.archived_at || (!rule.enabled && !run.test)) {
       log("postback", { ...base, decision: "skip", reason: "no_run" });
       return false;
     }
@@ -683,7 +781,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       return false;
     }
     const fields = { taps: [...run.taps, key], ...(button.next ? { step: button.next, status: "active", due_at: now(), attempts: 0 } : {}) };
-    store.moveRun(run.id, fields, { bumps: [[p.stepId, `tapped:${p.buttonId}`]], now: now() });
+    // Only over the run as read here: a run that moved in between is read again by the next delivery of the tap.
+    if (!store.moveRun(run.id, fields, { bumps: [[p.stepId, `tapped:${p.buttonId}`]], now: now(), expectRev: run.rev })) {
+      log("postback", { ...base, decision: "skip", reason: "moved" });
+      return false;
+    }
     log("postback", { ...base, decision: "tapped", step: p.stepId, button: p.buttonId });
     if (button.next) setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
     return true;
@@ -715,7 +817,19 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (running) return;
     running = true;
     try {
-      const seenRuns = new Map();
+      // Each run takes one turn per tick at most, so it sends one message per tick at most.
+      const seenRuns = new Set();
+      // Step messages Meta took whose bookkeeping failed: written down now, never sent again.
+      for (const [id, record] of unrecordedRun) {
+        try {
+          store.runMessage(...record);
+          unrecordedRun.delete(id);
+          log("run", { run: id, decision: "sent", reason: "recorded_late" });
+        } catch {}
+      }
+      // A run taken for sending and never written down (the service stopped in between) may have been sent: given up.
+      const stale = store.failStaleClaims(now() - CLAIM_STALE_MS, [...unrecordedRun.keys()]);
+      if (stale) log("run", { decision: "fail", reason: "may_have_been_sent", runs: stale });
       const expired = store.expire(now() - REPLY_WINDOW_MS, now() - WINDOW_MS);
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
       await askToWrite();
@@ -735,12 +849,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         }
         if (!job) {
           // Then the runs: steps due now, after what came in.
-          const run = store.nextRunDue(now(), stop);
+          const run = store.nextRunDue(now(), stop, [...seenRuns]);
           if (!run) break;
-          // A run that did not move (its bookkeeping failed) waits for the next turn instead of spinning here.
-          const turns = (seenRuns.get(run.id) ?? 0) + 1;
-          if (turns > MAX_STEPS + 2) break;
-          seenRuns.set(run.id, turns);
+          seenRuns.add(run.id);
           await stepRun(run);
           continue;
         }
@@ -763,6 +874,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     ingest,
     fromMessage,
     askToWrite,
+    // Resolves once the checks of "the next post" asked for so far have ended (for tests and a clean stop).
+    settled: () => Promise.all([...pendingChecks]),
     runTest,
     onPostback,
     stepRun,

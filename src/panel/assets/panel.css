@@ -137,6 +137,8 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .mono { font-family: var(--font-mono); font-size: 0.85em; letter-spacing: 0.01em; overflow-wrap: anywhere; }
 .nowrap { white-space: nowrap; }
+/* A short label that must never break, even where table cells wrap. */
+.one-line { white-space: nowrap; }
 
 /* ---------- layout: the ink column, then top bar, content and the signature ---------- */
 .shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
@@ -526,8 +528,11 @@ main { flex: 1 0 auto; }
 /* The canvas (flow-editor.js): the cards beside a panel with the selected one's fields; one above the other on a
    phone. A card takes the focus and the pointer; dragging it, the canvas behind it and a line from a way out are
    handled by the script, so the canvas takes no touch gestures of its own. */
-.flow-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; }
-.flow-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.flow-toolbar { display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 8px; }
+.flow-tools { display: flex; flex-wrap: nowrap; gap: 8px; }
+.flow-add { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+/* The zoom buttons stay icons with a tooltip on every width: the canvas is a desk tool. */
+.flow-tools .btn-icon { width: 44px; padding: 0; }
 .flow-save-state { min-height: 1.5em; }
 .flow-workspace { display: grid; gap: 16px; align-items: start; }
 @media (min-width: 1100px) { .flow-workspace { grid-template-columns: minmax(0, 1fr) 24rem; } }

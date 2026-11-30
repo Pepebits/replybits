@@ -134,6 +134,21 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
         }));
     },
 
+    // One post's id, owner and publication time: { id, owner, timestamp } or null. `owner` is only given for the
+    // account's own posts (Meta's rule), so a post of another account has none. Nothing in the answer is trusted:
+    // the id must be the one asked for, the owner digits, the time a date. A short timeout: it runs beside a webhook.
+    // https://developers.facebook.com/documentation/instagram-platform/reference/instagram-media
+    async mediaInfo(token, mediaId, { timeoutMs: wait = 5000 } = {}) {
+      if (!/^\d{1,32}$/.test(String(mediaId ?? ""))) return null;
+      const res = await fetch(`${base(token)}/${mediaId}?${new URLSearchParams({ fields: "id,timestamp,owner" })}`, { headers: auth(token), signal: AbortSignal.timeout(wait) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+      const owner = String(body?.owner?.id ?? body?.owner ?? "");
+      const at = Date.parse(body?.timestamp);
+      if (String(body?.id ?? "") !== String(mediaId) || !Number.isFinite(at)) return null;
+      return { id: String(mediaId), owner: /^\d{1,32}$/.test(owner) ? owner : null, timestamp: at };
+    },
+
     // Public reply under the comment.
     async publicReply(token, commentId, text) {
       await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });

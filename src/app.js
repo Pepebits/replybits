@@ -81,7 +81,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   inbox.setTrigger(processor.fromMessage);
   inbox.setPostback(processor.onPostback);
   const testCodes = createTestCodes({ store, now });
-  inbox.setTests(testCodes, processor.runTest);
+  inbox.setTests(testCodes, (e, test) => processor.runTest(e, test, testCodes.use));
   const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
   const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune });

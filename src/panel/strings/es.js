@@ -157,6 +157,7 @@ export default {
     all: "Todas las conversaciones",
     back: "Volver a la bandeja",
     unknown: "Persona sin nombre (…{id})",
+    unknownShort: "Sin nombre · …{id}",
     unreadCount: "{n} sin leer",
     unreadNav: "conversaciones sin leer",
     closedBadge: "Cerrada",
@@ -198,7 +199,7 @@ export default {
     simulatedReply: "Conversación simulada: lo que respondas se guarda como simulado y no se envía.",
     who: { you: "Tú", youShort: "Tú:", user: "{name} (desde el panel)", automation: "Automatización «{rule}»", instagram: "Desde la app de Instagram" },
     status: { queued: "En cola", sent: "Enviado", dry_run: "Simulado", failed: "Fallo", seen: "Visto" },
-    errors: { "human_agent_refused": "Meta rechazó la respuesta pasadas las 24 horas: la app no tiene aprobada la función de agente humano. Se han desactivado las respuestas hasta 7 días.", window_closed: "Se cerró la ventana de 24 horas antes de enviarlo.", "contact deleted": "La conversación se borró.", "account removed": "La cuenta se desconectó." },
+    errors: { "may_have_been_sent": "Meta no respondió: puede que se haya enviado, así que no se vuelve a intentar.", "human_agent_refused": "Meta rechazó la respuesta pasadas las 24 horas: la app no tiene aprobada la función de agente humano. Se han desactivado las respuestas hasta 7 días.", window_closed: "Se cerró la ventana de 24 horas antes de enviarlo.", "contact deleted": "La conversación se borró.", "account removed": "La cuenta se desconectó." },
     // What a message holds when it is not text. Media is never shown here: it is opened in Instagram.
     kinds: {
       text: "Mensaje",
@@ -400,7 +401,7 @@ export default {
     mediaHints: {
       all: "Comentarios en cualquier post o reel de la cuenta.",
       these: "Elígelas de tus últimas publicaciones o escribe sus ids.",
-      next: "Espera: el primer comentario en una publicación hecha después de guardarla la ata a esa publicación, que luego sale aquí como la suya.",
+      next: "Espera: el primer comentario con una de sus palabras clave en una publicación de la cuenta hecha después de guardarla (Instagram lo confirma) la ata a esa publicación, que luego sale aquí como la suya.",
     },
     mediaNext: "Próxima publicación",
     postsCount: "{n} publicaciones",
@@ -481,10 +482,10 @@ export default {
     test: {
       title: "Probar en la cuenta real",
       intro: "Mira cómo llega el mensaje al móvil, con sus botones y la vista previa del enlace. Pide un código y mándalo por mensaje privado a la cuenta desde cualquier otra cuenta de Instagram: esta automatización le responde a quien lo envía.",
-      real: "Envía de verdad, aunque esté activo el modo prueba y aunque esta automatización esté desactivada. Solo a quien mande el código.",
+      real: "Envía de verdad: el mensaje llega a Instagram aunque esté activo el modo prueba y aunque esta automatización esté desactivada. Solo a quien mande el código, y cuenta en el límite de mensajes por hora.",
       code: "Código",
-      sendTo: "Mándalo por mensaje privado a {account}. Sirve todas las veces que quieras hasta el {when}.",
-      sendToAny: "Mándalo por mensaje privado a la cuenta. Sirve todas las veces que quieras hasta el {when}.",
+      sendTo: "Mándalo por mensaje privado a {account}. Vale hasta el {when}, 3 veces como mucho y solo para la primera cuenta que lo use.",
+      sendToAny: "Mándalo por mensaje privado a la cuenta. Vale hasta el {when}, 3 veces como mucho y solo para la primera cuenta que lo use.",
       after: "Una prueba no cuenta en las cifras, no empieza los días de espera y queda en el historial con tu nombre. En una automatización de comentarios el mensaje sale como un mensaje privado normal.",
       none: "Ahora no hay ningún código.",
       noAccounts: "Todavía no hay ninguna cuenta conectada: no hay adónde mandar un código.",
@@ -582,7 +583,7 @@ export default {
       noScript: "Sin scripts este es el borrador tal como está, de solo lectura. Puedes cambiarlo entero con el formulario.",
       draft: "Borrador",
       add: "Añadir un paso",
-      addType: "Añadir: {type}",
+      zoom: "Zoom del lienzo",
       zoomIn: "Acercar",
       zoomOut: "Alejar",
       zoomReset: "Tamaño normal",

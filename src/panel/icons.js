@@ -50,6 +50,11 @@ const PATHS = {
   copy: "M8 8h12v12H8zM4 16V4h12",
   archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
   restore: "M3 12a9 9 0 1 0 3-6.7M3 3v5h5",
+  // the canvas's toolbar
+  plus: "M12 4v16M4 12h16",
+  zoomIn: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6M7 10h6M10 7v6",
+  zoomOut: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6M7 10h6",
+  zoomReset: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
 };
 
 export const ICONS = Object.keys(PATHS);
