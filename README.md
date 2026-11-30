@@ -383,6 +383,35 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 - **An invalid token** stops that account, keeps its comments queued and shows in the panel and in `/healthz`. Connect the account again to fix it.
 - **Your own comments** never count. Test from another account.
 
+## Backups and restore
+
+Everything lives in one SQLite file in the data folder: `replybits.sqlite` (`comenta-dm.sqlite` on an install from before the rename), in the `data` volume. Tokens, app secrets and push keys inside it are sealed with the secret key, which is **not** in the file: it is `REPLYBITS_SECRET_KEY`, or, without that variable, `/data/.secret_key`. A copy of the database is no use without its key, and the service refuses to start on a database its key does not open.
+
+Do not copy the file while the service runs: it is in WAL mode, and a plain copy can miss what was written last. Take a copy with the command line instead; it works while the service runs, writes a consistent snapshot into a new file, opens it on its own and checks it (integrity, and that the current key opens it), and says where your key is:
+
+```bash
+docker compose exec replybits node src/cli.js backup /data/backup.sqlite
+docker compose cp replybits:/data/backup.sqlite ./replybits-$(date +%F).sqlite
+docker compose exec replybits rm /data/backup.sqlite
+```
+
+The copy never holds the key. Keep the key apart from the copies (a password manager is a good place). `--with-key` also writes it to `<file>.key`, readable by its owner only, for when you want both at once; move it away from the copy afterwards. Every night at 03:00, from the folder with `docker-compose.yml` (`crontab -e`):
+
+```bash
+0 3 * * * cd /srv/replybits && docker compose exec -T replybits node src/cli.js backup /data/backup.sqlite && docker compose cp replybits:/data/backup.sqlite ./backups/replybits-$(date +\%F).sqlite; docker compose exec -T replybits rm -f /data/backup.sqlite
+```
+
+To restore, stop the service, put the copy in place of the database (and drop the old `-wal` and `-shm` files, if any), and start it with the same key:
+
+```bash
+docker compose stop replybits
+docker compose run --rm --no-deps -v "$PWD/replybits-2026-11-30.sqlite:/restore.sqlite:ro" replybits \
+  sh -c 'rm -f /data/replybits.sqlite-wal /data/replybits.sqlite-shm && cp /restore.sqlite /data/replybits.sqlite'
+docker compose up -d
+```
+
+With the key in `/data/.secret_key`, a restore onto a new server needs that file back in the volume too (or its value in `REPLYBITS_SECRET_KEY`). With another key the service stops at start with "the secret key does not open this database" and changes nothing. A copy taken before an upgrade is the way back to the earlier version: the image tag in `docker-compose.yml` (`pepebits/replybits:1.2`) moves only within 1.2.x, so a new minor version is a change you make on purpose.
+
 ## Security notes
 
 - Webhooks without a valid `X-Hub-Signature-256` from one of your apps get a `401` and nothing else happens. A delivery signed by one app is ignored for accounts connected through another.

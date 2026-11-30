@@ -1706,6 +1706,8 @@ export function openStore(path, { box = PLAIN } = {}) {
         return Number(q(`INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, p256dh, auth, label, created_at, session_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(Number(userId), hash, box.seal(endpoint), box.seal(p256dh), box.seal(auth), label ?? null, now, sessionHash).lastInsertRowid);
       });
     },
+    // A consistent copy of the whole database in a new file, taken while the service runs (see backup.js).
+    backup: (dest) => db.prepare("VACUUM INTO ?").run(String(dest)),
     // A user's browsers stop getting notifications: all of them; all but those this session registered (`keep`); or
     // only those (`only`). A browser registered before sessions were kept with it counts as another session's.
     revokePush(userId, { keep = null, only = null } = {}) {
