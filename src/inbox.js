@@ -56,7 +56,7 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
         continue;
       }
       if (e.type === "deleted") {
-        if (store.unsendMessage(e.accountId, e.mid, now())) changed++;
+        if (store.unsendMessage(e.accountId, e.userId, e.mid, now())) changed++;
         continue;
       }
       // A reaction or an edit changes a message already there: nothing new, nothing unread, nothing set off.
@@ -91,6 +91,13 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       }
       changed++;
       log("dm_in", { ...base, decision: "stored", message_kind: e.kind });
+      // Somebody answered from the Instagram app: the person's automation runs stop there. Not while a message of
+      // theirs is going out, whose echo this most likely is.
+      if (out) {
+        const c = store.contactByUser(e.accountId, e.userId);
+        const stopped = c ? store.stopRunsOf(c.id, now(), { exceptSending: true }) : 0;
+        if (stopped) log("run", { account_id: e.accountId, decision: "stop", reason: "manual_reply", runs: stopped });
+      }
       if (test?.match) tested(e, test);
       else if (e.type === "message" && !test?.locked) triggered(e, first);
       else if (e.type === "postback") tapped(e);
@@ -167,8 +174,13 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   }
 
   // A reply typed in the panel, queued like the private replies. `who`: the panel user, for the message.
-  const queueReply = (contact, text, who) =>
-    store.addMessage({ accountId: contact.account_id, userId: contact.user_id, direction: "out", kind: "text", text, at: now(), source: "manual", sentBy: who, status: "queued" });
+  // Somebody answering by hand takes over: the person's automation runs that are going stop.
+  const queueReply = (contact, text, who) => {
+    const id = store.addMessage({ accountId: contact.account_id, userId: contact.user_id, direction: "out", kind: "text", text, at: now(), source: "manual", sentBy: who, status: "queued" });
+    const stopped = store.stopRunsOf(contact.id, now());
+    if (stopped) log("run", { account_id: contact.account_id, decision: "stop", reason: "manual_reply", runs: stopped });
+    return id;
+  };
 
   // The simulator's incoming message: stored as a real one, from a made-up person, marked simulated. A reply to it is
   // never sent.

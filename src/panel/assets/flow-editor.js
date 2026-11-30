@@ -168,17 +168,37 @@
 
   const saveState = el("p", { class: "flow-save-state hint", text: k.editor.saved });
   const alertBox = el("div", { class: "flow-alert", role: "alert" });
-  const addButtons = ADDABLE.map((type) => el("button", { type: "button", class: "btn", "data-add": type, text: fill(k.editor.addType, { type: k.types[type] }), onclick: () => add(type) }));
-  const zoomButtons = [
-    el("button", { type: "button", class: "btn", text: k.editor.zoomOut, onclick: () => zoom(view.scale - 0.2) }),
-    el("button", { type: "button", class: "btn", text: k.editor.zoomReset, onclick: () => zoom(1, true) }),
-    el("button", { type: "button", class: "btn", text: k.editor.zoomIn, onclick: () => zoom(view.scale + 0.2) }),
-  ];
+  // The toolbar, one row: "Add a step" opens a menu of the kinds of step; the zoom buttons are icons, named by their
+  // words, which show as a tooltip. The icons come from the page (a template), as the panel's other icons do.
+  const icons = root.querySelector("template[data-flow-icons]")?.content;
+  const iconOf = (name) => icons?.querySelector(`[data-icon="${name}"] svg`)?.cloneNode(true) ?? document.createTextNode("");
+  const addTrigger = el("button", { type: "button", class: "btn flow-add", id: "flow-add", "aria-haspopup": "menu", "aria-expanded": "false" }, iconOf("plus"), el("span", { text: k.editor.add }));
+  const addMenu = el("div", { class: "flow-menu", popover: "auto", id: "flow-add-menu" });
+  const addList = el("div", { role: "menu", "aria-labelledby": "flow-add" });
+  const addItems = ADDABLE.map((type) =>
+    el("button", {
+      type: "button",
+      role: "menuitem",
+      tabindex: "-1",
+      class: "flow-menu-item",
+      "data-add": type,
+      text: k.types[type],
+      onclick: () => {
+        addMenu.hidePopover();
+        add(type);
+      },
+    }),
+  );
+  addList.append(...addItems);
+  addMenu.append(addList);
+  wireMenu(addTrigger, addMenu, addList, addItems, () => addItems[0]);
+  const zoomButton = (name, label, onclick) => el("button", { type: "button", class: "btn btn-icon", onclick }, iconOf(name), el("span", { class: "btn-label", text: label }));
+  const zoomButtons = [zoomButton("zoomOut", k.editor.zoomOut, () => zoom(view.scale - 0.2)), zoomButton("zoomReset", k.editor.zoomReset, () => zoom(1, true)), zoomButton("zoomIn", k.editor.zoomIn, () => zoom(view.scale + 0.2))];
   const toolbar = el(
     "div",
     { class: "flow-toolbar" },
-    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.add }, ...addButtons),
-    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.canvas }, ...zoomButtons),
+    el("div", { class: "flow-tools" }, addTrigger, addMenu),
+    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.zoom }, ...zoomButtons),
   );
   const help = el("p", { id: "flow-card-help", class: "sr-only", text: k.editor.cardHelp });
   const svg = sv("svg", { class: "flow-canvas-svg", role: "group", "aria-label": k.editor.canvas });
@@ -450,8 +470,13 @@
     );
     list.append(...items);
     menu.append(list);
-    // Opened at once, placed under its button (or over it near the bottom), its state said and, from the keyboard,
-    // the focus on the step it goes to now. Closing gives the focus back to the button.
+    wireMenu(trigger, menu, list, items, () => items.find((i) => i.classList.contains("flow-menu-current")) ?? items[0]);
+    return el("li", { class: "flow-out-row" }, el("span", { class: "flow-out-where" }, el("strong", { text: `${outLabel(s, o)}: ` }), document.createTextNode(target ? stepName(target) : k.ends)), trigger, menu);
+  }
+  // A menu button: opened at once, placed under its button (or over it near the bottom), its state said and, from the
+  // keyboard, the focus on `first()` (the current choice). Arrow keys, Home and End move; Tab or Escape closes it, and
+  // closing gives the focus back to the button.
+  function wireMenu(trigger, menu, list, items, first) {
     const open = (byKeyboard) => {
       // `source` keeps the button in the menu's light-dismiss group, so pressing it again closes the menu.
       menu.showPopover({ source: trigger });
@@ -460,7 +485,7 @@
       menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
       menu.style.top = below > menu.offsetHeight + 8 ? `${r.bottom + 4}px` : `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
       trigger.setAttribute("aria-expanded", "true");
-      if (byKeyboard) (items.find((i) => i.classList.contains("flow-menu-current")) ?? items[0]).focus();
+      if (byKeyboard) first().focus();
     };
     trigger.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
@@ -486,7 +511,6 @@
       const item = e.target.closest?.("[role=menuitem]");
       if (item && document.activeElement !== item) item.focus({ preventScroll: true });
     });
-    return el("li", { class: "flow-out-row" }, el("span", { class: "flow-out-where" }, el("strong", { text: `${outLabel(s, o)}: ` }), document.createTextNode(target ? stepName(target) : k.ends)), trigger, menu);
   }
   function renderPanel(focusId = null) {
     const s = selected ? byId(selected) : null;

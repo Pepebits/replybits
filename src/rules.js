@@ -152,9 +152,25 @@ export function rulesFromStore(store) {
   };
 }
 
-// Adds a rules file to the store. A rule whose name is already there is left as it is.
-export function importRules(store, input, now) {
-  const parsed = parseRules(input, { keepDisabled: true });
+// Adds a rules file to the store. A rule whose name is already there is left as it is. A file is checked as the form
+// is: post ids in their format and no more than MAX_POSTS, and (`accountExists`) an account that is connected. When
+// an automation starts waiting for the next post is never the file's to say: it waits from now, with the posts the
+// accounts have now (`knownIds`).
+export function importRules(store, input, now, { accountExists = null, knownIds = [] } = {}) {
+  const list = Array.isArray(input) ? input : input?.rules;
+  const strip = (r) => {
+    if (!r || typeof r !== "object") return r;
+    const { id, next_since, nextSince, next_known, nextKnown, ...rest } = r;
+    return rest;
+  };
+  const parsed = parseRules(Array.isArray(list) ? list.map(strip) : input, { keepDisabled: true });
+  for (const r of parsed) {
+    if (r.mediaIds.length > MAX_POSTS) throw new Error(`rule "${r.name}": more than ${MAX_POSTS} posts`);
+    const bad = r.mediaIds.find((m) => !POST_ID.test(m));
+    if (bad !== undefined) throw new Error(`rule "${r.name}": "${String(bad).slice(0, 40)}" is not a post id`);
+    if (r.accountId != null && accountExists && !accountExists(r.accountId)) throw new Error(`rule "${r.name}": account ${String(r.accountId).slice(0, 40)} is not connected`);
+    if (r.mediaMode === "next") Object.assign(r, { nextSince: now, nextKnown: [...knownIds] });
+  }
   let added = 0;
   const skipped = [];
   for (const r of parsed) {

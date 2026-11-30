@@ -211,7 +211,9 @@ test("over limit: the daily cap, test codes, dry run and switched-off or archive
     await app.processor.tick();
     assert.equal(app.store.get("m:m1"), null);
     assert.equal(app.store.get("c1").wrote_at, null);
-    // Switched on again: a test code sent by the same person runs the test alone, never the asked automation.
+    // Switched on again: a test code sent by the same person runs the test alone, never the asked automation. (A test
+    // needs a tenth of the hourly budget left: the budget is raised for it.)
+    app.config.hourlyBudget = 100;
     app.store.setRuleEnabled(id, true, app.clock.t);
     const code = app.testCodes.issue(id, { userId: 1, username: "admin" });
     app.inbox.ingest(dm("m2", code.code, app.clock.t));

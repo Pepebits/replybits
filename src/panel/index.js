@@ -725,7 +725,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/automations/import" && form) {
       const text = String(form.get("json") ?? "");
       try {
-        const out = importRules(store, JSON.parse(text), now());
+        const out = importRules(store, JSON.parse(text), now(), { accountExists: (id) => Boolean(accounts.get(id)), knownIds: media?.knownIds(accounts.list().map((a) => a.id)) ?? [] });
         record(req, "rules.imported", { n: out.added });
         log("panel", { decision: "rules_imported", added: out.added, skipped: out.skipped.length });
         return showRules(res, session, { flash: fill(t.rules.imported, { added: out.added }) + (out.skipped.length ? ` ${fill(t.rules.importSkipped, { names: out.skipped.join(", ") })}` : "") });
@@ -800,7 +800,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         // The canvas may send the graph with it, so nothing typed in the last moment is lost; the form publishes the
         // draft as stored.
         let graph = editing(flow);
-        let rev = form.get("rev") ?? null;
+        // Publishing is always over the revision the page had: without one it is a conflict, never a way around it.
+        if (!/^\d{1,9}$/.test(String(form.get("rev") ?? ""))) return json(req) ? sendJson(res, 409, { ok: false, conflict: true, message: t.flows.editor.conflict }) : showCanvas({ error: t.flows.err.conflict }, 409);
+        let rev = form.get("rev");
         if (form.has("graph")) {
           let raw = null;
           try {

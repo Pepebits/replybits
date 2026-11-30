@@ -313,6 +313,11 @@ const ADDED = {
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
   // run_id: a message sent by a step of a run after its first one.
+  // rev: moves on with every change, so a change made over a run read before another one is refused (a tap that came
+  // while a message was going out). claimed_at: when a message of the run was taken for sending.
+  runs: { rev: "INTEGER NOT NULL DEFAULT 0", claimed_at: "INTEGER" },
+  // A code is the first sender's who uses it, for a few uses only.
+  test_codes: { sender: "TEXT", uses: "INTEGER NOT NULL DEFAULT 0" },
   messages: { test: "INTEGER NOT NULL DEFAULT 0", run_id: "INTEGER",
     // The person's reaction to this message (a short name such as love, and its emoji), NULL when there is none or it
     // was taken back. edited_at: when the person last edited it (its text is then the new one, sealed as any text).
@@ -746,12 +751,18 @@ export function openStore(path, { box = PLAIN } = {}) {
       });
     },
     // The person deleted their message: it stays as a mark, without its text, and no longer edited.
-    unsendMessage: (accountId, mid, at = Date.now()) =>
-      q(`UPDATE messages SET kind = 'deleted', text = NULL, edited_at = NULL, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in'`).run(at, String(accountId), String(mid)).changes > 0,
+    // Only their own message: the sender must be the person of that conversation on that account.
+    unsendMessage: (accountId, userId, mid, at = Date.now()) => {
+      const gone =
+        q(`UPDATE messages SET kind = 'deleted', text = NULL, edited_at = NULL, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(at, String(accountId), String(mid), String(accountId), String(userId)).changes > 0;
+      // secure_delete has zeroed the old text; the write-ahead log still has it until it is reset.
+      if (gone) checkpoint();
+      return gone;
+    },
     // The person edited their message: the new text replaces the old one, sealed, and the message says it was edited.
     // Only their own message, never one already deleted. Not a new message: nothing unread, nothing counted.
-    editMessage: (accountId, userId, mid, text, at) =>
-      q(`UPDATE messages SET text = ?, edited_at = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND kind != 'deleted' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
+    editMessage: (accountId, userId, mid, text, at) => {
+      const done = q(`UPDATE messages SET text = ?, edited_at = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND kind != 'deleted' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
         texts.seal(text),
         at,
         at,
@@ -759,7 +770,11 @@ export function openStore(path, { box = PLAIN } = {}) {
         String(mid),
         String(accountId),
         String(userId),
-      ).changes > 0,
+      ).changes > 0;
+      // The old text is gone from the file; the write-ahead log is reset so it does not linger there either.
+      if (done) checkpoint();
+      return done;
+    },
     // The person reacted to a message of their conversation, or took the reaction back (`reaction` null). A mark on that
     // message: never a message itself, never unread, never counted.
     reactTo: (accountId, userId, mid, reaction, emoji, at) =>
@@ -1312,6 +1327,7 @@ export function openStore(path, { box = PLAIN } = {}) {
           ...overOf(r),
           Number(id),
         ).changes > 0;
+        if (changed && r.enabled === false) this.stopRuns(id, now);
         if (changed && simple && JSON.stringify(firstMessage(published).variants) !== JSON.stringify(dmOf(r).map((v) => ({ text: v.text, weight: v.weight ?? 1 })))) {
           const g = structuredClone(published);
           firstMessage(g).variants = dmOf(r).map((v) => ({ text: v.text, weight: v.weight ?? 1 }));
@@ -1323,7 +1339,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Archived: out of the matching and of the main list, name and figures kept. Restored: back, switched off.
     archiveRule(id, now) {
       rulesVersion++;
-      q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ? WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting')`).run(now, Number(id));
+      q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ?, rev = rev + 1 WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting')`).run(now, Number(id));
       return q(`UPDATE rules SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL`).run(now, now, Number(id)).changes > 0;
     },
     restoreRule(id, now) {
@@ -1335,11 +1351,27 @@ export function openStore(path, { box = PLAIN } = {}) {
       rulesVersion++;
       return q(`UPDATE rules SET media_mode = 'these', media_ids = ?, media_id = ?, next_since = NULL, next_known = '[]', updated_at = ? WHERE id = ? AND media_mode = 'next'`).run(JSON.stringify([String(mediaId)]), String(mediaId), now, Number(id)).changes > 0;
     },
+    // A comment stored with no automation, matched now that one was bound to its post: queued, and counted as matched
+    // with it, once.
+    rematch: (id, rule, now) =>
+      tx(() => {
+        const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
+        if (!before || before.status !== "ignored" || before.trigger != null) return false;
+        const ruleId = ruleIdOf(rule);
+        q(`UPDATE comments SET status = 'queued', rule = ?, rule_id = ?, retry_at = ? WHERE comment_id = ?`).run(rule, ruleId, now, id);
+        if (!before.test) bump(before.created_at, { ...before, rule, rule_id: ruleId }, "matched");
+        return true;
+      }),
     // Whether any comment on this post came in before then: a post seen before is not "the next post".
     mediaSeenBefore: (mediaId, before) => Boolean(q(`SELECT 1 FROM comments WHERE media_id = ? AND created_at < ? LIMIT 1`).get(String(mediaId), before)),
+    // Switched off, its runs stop where they are (test runs go on, as the test does).
     setRuleEnabled(id, enabled, now) {
       rulesVersion++;
-      return q(`UPDATE rules SET enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, now, Number(id)).changes > 0;
+      return tx(() => {
+        const changed = q(`UPDATE rules SET enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, now, Number(id)).changes > 0;
+        if (changed && !enabled) this.stopRuns(id, now);
+        return changed;
+      });
     },
     deleteRule(id) {
       rulesVersion++;
@@ -1426,21 +1458,44 @@ export function openStore(path, { box = PLAIN } = {}) {
     runByComment: (commentId) => runRow(q(`SELECT * FROM runs WHERE comment_id = ? ORDER BY id DESC LIMIT 1`).get(String(commentId)) ?? null),
     runs: (f = {}) => db.prepare(`SELECT * FROM runs ${f.ruleId != null ? "WHERE rule_id = ?" : ""} ORDER BY id`).all(...(f.ruleId != null ? [Number(f.ruleId)] : [])).map(runRow),
     // The oldest run with a step due, leaving out the accounts that cannot send right now.
-    nextRunDue(now, blocked = []) {
+    // `except`: runs already taken this turn.
+    nextRunDue(now, blocked = [], except = []) {
       const skip = blocked.length ? `AND (account_id IS NULL OR account_id NOT IN (${blocked.map(() => "?").join(",")}))` : "";
-      return runRow(db.prepare(`SELECT * FROM runs WHERE status IN ('active', 'waiting') AND due_at <= ? ${skip} ORDER BY due_at, id LIMIT 1`).get(now, ...blocked) ?? null);
+      const done = except.length ? `AND id NOT IN (${except.map(() => "?").join(",")})` : "";
+      return runRow(db.prepare(`SELECT * FROM runs WHERE status IN ('active', 'waiting') AND due_at <= ? ${skip} ${done} ORDER BY due_at, id LIMIT 1`).get(now, ...blocked, ...except.map(Number)) ?? null);
+    },
+    // A run taken for sending its message: only from "active" at revision `rev`. The run as taken, or null.
+    claimRun(id, rev, now) {
+      const changed = q(`UPDATE runs SET status = 'sending', claimed_at = ?, updated_at = ?, rev = rev + 1 WHERE id = ? AND rev = ? AND status = 'active'`).run(now, now, Number(id), Number(rev)).changes;
+      return changed ? runRow(q(`SELECT * FROM runs WHERE id = ?`).get(Number(id))) : null;
+    },
+    // Runs taken for sending before then and never written down: they may have been sent, so they end as failed.
+    // `keep`: runs whose bookkeeping is still being retried.
+    failStaleClaims(before, keep = []) {
+      const k = keep.length ? `AND id NOT IN (${keep.map(() => "?").join(",")})` : "";
+      return db.prepare(`UPDATE runs SET status = 'failed', due_at = NULL, error = 'may_have_been_sent', rev = rev + 1 WHERE status = 'sending' AND claimed_at IS NOT NULL AND claimed_at < ? ${k}`).run(before, ...keep.map(Number)).changes;
+    },
+    // Somebody answered this person by hand: their runs that are going stop. `exceptSending`: not while one of their
+    // messages is going out (an echo then is most likely that message).
+    stopRunsOf(contactId, now, { exceptSending = false } = {}) {
+      if (exceptSending && q(`SELECT 1 FROM runs r JOIN contacts c ON c.id = ? WHERE r.status = 'sending' AND (r.contact_id = c.id OR (r.contact_id IS NULL AND r.account_id = c.account_id AND r.user_id = c.user_id)) LIMIT 1`).get(Number(contactId))) return 0;
+      // A private reply or an automated message still waiting in the queue for this person is going out too.
+      if (exceptSending && q(`SELECT 1 FROM comments m JOIN contacts c ON c.id = ? WHERE m.status = 'queued' AND m.account_id = c.account_id AND m.user_id = c.user_id LIMIT 1`).get(Number(contactId))) return 0;
+      return q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ?, rev = rev + 1 WHERE contact_id = ? AND status IN ('active', 'waiting')`).run(now, Number(contactId)).changes;
     },
     // A run moves on, with the figures of the steps it went through and the tags it put on or took off, in one write.
     // `fields`: any of step, status, due_at, contact_id, attempts, error, last_sent_at, taps, dry. `bumps`: [[step,
     // metric]], not counted for a test run. `tags`: [{ action, name }].
-    moveRun(id, fields, { bumps = [], tags = [], now }) {
+    // `expectRev`: only when the run is still at that revision; false and nothing written otherwise.
+    moveRun(id, fields, { bumps = [], tags = [], now, expectRev = null }) {
       return tx(() => {
         const run = q(`SELECT * FROM runs WHERE id = ?`).get(Number(id));
         if (!run) return false;
+        if (expectRev != null && run.rev !== Number(expectRev)) return false;
         const allowed = ["step", "status", "due_at", "contact_id", "attempts", "error", "last_sent_at", "taps", "sent_steps", "dry"];
         const keys = Object.keys(fields).filter((k) => allowed.includes(k));
         const values = keys.map((k) => (k === "taps" || k === "sent_steps" ? JSON.stringify(fields[k]) : fields[k]));
-        db.prepare(`UPDATE runs SET ${[...keys.map((k) => `${k} = ?`), "updated_at = ?"].join(", ")} WHERE id = ?`).run(...values, now, Number(id));
+        db.prepare(`UPDATE runs SET ${[...keys.map((k) => `${k} = ?`), "updated_at = ?", "rev = rev + 1"].join(", ")} WHERE id = ?`).run(...values, now, Number(id));
         if (!run.test) for (const [step, metric] of bumps) bumpStep(now, run.rule_id, step, metric);
         const contact = fields.contact_id ?? run.contact_id;
         for (const t of tags) {
@@ -1466,12 +1521,21 @@ export function openStore(path, { box = PLAIN } = {}) {
           this.claimEcho(contact.account_id, m.mid, { ruleId: run.rule_id, rule: m.rule });
           q(`UPDATE messages SET run_id = ?, sent_at = ?, status = 'sent' WHERE account_id = ? AND mid = ?`).run(run.id, now, contact.account_id, String(m.mid));
         }
-        this.moveRun(run.id, fields, { bumps, now });
+        // The run as it was when the message was taken. A tap moved it on in between: the tap's way stands, and only
+        // the message is added to what the run has sent.
+        if (!this.moveRun(run.id, fields, { bumps, now, expectRev: run.rev ?? null })) {
+          const cur = runRow(q(`SELECT * FROM runs WHERE id = ?`).get(Number(run.id)));
+          if (cur) {
+            const merged = { sent_steps: [...new Set([...cur.sent_steps, ...(fields.sent_steps ?? [])])], last_sent_at: fields.last_sent_at ?? now };
+            if (cur.status === "sending") Object.assign(merged, { status: fields.status, step: fields.step, due_at: fields.due_at });
+            this.moveRun(run.id, merged, { bumps, now });
+          }
+        }
         return id;
       });
     },
     // Runs whose automation is gone or archived stop where they are.
-    stopRuns: (ruleId, now) => q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ? WHERE rule_id = ? AND status IN ('sending', 'active', 'waiting')`).run(now, Number(ruleId)).changes,
+    stopRuns: (ruleId, now) => q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ?, rev = rev + 1 WHERE rule_id = ? AND status IN ('active', 'waiting') AND test = 0`).run(now, Number(ruleId)).changes,
     // For a condition: whether a counted link sent in this run was opened, whether the person wrote back since.
     linkClicked: (commentId) => Boolean(commentId && q(`SELECT 1 FROM links WHERE comment_id = ? AND clicks > 0 LIMIT 1`).get(String(commentId))),
     repliedSince: (contactId, since) => Boolean(q(`SELECT 1 FROM messages WHERE contact_id = ? AND direction = 'in' AND kind != 'postback' AND at > ? LIMIT 1`).get(Number(contactId), since)),
@@ -1606,11 +1670,15 @@ export function openStore(path, { box = PLAIN } = {}) {
       return tx(() => {
         if (q(`SELECT 1 FROM test_codes WHERE code = ? AND expires_at > ? AND rule_id != ?`).get(String(code), now, Number(ruleId))) return false;
         q(`INSERT INTO test_codes (rule_id, code, user_id, username, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (rule_id) DO UPDATE SET code = excluded.code, user_id = excluded.user_id, username = excluded.username, created_at = excluded.created_at, expires_at = excluded.expires_at`).run(Number(ruleId), String(code), userId, username, now, expiresAt);
+           ON CONFLICT (rule_id) DO UPDATE SET code = excluded.code, user_id = excluded.user_id, username = excluded.username, created_at = excluded.created_at, expires_at = excluded.expires_at, sender = NULL, uses = 0`).run(Number(ruleId), String(code), userId, username, now, expiresAt);
         return true;
       });
     },
     testCode: (ruleId, now) => q(`SELECT * FROM test_codes WHERE rule_id = ? AND expires_at > ?`).get(Number(ruleId), now) ?? null,
+    // One use of a code by this sender: the first sender takes it, nobody else can, and it works TEST_USES times at
+    // most. False when it cannot be used.
+    useTestCode: (ruleId, sender, max, now) =>
+      q(`UPDATE test_codes SET sender = COALESCE(sender, ?), uses = uses + 1 WHERE rule_id = ? AND expires_at > ? AND (sender IS NULL OR sender = ?) AND uses < ?`).run(String(sender), Number(ruleId), now, String(sender), max).changes > 0,
     testCodeByCode: (code, now) => q(`SELECT * FROM test_codes WHERE code = ? AND expires_at > ?`).get(String(code), now) ?? null,
     anyTestCode: (now) => Boolean(q(`SELECT 1 FROM test_codes WHERE expires_at > ? LIMIT 1`).get(now)),
     pruneTestCodes: (now) => q(`DELETE FROM test_codes WHERE expires_at <= ?`).run(now).changes,

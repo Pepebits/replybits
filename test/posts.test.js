@@ -128,12 +128,22 @@ test("posts: without Instagram's answer the form offers the id field, and a wron
   assert.equal(p.app.store.ruleByName("z").media_mode, "all");
 });
 
-test("posts: an automation waiting for the next post binds to the first new one, with any other waiting one, never to an old one", async (t) => {
+test("posts: an automation waiting for the next post binds to a new post of the account, confirmed by Instagram, from a comment with its keyword", async (t) => {
+  // Instagram's answer about one post: the account's own, published now, unless listed otherwise.
+  const owners = new Map([["17900000000000666", "someone-else"]]);
   const fetch = withMedia(() => json({ data: POSTS.slice(0, 2) }));
-  const p = await panel(t, { fetch });
+  const media = async (url, init) => {
+    const m = String(url).match(/\/(\d+)\?fields=id%2Ctimestamp%2Cowner/);
+    if (m) {
+      fetch.calls.push({ url: String(url) });
+      return json({ id: m[1], timestamp: new Date(p.app.clock.t).toISOString(), owner: { id: owners.get(m[1]) ?? ACCOUNT } });
+    }
+    return fetch(url, init);
+  };
+  media.calls = fetch.calls;
+  media.messages = fetch.messages;
+  const p = await panel(t, { fetch: media });
   await p.login();
-  // A comment on a post before anything waits: that post is not new.
-  p.app.processor.ingest(commentPayload({ id: "old-1", text: "hola", mediaId: "17900000000000077" }));
   await p.request("/panel/automations/new"); // the list of posts the account had, cached
   p.app.clock.t += 60_000;
   for (const name of ["lanzamiento", "otra"]) assert.equal((await p.post("/panel/automations", { name, keywords: "QUIERO", dm_text: `De ${name}`, media_mode: "next", enabled: "1" })).status, 303);
@@ -141,14 +151,25 @@ test("posts: an automation waiting for the next post binds to the first new one,
   assert.deepEqual([waiting.media_mode, waiting.next_known], ["next", ["17900000000000001", "17900000000000002"]]);
   assert.match((await p.request("/panel/automations")).text, />Próxima publicación</);
   assert.match((await p.request(`/panel/automations/${waiting.id}`)).text, /Esperando una publicación nueva desde el/);
-  // Comments on posts it already had, or on one seen before, bind nothing and match nothing.
+  p.app.clock.t += 60_000;
+  const checked = () => fetch.calls.filter((c) => /fields=id%2Ctimestamp%2Cowner/.test(c.url)).length;
+  // A post it already had: no check, no binding.
   p.app.processor.ingest(commentPayload({ id: "c-a", text: "QUIERO", mediaId: "17900000000000001", userId: "u-a" }));
-  p.app.processor.ingest(commentPayload({ id: "c-b", text: "QUIERO", mediaId: "17900000000000077", userId: "u-b" }));
-  assert.deepEqual([p.app.store.get("c-a").status, p.app.store.get("c-b").status], ["ignored", "ignored"]);
-  // The first comment on a new post, keyword or not, binds both.
-  p.app.processor.ingest(commentPayload({ id: "c-new", text: "¡qué bonito!", mediaId: "17900000000000555", userId: "u-c" }));
+  // A comment without the keyword on a new post: no check either.
+  p.app.processor.ingest(commentPayload({ id: "c-b", text: "¡qué bonito!", mediaId: "17900000000000555", userId: "u-b" }));
+  // Another account's post: checked, not bound.
+  p.app.processor.ingest(commentPayload({ id: "c-c", text: "QUIERO", mediaId: "17900000000000666", userId: "u-c" }));
+  await p.app.processor.settled();
+  assert.equal(checked(), 1);
+  assert.deepEqual(["c-a", "c-b", "c-c"].map((id) => p.app.store.get(id).status), ["ignored", "ignored", "ignored"]);
+  assert.equal(p.app.store.ruleByName("lanzamiento").media_mode, "next");
+  // The keyword on a new post of the account: both bound, and that very comment answered.
+  p.app.processor.ingest(commentPayload({ id: "c-new", text: "QUIERO", mediaId: "17900000000000555", userId: "u-d" }));
+  await p.app.processor.settled();
   for (const name of ["lanzamiento", "otra"]) assert.deepEqual([p.app.store.ruleByName(name).media_mode, p.app.store.ruleByName(name).media_ids], ["these", ["17900000000000555"]]);
-  p.app.processor.ingest(commentPayload({ id: "c-new-2", text: "QUIERO", mediaId: "17900000000000555", userId: "u-d" }));
+  assert.equal(p.app.store.get("c-new").status, "queued");
+  assert.equal(p.app.store.get("c-new").rule, "lanzamiento");
+  p.app.processor.ingest(commentPayload({ id: "c-new-2", text: "QUIERO", mediaId: "17900000000000555", userId: "u-e" }));
   assert.equal(p.app.store.get("c-new-2").status, "queued");
   assert.match((await p.request("/panel/settings/history")).text, /Automatización atada a la publicación nueva que esperaba: lanzamiento/);
 });
