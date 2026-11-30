@@ -620,6 +620,8 @@ export default {
       connect: "Connect to…",
       connectFor: "Connect “{out}” of {step} to…",
       nowhere: "No step (ends here)",
+      panMode: "Move the canvas",
+      touchHint: "On a touch screen, one finger scrolls the page. To move the canvas, turn on “Move the canvas” or use the zoom; to move a card, hold it for a moment and drag it.",
       cardHelp: "Arrow keys: move. Enter: fields. Delete: delete.",
       moved: "{step} moved.",
       connected: "“{out}” now goes to {to}.",

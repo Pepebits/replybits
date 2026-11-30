@@ -163,6 +163,21 @@
   }
   const rowY = (s, i) => s.y + CARD_HEAD + ROW_H * i + 18;
 
+  // Where a menu sits: tied to its button by CSS anchor positioning, so it follows the button as the page scrolls and
+  // flips when there is no room (see .flow-menu in panel.css). Where the browser has no anchor positioning, placed
+  // here from the button's box, again on every scroll and resize while it is open, and closed once its button has
+  // scrolled out of sight.
+  const ANCHORED = typeof CSS !== "undefined" && CSS.supports?.("position-area", "block-end");
+  let anchors = 0;
+  // <menu-place>
+  // A menu's place in the viewport from its button's box: under it, or over it when there is no room below, never
+  // past an edge. `gone`: the button is out of sight, so the menu closes.
+  const menuPlace = (r, w, h, vw, vh) => ({
+    left: Math.max(8, Math.min(r.left, vw - w - 8)),
+    top: vh - r.bottom > h + 8 ? r.bottom + 4 : Math.max(8, r.top - h - 4),
+    gone: r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw,
+  });
+  // </menu-place>
   // ---------- the page: the static drawing gives way to the canvas ----------
   root.querySelector("[data-flow-noscript]").hidden = true;
   root.querySelector("[data-flow-intro]").hidden = false;
@@ -196,12 +211,16 @@
   wireMenu(addTrigger, addMenu, addList, addItems, () => addItems[0]);
   const zoomButton = (name, label, onclick) => el("button", { type: "button", class: "btn btn-icon", onclick }, iconOf(name), el("span", { class: "btn-label", text: label }));
   const zoomButtons = [zoomButton("zoomOut", k.editor.zoomOut, () => zoom(view.scale - 0.2)), zoomButton("zoomReset", k.editor.zoomReset, () => zoom(1, true)), zoomButton("zoomIn", k.editor.zoomIn, () => zoom(view.scale + 0.2))];
+  // On a touch screen one finger scrolls the page, as anywhere else. This switch makes one finger move the canvas
+  // instead (and a card at once, without holding it); a mouse moves the canvas either way.
+  const panToggle = el("button", { type: "button", class: "btn btn-icon flow-pan", "aria-pressed": "false", onclick: () => setPanMode(panToggle.getAttribute("aria-pressed") !== "true") }, iconOf("move"), el("span", { class: "btn-label", text: k.editor.panMode }));
   const toolbar = el(
     "div",
     { class: "flow-toolbar" },
     el("div", { class: "flow-tools" }, addTrigger, addMenu),
-    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.zoom }, ...zoomButtons),
+    el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.zoom }, panToggle, ...zoomButtons),
   );
+  const touchHint = el("p", { class: "hint flow-touch-hint", text: k.editor.touchHint });
   const help = el("p", { id: "flow-card-help", class: "sr-only", text: k.editor.cardHelp });
   const svg = sv("svg", { class: "flow-canvas-svg", role: "group", "aria-label": k.editor.canvas });
   const defs = sv("defs", {}, sv("marker", { id: "flow-edit-arrow", class: "flow-arrow", viewBox: "0 0 10 10", refX: 4, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto-start-reverse" }, sv("path", { d: "M0 0L10 5L0 10z" })));
@@ -216,7 +235,11 @@
   const panelTitle = el("h2", { id: "h-flow-panel", tabindex: "-1", text: k.editor.panelTitle });
   const panel = el("aside", { class: "card flow-panel", "aria-labelledby": "h-flow-panel" }, panelTitle, panelBody);
   const workspace = el("div", { class: "flow-workspace" }, canvas, panel);
-  root.append(toolbar, saveState, alertBox, help, workspace);
+  root.append(toolbar, touchHint, saveState, alertBox, help, workspace);
+  function setPanMode(on) {
+    panToggle.setAttribute("aria-pressed", on ? "true" : "false");
+    canvas.classList.toggle("flow-pan-mode", on);
+  }
 
   // ---------- drawing ----------
   function applyView() {
@@ -479,13 +502,34 @@
   // keyboard, the focus on `first()` (the current choice). Arrow keys, Home and End move; Tab or Escape closes it, and
   // closing gives the focus back to the button.
   function wireMenu(trigger, menu, list, items, first) {
+    if (ANCHORED) {
+      const name = `--flow-anchor-${++anchors}`;
+      trigger.style.setProperty("anchor-name", name);
+      menu.style.setProperty("position-anchor", name);
+    }
+    const place = () => {
+      if (!menu.matches(":popover-open")) return;
+      const at = menuPlace(trigger.getBoundingClientRect(), menu.offsetWidth, menu.offsetHeight, innerWidth, innerHeight);
+      if (at.gone) return menu.hidePopover();
+      menu.style.left = `${at.left}px`;
+      menu.style.top = `${at.top}px`;
+    };
+    const follow = (on) => {
+      if (ANCHORED) return;
+      const how = { capture: true, passive: true };
+      if (on) {
+        addEventListener("scroll", place, how);
+        addEventListener("resize", place, how);
+      } else {
+        removeEventListener("scroll", place, how);
+        removeEventListener("resize", place, how);
+      }
+    };
     const open = (byKeyboard) => {
       // `source` keeps the button in the menu's light-dismiss group, so pressing it again closes the menu.
       menu.showPopover({ source: trigger });
-      const r = trigger.getBoundingClientRect();
-      const below = innerHeight - r.bottom;
-      menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
-      menu.style.top = below > menu.offsetHeight + 8 ? `${r.bottom + 4}px` : `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
+      if (!ANCHORED) place();
+      follow(true);
       trigger.setAttribute("aria-expanded", "true");
       if (byKeyboard) first().focus();
     };
@@ -498,6 +542,7 @@
     trigger.addEventListener("click", () => (menu.matches(":popover-open") ? menu.hidePopover() : open(false)));
     menu.addEventListener("toggle", (e) => {
       if (e.newState === "open") return;
+      follow(false);
       trigger.setAttribute("aria-expanded", "false");
       if (menu.contains(document.activeElement) || document.activeElement === document.body) trigger.focus();
     });
@@ -646,8 +691,57 @@
     return { x: (e.clientX - r.left - view.x) / view.scale, y: (e.clientY - r.top - view.y) / view.scale };
   };
   let drag = null;
+  // A finger on a touch screen, outside "move the canvas": the page scrolls as usual. Holding a card (or a way out)
+  // still for a moment picks it up; moving first is a scroll, and the browser takes it.
+  const HOLD_MS = 450;
+  let held = null;
+  const letGo = () => {
+    if (held) clearTimeout(held.timer);
+    held = null;
+  };
+  // While a card is picked up by a finger, the page does not scroll under it.
+  addEventListener(
+    "touchmove",
+    (e) => {
+      if (drag?.touch && e.cancelable) e.preventDefault();
+    },
+    { passive: false },
+  );
   svg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    if (e.pointerType === "touch" && !canvas.classList.contains("flow-pan-mode")) {
+      letGo();
+      if (!e.isPrimary || !e.target.closest?.(".flow-card")) return;
+      const start = { x: e.clientX, y: e.clientY, id: e.pointerId, target: e.target };
+      held = {
+        ...start,
+        timer: setTimeout(() => {
+          if (!held || held.id !== start.id) return;
+          held = null;
+          grab({ clientX: start.x, clientY: start.y, pointerId: start.id, target: start.target }, true);
+          canvas.classList.add("flow-dragging");
+        }, HOLD_MS),
+      };
+      return;
+    }
+    grab(e, false);
+    e.preventDefault();
+  });
+  // A tap on a card (a finger that did not hold it) selects it.
+  svg.addEventListener("pointerup", (e) => {
+    if (!held || held.id !== e.pointerId) return;
+    const g = held.target.closest?.(".flow-card");
+    letGo();
+    if (g) {
+      select(g.dataset.step);
+      cards.querySelector(`[data-step="${g.dataset.step}"]`)?.focus({ preventScroll: true });
+    }
+  });
+  svg.addEventListener("pointercancel", letGo);
+  svg.addEventListener("pointermove", (e) => {
+    if (held && held.id === e.pointerId && Math.hypot(e.clientX - held.x, e.clientY - held.y) > 10) letGo();
+  });
+  function grab(e, touch) {
     const port = e.target.closest?.(".flow-port-hit");
     const g = e.target.closest?.(".flow-card");
     const at = toWorld(e);
@@ -659,9 +753,13 @@
       const s = byId(g.dataset.step);
       drag = { kind: "move", s, dx: at.x - s.x, dy: at.y - s.y, moved: false };
     } else drag = { kind: "pan", x: e.clientX - view.x, y: e.clientY - view.y };
-    svg.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  });
+    drag.touch = touch;
+    try {
+      svg.setPointerCapture(e.pointerId);
+    } catch {
+      // the finger already left
+    }
+  }
   svg.addEventListener("pointermove", (e) => {
     if (!drag || !svg.hasPointerCapture(e.pointerId)) return;
     const at = toWorld(e);

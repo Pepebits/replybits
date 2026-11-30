@@ -1893,7 +1893,7 @@ export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasD
 <p class="hint" data-flow-intro hidden>${k.editor.intro}</p>
 <p class="notice notice-warn" data-flow-noscript>${k.editor.noScript} <a href="${flowBase(rule)}/form">${k.editForm}</a></p>
 <p class="sr-only" role="status" data-flow-status></p>
-<template data-flow-icons>${["plus", "zoomOut", "zoomReset", "zoomIn"].map((n) => html`<span data-icon="${n}">${icon(n)}</span>`)}</template>
+<template data-flow-icons>${["plus", "zoomOut", "zoomReset", "zoomIn", "move"].map((n) => html`<span data-icon="${n}">${icon(n)}</span>`)}</template>
 <div class="flow-static" data-flow-static>
 <div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(graph, { id: "flow-draft", rule, bad })}</div>
 <section class="card" aria-labelledby="h-flow-draft-list">
