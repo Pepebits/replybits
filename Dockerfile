@@ -1,5 +1,5 @@
 # Builds for linux/amd64 and linux/arm64 as it is: no native modules, no build step.
-FROM node:22-alpine
+FROM node:26-alpine
 LABEL org.opencontainers.image.title="ReplyBits" \
       org.opencontainers.image.description="Instagram comment with a keyword -> one private message with a link, through the official API" \
       org.opencontainers.image.source="https://github.com/Pepebits/replybits" \

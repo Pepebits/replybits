@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/banner.png" alt="ReplyBits" width="720"></p>
 
-Someone comments a keyword on a post or reel of your professional Instagram account and gets one private message with your link. ReplyBits is a small service you host yourself: one Node 22 process, no dependencies, SQLite, the official Instagram API, and a web panel.
+Someone comments a keyword on a post or reel of your professional Instagram account and gets one private message with your link. ReplyBits is a small service you host yourself: one Node 26 process, no dependencies, SQLite, the official Instagram API, and a web panel.
 
 <p align="center"><img src="docs/screenshots/02-summary.jpg" alt="The panel's summary page" width="720"></p>
 
