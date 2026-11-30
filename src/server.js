@@ -23,7 +23,7 @@ function readBody(req) {
   });
 }
 
-export function createServer({ config, processor, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
+export function createServer({ config, processor, inbox = null, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
   const send = (res, status, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(status, { "Content-Type": type, "X-Content-Type-Options": "nosniff" });
     res.end(body);
@@ -47,6 +47,8 @@ export function createServer({ config, processor, store, accounts, apps, connect
     store.setSetting("webhook_at", now());
     // Stored before the 200, so a comment Meta was told we have is never lost. Sending happens after.
     const queued = processor.ingest(payload, { appId: app.id });
+    // Direct messages, echoes, read receipts and buttons, stored the same way, before the answer.
+    inbox?.ingest(payload, { appId: app.id });
     send(res, 200, "ok");
     if (queued) processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) }));
   }

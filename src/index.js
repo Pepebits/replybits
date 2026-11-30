@@ -23,6 +23,7 @@ const guard = (name, fn) => () => Promise.resolve().then(fn).catch((e) => log(na
 const daily = async () => {
   await accounts.refreshIfDue();
   await accounts.fillUsernames();
+  await app.inbox.fillUsernames();
 };
 
 // The queues: what is due goes out every few seconds. Retries, budgets and pending notifications live in SQLite,
@@ -37,6 +38,8 @@ const timers = [
 guard("cleanup_error", () => app.panel.cleanUp())();
 guard("token_refresh_failed", daily)();
 guard("tick_error", () => processor.tick())();
+// Every account subscribed to comments and messages; one that is already is left alone. Failures show in Cuentas.
+guard("subscribe_error", () => app.inbox.resubscribe())();
 guard("prune_error", () => app.prune())();
 
 server.listen(config.port, "0.0.0.0", () => {

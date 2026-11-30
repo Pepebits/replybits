@@ -12,8 +12,55 @@
   const to = MOVED[location.pathname]?.[location.hash.slice(1)];
   if (to) location.replace(to);
 
+  // Where the stylesheet cannot open a conversation at its newest message, the script does.
+  const latestMessage = document.querySelector(".msg-latest");
+  if (latestMessage && !CSS.supports("scroll-initial-target", "nearest") && !location.hash) latestMessage.scrollIntoView({ behavior: "instant", block: "nearest" });
+
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+  // The inbox: while the tab is in sight, ask now and then whether a message came in. When one has, say so and offer
+  // to reload; the page is never rewritten under the reader. A hidden tab asks nothing; an ended session stops it.
+  const live = document.querySelector("[data-live]");
+  if (live) {
+    let latest = Number(live.dataset.latest) || 0;
+    let timer = null;
+    const stop = () => {
+      clearInterval(timer);
+      timer = null;
+    };
+    const show = () => {
+      const again = document.createElement("a");
+      again.href = location.pathname + location.search;
+      again.textContent = live.dataset.reload;
+      live.replaceChildren(document.createTextNode(`${live.dataset.text} `), again);
+      live.hidden = false;
+    };
+    const check = async () => {
+      try {
+        const res = await fetch(live.dataset.live, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+        if (!res.ok) return stop();
+        const state = await res.json();
+        if (Number(state.latest) > latest) {
+          latest = Number(state.latest);
+          show();
+        }
+      } catch {
+        // offline for a moment: the next turn tries again
+      }
+    };
+    const start = () => {
+      if (!timer) timer = setInterval(check, 20_000);
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stop();
+      else {
+        check();
+        start();
+      }
+    });
+    if (!document.hidden) start();
+  }
 
   // Dates arrive in UTC: show them in the reader's own time zone.
   const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });

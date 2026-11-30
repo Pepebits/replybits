@@ -41,14 +41,15 @@ test("figures: each change of a comment is counted once, in the same write, and 
   await deliver(app, commentPayload({ id: "c2", text: "DEMO", userId: "u2" })); // the same delivery again
   await deliver(app, commentPayload({ id: "c3", text: "hola", userId: "u1" })); // no automation
   const today = dayOf(app.clock.t);
-  assert.deepEqual(s.statTotals({ from: today, to: today }), { received: 3, matched: 2, sent: 1, failed: 1 });
+  // dm_out: the private reply also starts a conversation in the inbox.
+  assert.deepEqual(s.statTotals({ from: today, to: today }), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1 });
   assert.equal(s.people({ from: today, to: today }), 2);
   // Per automation: only its own; "no automation" is not one.
-  assert.deepEqual(s.statRules({}).map((r) => [r.rule, r.metrics, r.people]), [["demo", { received: 2, matched: 2, sent: 1, failed: 1 }, 2]]);
+  assert.deepEqual(s.statRules({}).map((r) => [r.rule, r.metrics, r.people]), [["demo", { received: 2, matched: 2, sent: 1, failed: 1, dm_out: 1 }, 2]]);
   // Marking a finished comment again does not count it twice.
   s.markSent("c2", app.clock.t);
   s.markDone("c1", "failed", "again");
-  assert.deepEqual(s.statTotals({}), { received: 3, matched: 2, sent: 1, failed: 1 });
+  assert.deepEqual(s.statTotals({}), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1 });
   // A queued comment that runs out of time counts as expired, on the day it came in.
   s.insert({ commentId: "c4", userId: "u4", mediaId: null, accountId: ACCOUNT, text: "demo" }, "demo", "queued", app.clock.t - 8 * DAY);
   assert.equal(s.expire(app.clock.t - 7 * DAY), 1);
@@ -122,7 +123,8 @@ test("figures: an automation renamed keeps its figures; one deleted keeps its na
   await deliver(p.app, commentPayload({ id: "c1", text: "DEMO" }));
   await p.post(`/panel/automations/${id}`, { name: "demo-nueva", keywords: "DEMO", dm_text: "Hola", cooldown_days: "0", enabled: "1" });
   await deliver(p.app, commentPayload({ id: "c2", text: "DEMO", userId: "u2" }));
-  assert.deepEqual(p.app.store.statTotals({ ruleId: id }), { received: 2, matched: 2, sent: 2 });
+  const { dm_out: _out, ...comments } = p.app.store.statTotals({ ruleId: id });
+  assert.deepEqual(comments, { received: 2, matched: 2, sent: 2 });
   const home = (await p.request("/panel")).text;
   assert.match(home, new RegExp(`<a href="/panel/automations/${id}">demo-nueva</a>`));
 });

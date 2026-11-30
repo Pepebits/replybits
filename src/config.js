@@ -29,6 +29,8 @@ export function loadConfig(env = process.env) {
     retentionDays: int(env.LOG_RETENTION_DAYS, 30),
     // How long a counted link keeps working after it is sent.
     linkDays: int(env.LINK_RETENTION_DAYS, 90),
+    // How long the inbox keeps a conversation's messages.
+    conversationDays: int(env.CONVERSATION_RETENTION_DAYS, 30),
     // The first user's password, and the way back in: a new value resets the password of PANEL_USERNAME.
     panelPassword: str(env.PANEL_PASSWORD),
     panelUsername: str(env.PANEL_USERNAME).toLowerCase() || "admin",
@@ -54,6 +56,7 @@ export function loadConfig(env = process.env) {
     hourlyBudget: str(env.HOURLY_BUDGET),
     retentionDays: str(env.LOG_RETENTION_DAYS),
     linkDays: str(env.LINK_RETENTION_DAYS),
+    conversationDays: str(env.CONVERSATION_RETENTION_DAYS),
     notifyWebhookUrl: c.notifyWebhookUrl,
     notifyWebhookSecret: c.notifyWebhookSecret,
     telegramBotToken: c.telegramBotToken,

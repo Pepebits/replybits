@@ -7,6 +7,7 @@ import { pageWindow } from "./paging.js";
 import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, PEOPLE_DAYS } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
+import { FIELDS } from "../inbox.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
 class Safe {
@@ -86,6 +87,7 @@ export const THEMES = ["auto", "light", "dark"];
 // The menu: key, path, administrators only. Room for more sections below the simulator.
 const NAV = [
   ["home", "", false],
+  ["inbox", "/inbox", false],
   ["accounts", "/accounts", true],
   ["rules", "/automations", false],
   ["log", "/log", false],
@@ -100,7 +102,8 @@ const NAV_HREF = { ...Object.fromEntries(NAV.map(([key, path]) => [key, BASE + p
 // `subtitle` goes before the title in the window's name (a tab of Ajustes). `before` goes above the notices (tabs).
 // The theme and whether the menu is folded come with the request (requestContext), as the language does: the page
 // is sent already in them, with no script.
-function page({ title, subtitle = null, body, before = "", nav = null, csrf = null, dryRun = false, me = null, flash = null, error = null, narrow = false, bare = false }) {
+// `unread`: open conversations with something not read yet, a number next to the inbox in the menu.
+function page({ title, subtitle = null, body, before = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false }) {
   const ctx = requestContext();
   const theme = THEMES.includes(ctx.theme) ? ctx.theme : "auto";
   const menu = Boolean(csrf) && !bare;
@@ -109,7 +112,9 @@ function page({ title, subtitle = null, body, before = "", nav = null, csrf = nu
   const back = ctx.here ?? NAV_HREF[nav] ?? BASE;
   const admin = me?.role === "admin";
   const current = (key) => (nav === key ? raw(' aria-current="page"') : "");
-  const link = ([key, path, adminOnly]) => (adminOnly && !admin ? "" : html`<li><a href="${BASE + path}"${current(key)}>${icon(key)}<span class="side-label">${t.nav[key]}</span></a></li>`);
+  const waiting = unread || ctx.unread || 0;
+  const count = (key) => (key === "inbox" && waiting > 0 ? html` <span class="nav-count">${num(waiting)}<span class="sr-only"> ${t.inbox.unreadNav}</span></span>` : "");
+  const link = ([key, path, adminOnly]) => (adminOnly && !admin ? "" : html`<li><a href="${BASE + path}"${current(key)}>${icon(key)}<span class="side-label">${t.nav[key]}${count(key)}</span></a></li>`);
   return html`<!doctype html>
 <html lang="${t.lang}" data-theme="${theme}">
 <head>
@@ -364,6 +369,7 @@ const SECRETS = {
   errorDsn: { group: "errors", label: () => t.settings.errors.dsn, empty: [], keep: [], also: () => "" },
 };
 export const asks = {
+  deleteContact: (c) => ({ id: `del-contact-${c.id}`, nav: "inbox", action: `${BASE}/inbox/${c.id}/delete`, back: `${BASE}/inbox/${c.id}`, title: fill(t.inbox.deleteTitle, { name: contactName(c) }), body: t.inbox.deleteBody, confirm: t.inbox.deleteConfirm }),
   deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
@@ -607,6 +613,7 @@ ${figure(s.people, num(T.people.value), peopleHint, T.people.delta, p)}
 ${figure(s.sent, num(T.sent.value), T.dryRun ? fill(s.sentDry, { n: num(T.dryRun) }) : s.sentHint, T.sent.delta, p, { kind: "stat-sent" })}
 ${figure(s.rate, T.rate.value == null ? "—" : pct(T.rate.value), T.rate.value == null ? s.rateNone : s.rateHint, T.rate.delta, p)}
 ${figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true })}
+${T.opened.value ? figure(s.opened, num(T.opened.value), s.openedHint, T.opened.delta, p) : ""}
 ${clicks ? html`${figure(s.clicks, num(T.clicks.value), s.clicksHint, T.clicks.delta, p)}${figure(s.clickers, num(T.clickers.value), s.clickersHint, T.clickers.delta, p)}` : ""}
 </dl>`;
 }
@@ -768,12 +775,20 @@ ${
 </section>`;
 }
 
+// Which events an account sends here: comments and messages, comments only, or none yet, with Meta's reason.
+const subscription = (a) => {
+  const w = t.accounts.subscribed;
+  const state = a.subscribedFields === FIELDS ? badge("on", w.all) : a.subscribedFields ? badge("dry_run", w.comments) : a.subscribeError ? badge("failed", w.none) : badge("off", w.unknown);
+  return html`${state}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
+};
+
 export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
   const ready = links.filter((l) => l.url);
   const rows = accounts.map((a) => [
     cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
     cell(a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id, "mono"),
     cell(html`${tokenBadge(a.tokenState)}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
+    cell(subscription(a)),
     cell(fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget }), "nowrap"),
     cell(a.queued),
     cell(when(a.connected_at), "nowrap"),
@@ -796,7 +811,7 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
         ? dataTable({
             id: "cap-accounts",
             caption: t.accounts.title,
-            cols: [t.accounts.account, t.accounts.id, t.accounts.token, t.accounts.lastHour, t.accounts.queued, t.accounts.connected, t.accounts.actions],
+            cols: [t.accounts.account, t.accounts.id, t.accounts.token, t.accounts.webhook, t.accounts.lastHour, t.accounts.queued, t.accounts.connected, t.accounts.actions],
             rows,
           })
         : html`<p class="empty">${t.accounts.none}</p>`
@@ -1039,7 +1054,182 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.accou
 </div>
 ${foot(html`<button type="submit" class="btn btn-primary">${s.submit}</button>`)}
 </form>
-${outcome()}`,
+${outcome()}
+<section aria-labelledby="h-sim-dm" class="card">
+<h2 id="h-sim-dm" class="with-icon">${titled("inbox", s.dmTitle)}</h2>
+<p>${s.dmIntro}</p>
+${
+  accounts.length
+    ? html`<form method="post" action="${BASE}/simulator/dm" class="form">
+${csrfField(csrf)}
+<div class="field">
+<label for="dm-account">${s.account}</label>
+<select id="dm-account" name="account">${accounts.map((a) => html`<option value="${a.id}">${accountName(a)}</option>`)}</select>
+</div>
+<div class="field">
+<label for="dm-username">${s.dmUsername}</label>
+<input type="text" id="dm-username" name="username" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="dm-username-hint">
+<span id="dm-username-hint" class="hint">${s.dmUsernameHint}</span>
+</div>
+<div class="field">
+<label for="dm-text">${s.dmText} <span aria-hidden="true">*</span></label>
+<textarea id="dm-text" name="text" rows="3" required maxlength="1000"></textarea>
+</div>
+${foot(html`<button type="submit" class="btn btn-primary">${s.dmSubmit}</button>`)}
+</form>`
+    : html`<p class="empty">${t.accounts.none}</p>`
+}
+</section>`,
+  });
+}
+
+// ---------- inbox ----------
+
+// Who a contact is: their username, or the end of their id until Instagram tells us the name.
+const contactName = (c) => (c.username ? `@${c.username}` : fill(t.inbox.unknown, { id: String(c.user_id).slice(-4) }));
+// What a message says: its text, or what it holds when it is not text. Media is never shown from Meta's servers.
+const messageBody = (m) => {
+  const what = t.inbox.kinds[m.kind] ?? t.inbox.kinds.other;
+  if (m.kind === "text" || m.kind === "postback") return m.text ?? what;
+  return m.text ? `${what} · ${m.text}` : what;
+};
+// Who wrote it, in words: never only the side of the screen or the colour.
+const author = (m, c, me) => {
+  const x = t.inbox.who;
+  if (m.direction === "in") return contactName(c);
+  if (m.source === "automation") return fill(x.automation, { rule: m.rule || "—" });
+  if (m.source === "instagram") return x.instagram;
+  return m.sent_by && m.sent_by !== me?.username ? fill(x.user, { name: m.sent_by }) : x.you;
+};
+const replyBadge = (m) => {
+  const s = t.inbox.status;
+  if (m.status === "failed") return badge("failed", s.failed);
+  if (m.status === "queued") return badge("queued", s.queued);
+  if (m.status === "dry_run") return badge("dry_run", s.dry_run);
+  if (m.seen_at) return badge("sent", s.seen);
+  return m.status === "sent" ? badge("on", s.sent) : "";
+};
+const left = (ms) => {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  return minutes >= 60 ? fill(t.inbox.hours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.inbox.minutes, { m: minutes });
+};
+
+// The list of conversations. `current`: the one open beside it.
+function conversationList(contacts, last, current = null) {
+  if (!contacts.length) return html`<p class="empty">${t.inbox.none}</p>`;
+  return html`<ul class="convos">${contacts.map((c) => {
+    const m = last.get(c.id);
+    const unread = c.unread > 0 && !c.closed;
+    return html`<li><a class="convo${unread ? " convo-unread" : ""}" href="${BASE}/inbox/${c.id}"${c.id === current ? raw(' aria-current="page"') : ""}>
+<span class="convo-top"><strong class="convo-name">${contactName(c)}</strong>${unread ? html` <span class="badge badge-count">${fill(t.inbox.unreadCount, { n: num(c.unread) })}</span>` : ""}${c.closed ? html` ${badge("off", t.inbox.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : ""}</span>
+<span class="convo-last">${m ? html`${m.direction === "out" ? html`<span class="convo-who">${t.inbox.who.youShort} </span>` : ""}${messageBody(m)}` : ""}</span>
+<span class="convo-when">${when(c.last_at)}</span>
+</a></li>`;
+  })}</ul>`;
+}
+
+// What a live page listens to: the newest message the server has. The page's script asks for it now and then, and
+// when it changes offers to reload. Without the script the page is just a page.
+const liveNotice = (latest) =>
+  html`<p class="notice notice-ok live" data-live="${BASE}/inbox/state" data-latest="${latest}" data-text="${t.inbox.live.text}" data-reload="${t.inbox.live.reload}" role="status" hidden></p>`;
+
+export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last, filters, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, flash = null, error = null }) {
+  const i = t.inbox;
+  const href = (k, f = filters) => {
+    const u = new URLSearchParams();
+    if (f.filter && f.filter !== "all") u.set("filter", f.filter);
+    if (f.q) u.set("q", f.q);
+    if (k > 1) u.set("page", k);
+    const s = u.toString();
+    return `${BASE}/inbox${s ? `?${s}` : ""}`;
+  };
+  return page({
+    title: i.title,
+    nav: "inbox",
+    csrf,
+    dryRun,
+    me,
+    unread,
+    flash,
+    error,
+    body: html`${liveNotice(latest)}
+<nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "unanswered", "closed"].map(
+      (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
+    )}</ul></nav>
+<search>
+<form method="get" action="${BASE}/inbox" class="filters inbox-search" aria-label="${i.search}">
+${filters.filter !== "all" ? html`<input type="hidden" name="filter" value="${filters.filter}">` : ""}
+<div class="field"><label for="inbox-q">${i.search}</label>
+<input type="search" id="inbox-q" name="q" value="${filters.q}" maxlength="64" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
+${foot(html`${filters.q ? html`<a class="btn" href="${href(1, { ...filters, q: "" })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${i.searchSubmit}</button>`)}
+</form>
+</search>
+<p class="muted">${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
+${conversationList(contacts, last)}
+${pager({ label: i.pages, page: n, pages, total, per, href })}`,
+  });
+}
+
+export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), windowLeft = 0, draft = "", errors = {}, latest = 0, flash = null, error = null }) {
+  const i = t.inbox;
+  const admin = me?.role === "admin";
+  const del = asks.deleteContact(c);
+  const open = windowLeft > 0;
+  const toggle = c.closed
+    ? html`<form method="post" action="${BASE}/inbox/${c.id}/reopen">${csrfField(csrf)}<button type="submit" class="btn">${i.reopen}</button></form>`
+    : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn">${i.close}</button></form>`;
+  // The page opens at the newest message, unless it has something to say at the top.
+  const newest = !flash && !error ? messages.at(-1)?.id : null;
+  const bubble = (m) => html`<li class="msg msg-${m.direction === "in" ? "in" : "out"}${m.kind === "deleted" ? " msg-deleted" : ""}${m.id === newest ? " msg-latest" : ""}">
+<p class="msg-who">${m.direction === "in" ? icon("account", 18) : icon("signOut", 18)}<span>${author(m, c, me)}</span></p>
+<p class="bubble${m.kind !== "text" && m.kind !== "postback" ? " bubble-note" : ""}">${messageBody(m)}</p>
+<p class="msg-meta">${when(m.at)}${m.direction === "out" ? html` ${replyBadge(m)}` : ""}${m.status === "failed" && m.error ? html` <span class="err">${i.errors[m.error] ?? m.error}</span>` : ""}</p>
+</li>`;
+  const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="card form composer" aria-labelledby="h-reply">
+<h2 id="h-reply" class="with-icon">${titled("edit", i.reply)}</h2>
+${csrfField(csrf)}
+<p id="window-note" class="${open ? "hint" : "notice notice-warn"}">${open ? fill(i.windowOpen, { left: left(windowLeft) }) : c.last_in_at ? i.windowClosed : i.windowNever}</p>
+${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
+<div class="field">
+<label for="reply-text">${i.text}</label>
+<textarea id="reply-text" name="text" rows="4" maxlength="1000" required data-count="reply-count" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}>${draft}</textarea>
+<output id="reply-count" for="reply-text" class="hint"></output>
+<span id="reply-hint" class="hint">${i.textHint}</span>${errors.text ? html`<span id="err-reply" class="field-error">${errors.text}</span>` : ""}
+</div>
+${foot(html`<button type="submit" class="btn btn-primary"${attr("disabled", !open)}>${btnContent(i.send, "signOut")}</button>`)}
+</form>`;
+  return page({
+    title: contactName(c),
+    subtitle: null,
+    nav: "inbox",
+    csrf,
+    dryRun,
+    me,
+    unread,
+    flash,
+    error,
+    body: html`${liveNotice(latest)}
+<div class="inbox-split">
+<nav class="convos-side" aria-label="${i.listLabel}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
+<div class="inbox-thread">
+<p class="back-link"><a href="${BASE}/inbox">${icon("sidebarFold", 18)}<span>${i.back}</span></a></p>
+<section class="card" aria-labelledby="h-contact">
+<h2 id="h-contact" class="with-icon">${titled("account", contactName(c), html`${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}`)}</h2>
+<dl class="facts">
+<div><dt>${i.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
+<div><dt>${i.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
+<div><dt>${i.lastIn}</dt><dd>${c.last_in_at ? when(c.last_in_at) : t.time.never}</dd></div>
+</dl>
+${foot(html`${admin ? askTrigger(del, { label: i.delete, iconName: "trash" }) : ""}${toggle}`)}
+${admin ? askDialog(del, csrf) : ""}
+</section>
+<section aria-labelledby="h-thread">
+<h2 id="h-thread" class="sr-only">${i.messages}</h2>
+${messages.length ? html`<ol class="thread">${messages.map(bubble)}</ol>` : html`<p class="empty">${i.noMessages}</p>`}
+</section>
+${composer}
+</div>
+</div>`,
   });
 }
 
@@ -1206,6 +1396,7 @@ export function settingsLogPage({ csrf, dryRun, me = null, values, errors = {}, 
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: fill(s.behaviour.retentionDaysHint, { dedup: DEDUP_DAYS }), error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
+${input({ id: "conversationDays", label: s.behaviour.conversationDays, type: "number", value: v("conversationDays"), hint: s.behaviour.conversationDaysHint, error: errors.conversationDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
 ${input({ id: "linkDays", label: s.behaviour.linkDays, type: "number", value: v("linkDays"), hint: s.behaviour.linkDaysHint, error: errors.linkDays, extra: ' min="7" max="3650" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>

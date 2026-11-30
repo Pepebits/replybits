@@ -252,7 +252,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
   }
   // The session and its user, read from the database on every request. A session whose user is gone or disabled
   // ends here.
-  function current(req) {
+  function current(req, { touch = true } = {}) {
     const id = readCookie(req);
     if (!id) return null;
     const s = store.session(sha(id));
@@ -264,7 +264,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       return null;
     }
     // A step that is not finished counts from the password, however many pages are opened.
-    if (s.stage === "full") store.touchSession(s.id_hash, now());
+    if (s.stage === "full" && touch) store.touchSession(s.id_hash, now());
     return { idHash: s.id_hash, stage: s.stage, csrf: s.csrf, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent, userId: user.id, user };
   }
 

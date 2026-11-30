@@ -29,6 +29,7 @@ const PATHS = {
   bell: "M6 17v-7a6 6 0 0 1 12 0v7l2 2H4zM10 21h4",
   alert: "M8 2h8l6 6v8l-6 6H8l-6-6V8zM12 7v6M12 16v1",
   lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2",
+  inbox: "M3 13l3-9h12l3 9v7H3zM3 13h5l1 3h6l1-3h5",
   // figures: a comparison with the period before, the chart, the service's state, a counted link
   trendUp: "M4 17l6-6 4 4 7-7M15 8h6v6",
   trendDown: "M4 7l6 6 4-4 7 7M15 16h6v-6",

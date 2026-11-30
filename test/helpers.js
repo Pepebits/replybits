@@ -61,6 +61,7 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     maxAttempts: 12,
     retentionDays: 30,
     linkDays: 90,
+    conversationDays: 30,
     panelPassword: "",
     trustProxy: false,
     notifyWebhookUrl: "",

@@ -10,6 +10,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Several messages per automation.** Give an automation more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. An automation applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
 - **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, figures over 7, 30 or 90 days or all time (see [Figures](#figures)), a simulator that runs a comment you type through the automations without sending anything, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
+- **An inbox** for the direct messages people send to your accounts: conversations with search and filters, unread counts, and replies typed by hand inside Instagram's 24-hour window, through the same queue and hourly budget as the automatic ones. See [Inbox](#inbox).
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
 - **Optional error reporting** to your own GlitchTip or Sentry project.
 - **A notification** to your own URL (signed) or to Telegram each time a private reply goes out.
@@ -91,6 +92,7 @@ Two kinds of values. Secrets are never logged.
 | `META_APP_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `META_LOGIN_CONFIG_ID` | | The first Meta app. More apps are added in the panel |
 | `DRY_RUN` | `false` | `true` logs what would be sent and sends nothing |
 | `HOURLY_BUDGET` | `700` | Private replies per hour and account. Instagram allows 750 |
+| `CONVERSATION_RETENTION_DAYS` | `30` | Days the inbox keeps messages (1–3650). See [Inbox](#inbox) |
 | `LINK_RETENTION_DAYS` | `90` | Days a counted link keeps working (7–3650). See [Counting clicks](#counting-clicks) |
 | `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that an automation's `cooldown_days` still counts, a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
 | `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
@@ -148,6 +150,14 @@ The figures are counted when each comment arrives and when each message goes out
 ### Counting clicks
 
 An automation with **Contar los clics en los enlaces** on sends each link of its private message as `PUBLIC_URL/l/<code>`, with a random code of its own for each person and link. Opening it counts the click and redirects to the real link, which is stored on the server: the address never decides where it goes. The person sees your installation's address instead of the final link. It needs `PUBLIC_URL`, and the reverse proxy must pass `/l/` to the service as it does `/webhook`. Link previews and robots are sent on without counting, and one address opens at most 30 links a minute. A link works for `LINK_RETENTION_DAYS` days (Ajustes → Registro), then answers "this link does not exist or has expired" and is deleted; its clicks stay in the figures. The simulator and dry run show the message with the rewritten links.
+
+### Inbox
+
+**Bandeja** lists the conversations of every connected account, newest first, with a search by username and three filters (all, unanswered, closed). A conversation shows who wrote each message, in words: the person, you or another user of the panel, an automation, or the Instagram app. Photos, voice notes, videos, shared posts and story mentions are never downloaded or shown: the message says what it was and to open it in Instagram, because Meta's media addresses expire and come from Meta's servers. Opening a conversation marks it read; the menu shows how many open conversations have something unread.
+
+A reply is text only, up to Instagram's 1000 bytes, and goes out through the same queue and hourly budget as the private replies, with the same retries. Instagram only allows it within 24 hours of the person's last message: the server checks it when you send and again when it goes out, and the page says how long is left or why the box is off. In dry run it is kept as simulated and nothing is sent. Every reply is written to the history with who sent it, never the text. Administrators and editors read and reply; only administrators delete a conversation, which deletes the person and every message of theirs from the server after asking. The simulator can make up an incoming message, kept as simulated, to try it all without Instagram.
+
+What is stored: per account and person, their Instagram-scoped id, their username (asked for after a message arrives), and their messages both ways with time, kind and, for text, the text sealed with a key of its own derived from `REPLYBITS_SECRET_KEY`. Messages older than `CONVERSATION_RETENTION_DAYS` (Ajustes → Registro, 30 by default) are deleted every night, and a person with none left goes too. Read receipts (`messaging_seen`) mark the account's messages as seen and feed the "seen, at least" figure: only people who share read receipts send them. With the page's script, an open inbox asks every 20 seconds, while the tab is in sight, whether something new arrived, and offers to reload; that check does not keep the session alive. The webhook fields to switch on in the Meta app are in [docs/meta-setup.md](docs/meta-setup.md#6-the-webhook).
 
 ### Automations as a file
 

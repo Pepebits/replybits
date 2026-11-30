@@ -63,6 +63,24 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
     },
 
+    // A message to someone who wrote to the account, inside the 24-hour window. `recipientId`: their
+    // Instagram-scoped id, as the messaging webhook gives it.
+    async sendMessage(token, accountId, recipientId, text) {
+      const body = await call(`${base(token)}${me(token, accountId)}/messages`, {
+        method: "POST",
+        headers: auth(token, true),
+        body: JSON.stringify({ recipient: { id: String(recipientId) }, message: { text } }),
+      });
+      return { recipientId: body.recipient_id ?? null, messageId: body.message_id ?? null };
+    },
+
+    // The username of someone who wrote to the account. Only works once they have written.
+    async userProfile(token, userId) {
+      if (!/^\d+$/.test(String(userId))) return null;
+      const body = await call(`${base(token)}/${userId}?fields=username`, { headers: auth(token) });
+      return typeof body.username === "string" ? body.username.slice(0, 64) : null;
+    },
+
     // Public reply under the comment.
     async publicReply(token, commentId, text) {
       await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });
@@ -98,15 +116,15 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       return { id: String(body.user_id ?? body.id ?? ""), username: body.username ?? null };
     },
 
-    // Tells Instagram to send this account's comments to the app's webhook.
-    async subscribeAccount(token, accountId) {
-      await call(`${base(token)}${me(token, accountId)}/subscribed_apps?${new URLSearchParams({ subscribed_fields: "comments" })}`, { method: "POST", headers: auth(token) });
+    // Tells Instagram to send this account's events to the app's webhook: `fields`, comma-separated.
+    async subscribeAccount(token, accountId, fields = "comments") {
+      await call(`${base(token)}${me(token, accountId)}/subscribed_apps?${new URLSearchParams({ subscribed_fields: fields })}`, { method: "POST", headers: auth(token) });
     },
 
     // Unified login: sets the app's webhook with the app's own token (App ID|App secret). Meta calls the callback
     // URL to check the verify token, so the service has to be reachable first.
-    async setAppWebhook({ appId, appSecret, callbackUrl, verifyToken }) {
-      const body = new URLSearchParams({ object: "instagram", callback_url: callbackUrl, verify_token: verifyToken, fields: "comments", access_token: `${appId}|${appSecret}` });
+    async setAppWebhook({ appId, appSecret, callbackUrl, verifyToken, fields = "comments" }) {
+      const body = new URLSearchParams({ object: "instagram", callback_url: callbackUrl, verify_token: verifyToken, fields, access_token: `${appId}|${appSecret}` });
       return call(`${FB}/${appId}/subscriptions`, { method: "POST", body });
     },
   };

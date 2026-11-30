@@ -30,16 +30,15 @@ export function loadMasterKey({ secretKey = "", dataDir = null } = {}) {
 // login states), so no key is used for two things.
 export function createBox(master) {
   const sub = (info) => Buffer.from(hkdfSync("sha256", Buffer.from(String(master)), Buffer.from("replybits"), Buffer.from(info), 32));
-  const key = sub("secretbox");
   const isSealed = (v) => typeof v === "string" && v.startsWith(PREFIX);
-  const seal = (text) => {
+  const sealWith = (key) => (text) => {
     const iv = randomBytes(12);
     const c = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
     const body = Buffer.concat([c.update(String(text), "utf8"), c.final()]);
     return PREFIX + Buffer.concat([iv, c.getAuthTag(), body]).toString("base64url");
   };
   // Throws when the value was sealed with another key or was changed.
-  const open = (value) => {
+  const openWith = (key) => (value) => {
     if (!isSealed(value)) return value;
     const buf = Buffer.from(value.slice(PREFIX.length), "base64url");
     if (buf.length < 28) throw new Error("not a sealed value");
@@ -47,6 +46,9 @@ export function createBox(master) {
     d.setAuthTag(buf.subarray(12, 28));
     return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString("utf8");
   };
+  const key = sub("secretbox");
+  const seal = sealWith(key);
+  const open = openWith(key);
   return {
     isSealed,
     seal: (text) => (text == null || text === "" ? text : seal(text)),
@@ -60,6 +62,22 @@ export function createBox(master) {
       }
     },
     derive: (purpose) => sub(`derive:${purpose}`),
+    // A box of its own for one kind of data (its own key from the master key): what it seals, only it opens.
+    sealer(purpose) {
+      const k = sub(`seal:${purpose}`);
+      const sealIt = sealWith(k);
+      const openIt = openWith(k);
+      return {
+        seal: (text) => (text == null || text === "" ? text : sealIt(text)),
+        tryOpen(value) {
+          try {
+            return openIt(value);
+          } catch {
+            return null;
+          }
+        },
+      };
+    },
     mac: (purpose, data) => createHmac("sha256", sub(`derive:${purpose}`)).update(String(data)).digest("base64url"),
   };
 }

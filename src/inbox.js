@@ -1,0 +1,127 @@
+import { randomBytes } from "node:crypto";
+import { parseMessaging } from "./messages.js";
+
+const DAY = 24 * 60 * 60 * 1000;
+// Instagram's limit for a text message: 1000 bytes of UTF-8.
+export const REPLY_MAX_BYTES = 1000;
+export const replyTooLong = (text) => Buffer.byteLength(String(text), "utf8") > REPLY_MAX_BYTES;
+// The webhook fields an account is subscribed to. Echoes are the account's own messages, sent from here or from the
+// Instagram app; without them a reply typed in the app does not show in the inbox.
+export const FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+export const FIELDS_COMMENTS = "comments";
+
+// Direct messages: what arrives by webhook goes into contacts and messages; usernames are asked for afterwards,
+// never while a webhook waits.
+export function createInbox({ store, accounts, meta, config, log, now = Date.now }) {
+  // An account here, and connected through the app that signed the delivery.
+  const accountFor = (id, appId) => {
+    const a = accounts.get(id);
+    if (!a) return null;
+    if (appId !== null && a.app_id != null && a.app_id !== appId) return null;
+    return a;
+  };
+
+  // A delivery of the messaging webhooks. Returns how many events changed something.
+  function ingest(payload, { appId = null } = {}) {
+    let changed = 0;
+    for (const e of parseMessaging(payload, now())) {
+      const base = { account_id: e.accountId, user_id: e.userId, kind: e.type };
+      if (!accountFor(e.accountId, appId)) {
+        log("dm_in", { ...base, decision: "skip", reason: "unknown_account" });
+        continue;
+      }
+      if (e.type === "deleted") {
+        if (store.unsendMessage(e.accountId, e.mid)) changed++;
+        continue;
+      }
+      if (e.type === "seen") {
+        const n = store.markSeen(e.accountId, e.userId, e.mid, e.at);
+        if (n) log("dm_seen", { ...base, messages: n });
+        changed += n ? 1 : 0;
+        continue;
+      }
+      const out = e.type === "echo";
+      // Our own message coming back as an echo has the id we stored when it went out: it is not stored twice.
+      const id = store.addMessage({ accountId: e.accountId, userId: e.userId, mid: e.mid, direction: out ? "out" : "in", kind: e.kind, text: e.text, at: e.at, source: out ? "instagram" : null, status: out ? "sent" : null });
+      if (id === null) {
+        log("dm_in", { ...base, decision: "skip", reason: "duplicate_delivery" });
+        continue;
+      }
+      changed++;
+      log("dm_in", { ...base, decision: "stored", message_kind: e.kind });
+    }
+    if (changed) setImmediate(() => fillUsernames().catch((err) => log("username_failed", { level: "warn", error: String(err.message ?? err) })));
+    return changed;
+  }
+
+  // Usernames, a few at a time and once a day at most per contact. Never while a webhook waits.
+  let filling = false;
+  async function fillUsernames() {
+    if (filling || config.dryRun) return;
+    filling = true;
+    try {
+      for (const c of store.contactsWithoutUsername(now() - DAY)) {
+        const a = accounts.get(c.account_id);
+        store.setContactUsername(c.id, null, now());
+        if (!a?.token) continue;
+        try {
+          const username = await meta.userProfile(a.token, c.user_id);
+          if (username) store.setContactUsername(c.id, username, now());
+        } catch (err) {
+          log("username_failed", { level: "warn", account_id: c.account_id, error: log.redact(String(err.message ?? err)) });
+        }
+      }
+    } finally {
+      filling = false;
+    }
+  }
+
+  // A private reply that went out is the start of a conversation: it goes in the same thread as anything the
+  // person writes later. Meta's answer names the person; without it, the commenter's id is used.
+  function recordAutomationDm(job, sent, text) {
+    try {
+      store.addMessage({ accountId: job.account_id, userId: sent.recipientId ?? job.user_id, username: job.username ?? null, mid: sent.messageId, direction: "out", kind: "text", text, at: now(), source: "automation", ruleId: job.rule_id ?? 0, rule: job.rule ?? "", status: "sent" });
+    } catch (err) {
+      log("dm_out", { level: "warn", comment_id: job.comment_id, decision: "not_recorded", error: String(err.message ?? err) });
+    }
+  }
+
+  // A reply typed in the panel, queued like the private replies. `who`: the panel user, for the message.
+  const queueReply = (contact, text, who) =>
+    store.addMessage({ accountId: contact.account_id, userId: contact.user_id, direction: "out", kind: "text", text, at: now(), source: "manual", sentBy: who, status: "queued" });
+
+  // The simulator's incoming message: stored as a real one, from a made-up person, marked simulated. A reply to it is
+  // never sent.
+  function simulate({ accountId, username, text }) {
+    const userId = `9${String(parseInt(randomBytes(6).toString("hex"), 16)).padStart(15, "0").slice(0, 15)}`;
+    const at = now();
+    store.addMessage({ accountId, userId, username: username || null, mid: `sim-${randomBytes(12).toString("hex")}`, direction: "in", kind: "text", text: String(text).slice(0, 2000), at, simulated: true });
+    return store.contactByUser(accountId, userId);
+  }
+
+  // Each account told to send its comments and messages here. An account whose app does not have the message fields
+  // ticked yet keeps at least its comments. Nothing here stops the service: what failed is shown under Accounts.
+  async function subscribe(account) {
+    try {
+      await meta.subscribeAccount(account.token, account.id, FIELDS);
+      store.setSubscription(account.id, FIELDS, null, now());
+      return true;
+    } catch (err) {
+      const error = log.redact(String(err.message ?? err)).slice(0, 300);
+      log("subscribe", { level: "warn", account_id: account.id, decision: "fallback", fields: FIELDS_COMMENTS, error });
+      try {
+        await meta.subscribeAccount(account.token, account.id, FIELDS_COMMENTS);
+        store.setSubscription(account.id, FIELDS_COMMENTS, error, now());
+      } catch (again) {
+        store.setSubscription(account.id, null, log.redact(String(again.message ?? again)).slice(0, 300), now());
+      }
+      return false;
+    }
+  }
+  // At start: the accounts not subscribed to every field yet. Asking again is harmless.
+  async function resubscribe() {
+    for (const a of accounts.list()) if (a.token && a.subscribed_fields !== FIELDS) await subscribe(a);
+  }
+
+  return { ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
+}

@@ -152,6 +152,50 @@ CREATE TABLE IF NOT EXISTS link_stats (
   clickers INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, rule_id, rule, url)
 ) WITHOUT ROWID;
+-- The inbox: one contact per account and person (their Instagram-scoped id), and their messages both ways.
+-- last_in_at opens Instagram's 24-hour window; a reply is only possible inside it.
+CREATE TABLE IF NOT EXISTS contacts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id  TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  username    TEXT,
+  username_at INTEGER,
+  first_at    INTEGER NOT NULL,
+  last_at     INTEGER NOT NULL,
+  last_in_at  INTEGER,
+  last_out_at INTEGER,
+  unread      INTEGER NOT NULL DEFAULT 0,
+  closed      INTEGER NOT NULL DEFAULT 0,
+  simulated   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (account_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS contacts_last ON contacts (last_at);
+-- direction: in | out. kind: text, photo, audio, video, file, post, story_reply, story_mention, postback, unsupported,
+-- deleted, other. text is sealed with its own key. source (out): automation | manual | instagram (sent from the app).
+-- status (out): queued | sent | dry_run | failed. Media is never stored: only its kind.
+CREATE TABLE IF NOT EXISTS messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  contact_id  INTEGER NOT NULL,
+  account_id  TEXT NOT NULL,
+  mid         TEXT,
+  direction   TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  text        TEXT,
+  at          INTEGER NOT NULL,
+  source      TEXT,
+  rule_id     INTEGER NOT NULL DEFAULT 0,
+  rule        TEXT NOT NULL DEFAULT '',
+  sent_by     TEXT,
+  status      TEXT,
+  error       TEXT,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  retry_at    INTEGER,
+  sent_at     INTEGER,
+  seen_at     INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS messages_mid ON messages (account_id, mid) WHERE mid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_contact ON messages (contact_id, at);
+CREATE INDEX IF NOT EXISTS messages_due ON messages (status, retry_at);
 CREATE TABLE IF NOT EXISTS events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   INTEGER NOT NULL,
@@ -165,7 +209,8 @@ CREATE TABLE IF NOT EXISTS events (
 const ADDED = {
   comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER" },
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0" },
-  accounts: { app_id: "INTEGER" },
+  // The webhook fields the account was last subscribed to, and why the last try failed.
+  accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
   sessions: { user_id: "INTEGER" },
   // theme: light | dark | auto, NULL meaning auto. lang: a panel language, NULL meaning the installation's.
@@ -192,9 +237,13 @@ export const PEOPLE_DAYS = 180;
 // What daily_stats counts. received: a comment stored (a repeated delivery is not). matched: it matched an automation
 // and was queued. repeat: it matched, inside the person's waiting days. sent / dry_run / failed / expired: what came of
 // a queued one, counted on the day the comment arrived. clicks: a counted link opened; clickers: opened for the first
-// time by its person. A read receipt ("opened") needs the messages webhook and is not counted yet.
-export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers"];
-export const TRIGGERS = ["comment_keyword"];
+// time by its person. dm_in / dm_out: inbox messages received and sent (trigger "inbox"). opened: a message sent by
+// the account and seen, by a read receipt, on the day it was seen; only people who share read receipts send one, so
+// it is a lower bound.
+export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened"];
+export const TRIGGERS = ["comment_keyword", "inbox"];
+// Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
+export const WINDOW_MS = 24 * 60 * 60 * 1000;
 // The UTC day of a time, as daily_stats keeps it.
 export const dayOf = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
 
@@ -295,8 +344,8 @@ export function openStore(path, { box = PLAIN } = {}) {
   const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
 
   // History kinds anybody can write many of. See pruneEvents.
-  const NOISY = "kind LIKE 'rules.%' OR kind LIKE 'auth.locked%' OR kind IN ('auth.login', 'auth.recovery_used', 'auth.session_closed', 'auth.sessions_closed')";
-  const isNoisy = (kind) => /^rules\./.test(kind) || /^auth\.locked/.test(kind) || ["auth.login", "auth.recovery_used", "auth.session_closed", "auth.sessions_closed"].includes(kind);
+  const NOISY = "kind LIKE 'rules.%' OR kind LIKE 'auth.locked%' OR kind IN ('auth.login', 'auth.recovery_used', 'auth.session_closed', 'auth.sessions_closed', 'inbox.reply')";
+  const isNoisy = (kind) => /^rules\./.test(kind) || /^auth\.locked/.test(kind) || ["auth.login", "auth.recovery_used", "auth.session_closed", "auth.sessions_closed", "inbox.reply"].includes(kind);
   let noisyWritten = 0;
   const pruneNoisy = (max) => db.prepare(`DELETE FROM events WHERE (${NOISY}) AND id NOT IN (SELECT id FROM events WHERE (${NOISY}) ORDER BY id DESC LIMIT ?)`).run(max);
 
@@ -359,9 +408,132 @@ export function openStore(path, { box = PLAIN } = {}) {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
 
+  // ---------- inbox ----------
+  const texts = box.sealer ? box.sealer("messages") : { seal: (v) => v, tryOpen: (v) => v };
+  const messageRow = (m) => (m ? { ...m, text: m.text == null ? null : texts.tryOpen(m.text) } : null);
+  // "all", "unanswered" (their last message is newer than the account's, and it is open) or "closed".
+  const inboxWhere = ({ q: text = "", filter = "all" } = {}) => {
+    const where = [];
+    const args = [];
+    if (filter === "unanswered") where.push("closed = 0 AND last_in_at IS NOT NULL AND last_in_at > COALESCE(last_out_at, 0)");
+    if (filter === "closed") where.push("closed = 1");
+    if (text) where.push("username LIKE ? ESCAPE '\\'"), args.push(`%${String(text).replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`);
+    return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
+  };
+  // A contact, made the first time a person writes or is written to.
+  const contactFor = (accountId, userId, at, { username = null, simulated = false } = {}) => {
+    q(`INSERT INTO contacts (account_id, user_id, username, first_at, last_at, simulated) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (account_id, user_id) DO UPDATE SET username = COALESCE(excluded.username, username)`).run(String(accountId), String(userId), username, at, at, simulated ? 1 : 0);
+    return q(`SELECT * FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
+  };
+  const outTrigger = (source) => (source === "automation" ? "comment_keyword" : "inbox");
+
   backfillStats();
 
   return {
+    // ---------- inbox ----------
+    // One message, stored once: a second delivery of the same Meta id (or our own message coming back as an echo)
+    // returns null. Its contact and the day's figures change in the same write. `m`: { accountId, userId, username,
+    // mid, direction, kind, text, at, source, ruleId, rule, sentBy, status, simulated }
+    addMessage(m) {
+      return tx(() => {
+        if (m.mid && q(`SELECT 1 FROM messages WHERE account_id = ? AND mid = ?`).get(String(m.accountId), String(m.mid))) return null;
+        const c = contactFor(m.accountId, m.userId, m.at, { username: m.username, simulated: m.simulated });
+        const id = Number(
+          q(`INSERT INTO messages (contact_id, account_id, mid, direction, kind, text, at, source, rule_id, rule, sent_by, status, retry_at, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            c.id,
+            String(m.accountId),
+            m.mid ?? null,
+            m.direction,
+            m.kind ?? "text",
+            texts.seal(m.text ?? null),
+            m.at,
+            m.source ?? null,
+            m.ruleId ?? 0,
+            m.rule ?? "",
+            m.sentBy ?? null,
+            m.status ?? null,
+            m.status === "queued" ? m.at : null,
+            m.status === "sent" ? m.at : null,
+          ).lastInsertRowid,
+        );
+        if (m.direction === "in") {
+          // A new message from the person opens the conversation again.
+          q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_in_at = MAX(COALESCE(last_in_at, 0), ?), unread = unread + 1, closed = 0 WHERE id = ?`).run(m.at, m.at, c.id);
+          bump(m.at, { account_id: m.accountId }, "dm_in", 1, "inbox");
+        } else {
+          q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_out_at = MAX(COALESCE(last_out_at, 0), ?) WHERE id = ?`).run(m.at, m.at, c.id);
+          if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source));
+        }
+        return id;
+      });
+    },
+    // The person deleted their message: it stays as a mark, without its text.
+    unsendMessage: (accountId, mid) => q(`UPDATE messages SET kind = 'deleted', text = NULL WHERE account_id = ? AND mid = ? AND direction = 'in'`).run(String(accountId), String(mid)).changes > 0,
+    // A read receipt: every message the account sent to that person up to the one seen counts as opened, once.
+    markSeen(accountId, userId, mid, at) {
+      return tx(() => {
+        const c = q(`SELECT id FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
+        if (!c) return 0;
+        const upTo = mid ? q(`SELECT at FROM messages WHERE account_id = ? AND mid = ?`).get(String(accountId), String(mid))?.at : null;
+        const seen = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source`).all(at, c.id, upTo ?? at);
+        for (const m of seen) bump(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, "opened", 1, outTrigger(m.source));
+        return seen.length;
+      });
+    },
+    contact: (id) => q(`SELECT * FROM contacts WHERE id = ?`).get(Number(id)) ?? null,
+    contactByUser: (accountId, userId) => q(`SELECT * FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId)) ?? null,
+    contactsPage(f = {}, limit = 25, offset = 0) {
+      const { sql, args } = inboxWhere(f);
+      return db.prepare(`SELECT * FROM contacts ${sql} ORDER BY last_at DESC, id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+    },
+    contactCount(f = {}) {
+      const { sql, args } = inboxWhere(f);
+      return db.prepare(`SELECT COUNT(*) AS n FROM contacts ${sql}`).get(...args).n;
+    },
+    // The last message of each contact on the list, by contact id.
+    lastMessages(ids) {
+      if (!ids.length) return new Map();
+      const rows = db.prepare(`SELECT m.* FROM messages m JOIN (SELECT contact_id, MAX(id) AS id FROM messages WHERE contact_id IN (${ids.map(() => "?").join(",")}) GROUP BY contact_id) last ON last.id = m.id`).all(...ids);
+      return new Map(rows.map((r) => [r.contact_id, messageRow(r)]));
+    },
+    // The newest `limit` messages of a contact, oldest first.
+    messagesOf: (contactId, limit = 200) => q(`SELECT * FROM (SELECT * FROM messages WHERE contact_id = ? ORDER BY at DESC, id DESC LIMIT ?) ORDER BY at, id`).all(Number(contactId), limit).map(messageRow),
+    message: (id) => messageRow(q(`SELECT * FROM messages WHERE id = ?`).get(Number(id))),
+    markRead: (id) => q(`UPDATE contacts SET unread = 0 WHERE id = ? AND unread > 0`).run(Number(id)).changes > 0,
+    setClosed: (id, closed) => q(`UPDATE contacts SET closed = ? WHERE id = ?`).run(closed ? 1 : 0, Number(id)).changes > 0,
+    // Something new since: the newest message id, and how many open conversations have something unread.
+    inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n }),
+    // A contact and every message of theirs go together.
+    deleteContact: (id) =>
+      tx(() => {
+        q(`DELETE FROM messages WHERE contact_id = ?`).run(Number(id));
+        return q(`DELETE FROM contacts WHERE id = ?`).run(Number(id)).changes > 0;
+      }),
+    // Usernames are asked for later, a few at a time, at most once a day per contact.
+    contactsWithoutUsername: (before, limit = 5) => q(`SELECT * FROM contacts WHERE username IS NULL AND simulated = 0 AND (username_at IS NULL OR username_at < ?) ORDER BY last_at DESC LIMIT ?`).all(before, limit),
+    setContactUsername: (id, username, at) => q(`UPDATE contacts SET username = COALESCE(?, username), username_at = ? WHERE id = ?`).run(username, at, Number(id)),
+    // Replies typed in the inbox wait in the same queue as private replies.
+    nextReplyDue(now, blocked = []) {
+      const skip = blocked.length ? `AND account_id NOT IN (${blocked.map(() => "?").join(",")})` : "";
+      return messageRow(db.prepare(`SELECT * FROM messages WHERE status = 'queued' AND retry_at <= ? ${skip} ORDER BY at, id LIMIT 1`).get(now, ...blocked) ?? null);
+    },
+    // What came of a queued reply. Only a change from "queued" counts.
+    replyDone(id, status, { mid = null, error = null, at = null } = {}) {
+      return tx(() => {
+        const before = q(`SELECT * FROM messages WHERE id = ?`).get(Number(id));
+        if (!before || before.status !== "queued") return false;
+        q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ? WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
+        if (status === "sent" || status === "dry_run") bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
+        return true;
+      });
+    },
+    replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ? WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
+    queuedReplies: (accountId = null) =>
+      accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
+    // The webhook fields an account is subscribed to, or why it could not be.
+    setSubscription: (accountId, fields, error, at) => q(`UPDATE accounts SET subscribed_fields = ?, subscribe_error = ?, subscribed_at = ? WHERE id = ?`).run(fields, error, at, String(accountId)),
+
     // ---------- figures (see daily_stats) ----------
     backfillStats,
     // { metric: total } over the days.
@@ -463,10 +635,12 @@ export function openStore(path, { box = PLAIN } = {}) {
       const skip = blocked.length ? `AND (account_id IS NULL OR account_id NOT IN (${blocked.map(() => "?").join(",")}))` : "";
       return db.prepare(`SELECT * FROM comments WHERE status = 'queued' AND retry_at <= ? ${skip} ORDER BY created_at LIMIT 1`).get(now, ...blocked) ?? null;
     },
+    // Private messages sent since then: private replies and replies typed in the inbox share the hourly budget.
     sentSince: (since, accountId = null) =>
       accountId === null
-        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n
-        : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
+        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE source = 'manual' AND status = 'sent' AND sent_at >= ?`).get(since).n
+        : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n +
+          q(`SELECT COUNT(*) AS n FROM messages WHERE source = 'manual' AND status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
     queued: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued' AND account_id = ?`).get(accountId).n,
     // What came of a queued comment, counted with the change. Only a change from "queued" counts, so nothing is
@@ -497,7 +671,8 @@ export function openStore(path, { box = PLAIN } = {}) {
     //  - while the waiting period of its rule still counts it: a sent, queued or simulated row of a rule that exists,
     //    younger than that rule's cooldown_days today. A deleted or renamed rule protects nothing.
     // Notifications already delivered or given up go at `days` too. Pending ones carry their own payload.
-    prune({ now, days }) {
+    // `conversationDays`: how long the inbox keeps a message (a queued reply stays until it is sent or fails).
+    prune({ now, days, conversationDays = null }) {
       const before = now - days * DAY;
       const needed = `status = 'queued' OR created_at >= ? OR (status IN ('sent', 'queued', 'dry_run') AND EXISTS (SELECT 1 FROM rules r WHERE r.name = comments.rule AND r.cooldown_days > 0 AND comments.created_at >= ? - r.cooldown_days * ${DAY}))`;
       const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now).changes;
@@ -506,6 +681,11 @@ export function openStore(path, { box = PLAIN } = {}) {
       // The figures stay. Who commented is kept PEOPLE_DAYS, and a counted link until it expires.
       q(`DELETE FROM daily_people WHERE day < ?`).run(dayOf(now - PEOPLE_DAYS * DAY));
       q(`DELETE FROM links WHERE expires_at <= ?`).run(now);
+      if (conversationDays) {
+        const old = now - conversationDays * DAY;
+        q(`DELETE FROM messages WHERE at < ? AND (status IS NULL OR status != 'queued')`).run(old);
+        q(`DELETE FROM contacts WHERE last_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id)`).run(old);
+      }
       // secure_delete has zeroed what went; the write-ahead log still holds the old pages until it is reset.
       if ((deleted || stripped || notes) && path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       return { deleted, stripped };
