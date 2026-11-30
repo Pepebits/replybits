@@ -385,6 +385,28 @@ test("subscriptions: comments and messages; an app without the message fields ke
   assert.equal(asked.length, 3);
 });
 
+test("subscriptions: an account is never asked for message_echoes, which Meta's subscribed_apps refuses", async (t) => {
+  // Meta's answer on a real account: message_echoes is not one of the fields subscribed_apps takes.
+  const TAKES = new Set(["comment_poll_response", "comments", "follow", "live_comments", "mentions", "message_edit", "message_reactions", "messages", "messaging_optins", "messaging_postbacks", "messaging_referral", "messaging_seen"]);
+  const asked = [];
+  const fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/subscribed_apps")) {
+      const fields = new URL(u).searchParams.get("subscribed_fields");
+      asked.push(fields);
+      const bad = fields.split(",").findIndex((f) => !TAKES.has(f));
+      if (bad >= 0) return new Response(JSON.stringify({ error: { code: 100, message: `(#100) Param subscribed_fields[${bad}] must be one of {...}` } }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ success: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const p = await panel(t, { fetch });
+  await p.login();
+  assert.equal(await p.app.inbox.subscribe(p.app.store.account(ACCOUNT)), true);
+  assert.deepEqual(asked, [FIELDS]);
+  assert.equal(p.app.store.account(ACCOUNT).subscribed_fields, FIELDS);
+  assert.ok(!FIELDS.includes("message_echoes") && !FIELDS_MESSAGES.includes("message_echoes"));
+});
+
 test("subscriptions: an app that refuses reactions and edits still gets the messages, and Cuentas says what is missing", async (t) => {
   const asked = [];
   const fetch = async (url) => {

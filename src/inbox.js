@@ -9,13 +9,17 @@ export const HUMAN_AGENT_MS = 7 * DAY;
 // Instagram's limit for a text message: 1000 bytes of UTF-8.
 export const REPLY_MAX_BYTES = 1000;
 export const replyTooLong = (text) => Buffer.byteLength(String(text), "utf8") > REPLY_MAX_BYTES;
-// The webhook fields an account is subscribed to. Echoes are the account's own messages, sent from here or from the
-// Instagram app; without them a reply typed in the app does not show in the inbox.
+// The webhook fields an account is subscribed to (POST /<account>/subscribed_apps). Meta refuses message_echoes
+// there: it is not one of the fields that call takes, so it is only switched on for the app (APP_FIELDS).
 // Reactions (message_reactions) and edits (message_edit) are asked for too; an app that refuses those two still gets
 // the rest, and failing that its comments.
-export const FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
-export const FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+export const FIELDS = "comments,messages,messaging_seen,messaging_postbacks,message_reactions,message_edit";
+export const FIELDS_MESSAGES = "comments,messages,messaging_seen,messaging_postbacks";
 export const FIELDS_COMMENTS = "comments";
+// The fields `set-webhook` switches on for the app itself. Echoes are the account's own messages, sent from here or
+// from the Instagram app; without them a reply typed in the app does not show in the inbox.
+export const APP_FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
+export const APP_FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
 
 // Which rule lets a reply typed in the inbox go out now, and for how long. `humanAgent`: the setting. { kind, left }:
 // "standard" inside 24 hours of the person's last message; "human_agent" from then up to 7 days, when the setting is

@@ -10,7 +10,7 @@
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
-import { FIELDS, FIELDS_MESSAGES } from "./inbox.js";
+import { APP_FIELDS as FIELDS, APP_FIELDS_MESSAGES as FIELDS_MESSAGES } from "./inbox.js";
 
 const fail = (message) => {
   console.error(message);
