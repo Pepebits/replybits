@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { strings, fill } from "./strings.js";
-import { Busy, PASSWORD_MIN, createAuth } from "./auth.js";
-import { accountsPage, appFormPage, asks, confirmPage, homePage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, securityPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
+import { createUsers } from "./users.js";
+import { accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, securityPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { MAX_WEIGHT, importRules, normalize } from "../rules.js";
@@ -15,6 +16,57 @@ const RULES_PER_PAGE = 50;
 const EVENTS_PER_PAGE = 25;
 const DAY = 24 * HOUR;
 const t = strings();
+
+// Who may open what, checked before any page runs, for GET and POST alike. A request that matches no line here is
+// for administrators only, so a page added later without a line is closed to editors until somebody opens it on
+// purpose. `sample` is a path the tests use to try each line.
+export const ACCESS = [
+  { method: "POST", path: /^\/logout$/, role: "editor", sample: "/logout" },
+  { method: "GET", path: /^\/(login|login\/code|setup|password)$/, role: "editor", sample: "/login" },
+  { method: "GET", path: /^\/$/, role: "editor", sample: "/" },
+  { method: "GET", path: /^\/rules$/, role: "editor", sample: "/rules" },
+  { method: "POST", path: /^\/rules$/, role: "editor", sample: "/rules" },
+  { method: "GET", path: /^\/rules\/new$/, role: "editor", sample: "/rules/new" },
+  { method: "POST", path: /^\/rules\/import$/, role: "editor", sample: "/rules/import" },
+  { method: "GET", path: /^\/rules\/\d+$/, role: "editor", sample: "/rules/1" },
+  { method: "POST", path: /^\/rules\/\d+$/, role: "editor", sample: "/rules/1" },
+  { method: "GET", path: /^\/rules\/\d+\/delete$/, role: "editor", sample: "/rules/1/delete" },
+  { method: "POST", path: /^\/rules\/\d+\/(toggle|delete)$/, role: "editor", sample: "/rules/1/toggle" },
+  { method: "GET", path: /^\/log$/, role: "editor", sample: "/log" },
+  { method: "GET", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
+  { method: "POST", path: /^\/simulator$/, role: "editor", sample: "/simulator" },
+  // Seguridad acts on the signed-in user only: every handler below takes session.userId.
+  { method: "GET", path: /^\/security$/, role: "editor", sample: "/security" },
+  { method: "POST", path: /^\/security\/(password|authenticator)$/, role: "editor", sample: "/security/password" },
+  { method: "GET", path: /^\/security\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/security/recovery" },
+  { method: "POST", path: /^\/security\/(recovery|two-step\/off|sessions\/others)$/, role: "editor", sample: "/security/recovery" },
+  { method: "GET", path: /^\/security\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/security/sessions/0123456789abcdef/delete" },
+  { method: "POST", path: /^\/security\/sessions\/[0-9a-f]{16}\/delete$/, role: "editor", sample: "/security/sessions/0123456789abcdef/delete" },
+  // Administrators only. Listed so the tests try each one; leaving a line out would close it all the same.
+  { method: "GET", path: /^\/accounts$/, role: "admin", sample: "/accounts" },
+  { method: "POST", path: /^\/accounts\/connect$/, role: "admin", sample: "/accounts/connect" },
+  { method: "GET", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
+  { method: "POST", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
+  { method: "GET", path: /^\/settings$/, role: "admin", sample: "/settings" },
+  { method: "POST", path: /^\/settings\/(behaviour|notify|errors)$/, role: "admin", sample: "/settings/behaviour" },
+  { method: "GET", path: /^\/settings\/clear\/\w+$/, role: "admin", sample: "/settings/clear/errorDsn" },
+  { method: "GET", path: /^\/settings\/dry-run-off$/, role: "admin", sample: "/settings/dry-run-off" },
+  { method: "POST", path: /^\/settings\/errors\/test$/, role: "admin", sample: "/settings/errors/test" },
+  { method: "GET", path: /^\/settings\/apps\/new$/, role: "admin", sample: "/settings/apps/new" },
+  { method: "POST", path: /^\/settings\/apps$/, role: "admin", sample: "/settings/apps" },
+  { method: "GET", path: /^\/settings\/apps\/\d+$/, role: "admin", sample: "/settings/apps/1" },
+  { method: "POST", path: /^\/settings\/apps\/\d+$/, role: "admin", sample: "/settings/apps/1" },
+  { method: "GET", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
+  { method: "POST", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
+  { method: "GET", path: /^\/users$/, role: "admin", sample: "/users" },
+  { method: "POST", path: /^\/users$/, role: "admin", sample: "/users" },
+  { method: "GET", path: /^\/users\/\d+$/, role: "admin", sample: "/users/1" },
+  { method: "GET", path: /^\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/users/1/role" },
+  { method: "POST", path: /^\/users\/\d+\/(role|password|two-step|delete|disable|enable)$/, role: "admin", sample: "/users/1/enable" },
+];
+const RANK = { editor: 1, admin: 2 };
+// The role a request needs: its line in ACCESS, or administrator.
+export const needs = (method, path) => ACCESS.find((a) => a.method === method && a.path.test(path))?.role ?? "admin";
 
 const ASSETS = {
   "panel.css": "text/css; charset=utf-8",
@@ -62,8 +114,11 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 // simulator, the settings and the security page. Same process, same port as the webhook, under /panel.
 export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }) }) {
   const auth = createAuth({ config, store, box, log, now });
-  // The history of changes: what and from where, never the values.
-  const record = (req, kind, args = {}) => store.addEvent(kind, args, auth.visitor(req), now());
+  const users = createUsers({ store, now });
+  // Who did it: the address, and the signed-in user when there is one (set in handle()).
+  const who = (req) => ({ ip: auth.visitor(req), id: req.actor?.id ?? null, username: req.actor?.username ?? null });
+  // The history of changes: what, by whom and from where, never the values.
+  const record = (req, kind, args = {}) => store.addEvent(kind, args, who(req), now());
   const assets = new Map();
   const asset = (name) => {
     if (!assets.has(name)) assets.set(name, readFileSync(assetDir + name));
@@ -91,7 +146,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       queued: store.queued(a.id),
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
     }));
-  const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun });
+  const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun, me: { id: session.user.id, username: session.user.username, role: session.user.role } });
   // What the log shows: the days it keeps, and the queue.
   const since = () => now() - config.retentionDays * DAY;
   const FLASH = {
@@ -109,6 +164,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "security.session": t.security.sessionClosed,
     "security.others": t.security.othersClosed,
     "security.off": t.security.twoOffDone,
+    "users.added": t.users.added,
+    "users.saved": t.users.saved,
+    "users.deleted": t.users.deleted,
   };
   const ERR = { "apps.in_use": t.apps.inUse, "errors.failed": t.settings.errors.testFailed };
 
@@ -116,18 +174,62 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
   const appRows = () => apps.list().map((a) => ({ id: a.id, name: a.name, appId: a.app_id, loginConfigId: a.login_config_id ?? "", accounts: apps.accountsOf(a.id) }));
   const showSettings = (res, session, extra = {}, status = 200) =>
-    page(res, status, settingsPage({ ...view(session), values: settings.view(), apps: appRows(), keySource, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, reporting: reporter.enabled(), ...extra }));
+    page(res, status, settingsPage({ ...view(session), proxyWarning: auth.proxyWarning(), values: settings.view(), apps: appRows(), keySource, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, reporting: reporter.enabled(), ...extra }));
+  // The signed-in user's own security; the install-wide history only for an administrator.
   const showSecurity = (res, session, { historyPage = 1, ...extra } = {}, status = 200) => {
-    const eventTotal = store.eventCount();
+    const admin = session.user.role === "admin";
+    const eventTotal = admin ? store.eventCount() : 0;
     const eventPages = pageCount(eventTotal, EVENTS_PER_PAGE);
     const eventPage = pageNumber(historyPage, eventPages);
-    const events = store.events(EVENTS_PER_PAGE, (eventPage - 1) * EVENTS_PER_PAGE);
-    return page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(), sessions: auth.sessions(), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(), events, eventPage, eventPages, eventTotal, eventsPer: EVENTS_PER_PAGE, ...extra }));
+    const events = admin ? store.events(EVENTS_PER_PAGE, (eventPage - 1) * EVENTS_PER_PAGE) : [];
+    const id = session.userId;
+    return page(res, status, securityPage({ ...view(session), twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), events, eventPage, eventPages, eventTotal, eventsPer: EVENTS_PER_PAGE, ...extra }));
   };
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
   // A destructive action asked on a page of its own: where a link goes when the page's script did not open the dialog.
   const ask = (res, session, question, status = 200, extra = {}) => page(res, status, confirmPage({ ...view(session), ask: question, ...extra }));
+  const USERS_PER_PAGE = 50;
+  const showUsers = (res, session, { page: asked = 1, ...extra } = {}, status = 200) => {
+    const total = store.userCount();
+    const pages = pageCount(total, USERS_PER_PAGE);
+    const n = pageNumber(asked, pages);
+    const list = store.usersPage(USERS_PER_PAGE, (n - 1) * USERS_PER_PAGE).map((u) => ({ ...u, sessions: store.sessionCount(u.id) }));
+    return page(res, status, usersPage({ ...view(session), meTotp: auth.totp.enabled(session.userId), users: list, page: n, pages, total, per: USERS_PER_PAGE, ...extra }));
+  };
+  const showUser = (res, session, user, extra = {}, status = 200) =>
+    page(res, status, userPage({ ...view(session), user, meTotp: auth.totp.enabled(session.userId), sessions: store.sessionCount(user.id), now: now(), ...extra }));
+  const hashOne = (password) => auth.hash(password);
+  const USER_ACTIONS = { role: asks.userRole, password: asks.userPassword, "two-step": asks.userTwoStep, delete: asks.userDelete, disable: asks.userDisable, enable: asks.userEnable };
+  const forbidden = (res) => page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.role, isError: true, link: { href: BASE, label: t.nav.home } }));
+  // After a wait (a password check takes about a tenth of a second), the request is judged again as it would be now:
+  // the session still there, its user still there and active, the role still enough for this page. One check, used
+  // after every await in a handler that changes something.
+  const stillAllowed = (session, method, path) => {
+    const s = store.session(session.idHash);
+    const u = s && s.user_id != null ? store.user(s.user_id) : null;
+    return Boolean(u && !u.disabled && s.stage === "full" && RANK[u.role] >= RANK[needs(method, path)]);
+  };
+  // The acting administrator proves it is them: their own password, and their code when their second step is on. A
+  // wrong one changes nothing and counts as a failed sign-in. null when it may go on.
+  async function reauth(req, session, form, path) {
+    const me = session.user;
+    const meTotp = auth.totp.enabled(me.id);
+    const mine = { name: me.username };
+    const wait = Math.max(auth.blockedFor(req, "password", mine), meTotp ? auth.blockedFor(req, "second", { userId: me.id }) : 0);
+    if (wait) return { error: fill(t.login.limited, { minutes: wait }), status: 429 };
+    const ok = await auth.checkPassword(req, me, String(form.get("me_password") ?? ""));
+    if (!stillAllowed(session, req.method, path)) return { denied: true };
+    if (!ok) {
+      auth.fail(req, "password", mine);
+      return { error: t.users.err.me, status: 422 };
+    }
+    if (meTotp && !auth.totp.check(me.id, form.get("me_code"))) {
+      auth.fail(req, "second", { userId: me.id });
+      return { error: t.users.err.me, status: 422 };
+    }
+    return null;
+  }
   const showRules = (res, session, { page: asked = 1, ...extra } = {}, status = 200) => {
     const total = store.ruleCount();
     const pages = pageCount(total, RULES_PER_PAGE);
@@ -185,14 +287,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.csrf, isError: true, link: { href: BASE, label: t.nav.home } }));
       }
     } else if (!get) return page(res, 405, messagePage({ title: t.errors.notFoundTitle, message: t.errors.notFound, isError: true }), { Allow: "GET, POST" });
+    // The role, read from the database with the session on this very request, against the line in ACCESS.
+    if (!(RANK[session.user.role] >= RANK[needs(req.method, path)])) {
+      log("panel", { level: "warn", decision: "reject", reason: "role", path: url.pathname });
+      return page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.role, isError: true, link: { href: BASE, label: t.nav.home } }));
+    }
+    const me = session.user;
     let m;
 
     if (path === "/logout" && form) return logout(req, res, session);
-    if (path === "/login" || path === "/login/code" || path === "/setup") return redirect(res, BASE);
+    if (path === "/login" || path === "/login/code" || path === "/setup" || path === "/password") return redirect(res, BASE);
 
     if (path === "/" && get) {
       const rows = accountRows();
-      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(), days: config.retentionDays, counts: store.counts(null, since()), accounts: rows, recent: store.search({ since: since() }, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
+      return page(res, 200, homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), days: config.retentionDays, counts: store.counts(null, since()), accounts: rows, recent: store.search({ since: since() }, 8).rows, lastWebhook: Number(store.getSetting("webhook_at") ?? 0), pendingNotifications: store.pendingNotifications() }));
     }
 
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null });
@@ -297,7 +405,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const to = m[1] === "behaviour" ? Number(values.retentionDays) : from;
       const leaving = Number.isInteger(to) && to >= 1 && to < from ? store.leavingLog(now(), from, to) : 0;
       if (leaving > 0 && form.get("confirm") !== "1") return ask(res, session, asks.retentionDown(values, to, leaving));
-      const out = settings.save(values, { clear: keys.filter((k) => form.get(`clear_${k}`) === "1"), ip: auth.visitor(req) });
+      const out = settings.save(values, { clear: keys.filter((k) => form.get(`clear_${k}`) === "1"), ip: who(req) });
       // A new retention applies now, after the answer has gone out.
       if (out.changed.includes("retentionDays"))
         setImmediate(() => {
@@ -316,7 +424,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/apps/new" && get) return page(res, 200, appFormPage({ ...view(session), app: { name: "", appId: "", loginConfigId: "" }, isNew: true, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, callbackUrl: connector.redirectUri }));
     const appInput = () => ({ name: form.get("name"), appId: form.get("app_id"), appSecret: form.get("app_secret"), loginConfigId: form.get("login_config_id"), verifyToken: form.get("verify_token") });
     if (path === "/settings/apps" && form) {
-      const out = apps.add(appInput(), auth.visitor(req));
+      const out = apps.add(appInput(), who(req));
       if (Object.keys(out.errors).length) return page(res, 422, appFormPage({ ...view(session), app: { name: form.get("name") ?? "", appId: form.get("app_id") ?? "", loginConfigId: form.get("login_config_id") ?? "" }, errors: appErrors(out.errors), isNew: true, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, callbackUrl: connector.redirectUri }));
       return redirect(res, `${BASE}/settings?m=apps.saved#apps`);
     }
@@ -325,7 +433,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!current) return notFound(res);
       const shared = { ...view(session), isNew: false, webhookUrl: config.publicUrl ? `${config.publicUrl}/webhook` : null, callbackUrl: connector.redirectUri };
       if (get) return page(res, 200, appFormPage({ ...shared, app: current }));
-      const out = apps.update(current.id, appInput(), auth.visitor(req));
+      const out = apps.update(current.id, appInput(), who(req));
       if (Object.keys(out.errors).length) return page(res, 422, appFormPage({ ...shared, app: { ...current, name: form.get("name") ?? "", appId: form.get("app_id") ?? "", loginConfigId: form.get("login_config_id") ?? "" }, errors: appErrors(out.errors) }));
       return redirect(res, `${BASE}/settings?m=apps.saved#apps`);
     }
@@ -334,7 +442,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return current ? ask(res, session, asks.removeApp(current)) : notFound(res);
     }
     if ((m = path.match(/^\/settings\/apps\/(\d+)\/delete$/)) && form) {
-      const out = apps.remove(m[1], auth.visitor(req));
+      const out = apps.remove(m[1], who(req));
       return redirect(res, `${BASE}/settings?${out.ok ? "m=apps.removed" : out.reason === "in_use" ? "e=apps.in_use" : ""}#apps`);
     }
 
@@ -343,50 +451,61 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/security/password" && form) {
       const next = String(form.get("new") ?? "");
       const errors = {};
-      if (auth.blockedFor(req)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req) }) }, 429);
-      if (!(await auth.checkPassword(req, String(form.get("current") ?? "")))) {
-        auth.fail(req);
+      const mine = { name: me.username };
+      if (auth.blockedFor(req, "password", mine)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "password", mine) }) }, 429);
+      const currentOk = await auth.checkPassword(req, me, String(form.get("current") ?? ""));
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      if (!currentOk) {
+        auth.fail(req, "password", mine);
         errors.current = t.security.err.current;
       } else if (next.length < PASSWORD_MIN || next.length > 256) errors.new = fill(t.security.err.short, { min: PASSWORD_MIN });
       else if (next !== String(form.get("confirm") ?? "")) errors.confirm = t.security.err.confirm;
       if (Object.keys(errors).length) return showSecurity(res, session, { errors }, 422);
-      await auth.setPassword(next);
+      await auth.setPassword(me.id, next);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
       auth.endOthers(session);
       record(req, "auth.password_changed");
       log("panel", { decision: "password_changed" });
       return redirect(res, `${BASE}/security?m=security.password`);
     }
-    if (path === "/security/recovery" && get) return auth.totp.enabled() ? ask(res, session, asks.newRecovery()) : redirect(res, `${BASE}/security`);
+    const second = { userId: me.id };
+    if (path === "/security/recovery" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.newRecovery()) : redirect(res, `${BASE}/security`);
     if (path === "/security/recovery" && form) {
-      if (auth.blockedFor(req, "second")) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second") }) }, 429);
-      if (!auth.totp.check(form.get("code"))) {
-        auth.fail(req, "second");
+      if (auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
+      if (!auth.totp.check(me.id, form.get("code"))) {
+        auth.fail(req, "second", second);
         return ask(res, session, asks.newRecovery({ recoveryCode: t.login2.wrong }), 422, { error: t.login2.wrong });
       }
       record(req, "auth.recovery_new");
-      return page(res, 200, recoveryCodesPage({ ...view(session), codes: auth.totp.newRecoveryCodes() }));
+      return page(res, 200, recoveryCodesPage({ ...view(session), codes: auth.totp.newRecoveryCodes(me.id) }));
     }
     if (path === "/security/authenticator" && form) {
-      if (auth.blockedFor(req)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req) }) }, 429);
+      const mine = { name: me.username };
+      if (auth.blockedFor(req, "password", mine) || auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: Math.max(auth.blockedFor(req, "password", mine), auth.blockedFor(req, "second", second)) }) }, 429);
       // Turning it on takes the password. Moving to another app takes the password and a code of the current one.
-      const on = auth.totp.enabled();
-      const ok = (await auth.checkPassword(req, String(form.get("password") ?? ""))) && (!on || auth.totp.check(form.get("code")));
+      const on = auth.totp.enabled(me.id);
+      const passwordOk = await auth.checkPassword(req, me, String(form.get("password") ?? ""));
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      if (!passwordOk) auth.fail(req, "password", mine);
+      const ok = passwordOk && (!on || auth.totp.check(me.id, form.get("code")));
       if (!ok) {
-        auth.fail(req);
+        if (passwordOk) auth.fail(req, "second", second);
         return showSecurity(res, session, { errors: { replace: on ? t.security.err.replace : t.security.err.current } }, 422);
       }
-      auth.totp.forgetPending(); // a secret somebody else may have looked at is never offered again
-      return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll") });
+      auth.totp.forgetPending(me.id); // a secret somebody else may have looked at is never offered again
+      return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll", me.id) });
     }
-    if (path === "/security/two-step/off" && get) return auth.totp.enabled() ? ask(res, session, asks.twoStepOff()) : redirect(res, `${BASE}/security`);
+    if (path === "/security/two-step/off" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.twoStepOff()) : redirect(res, `${BASE}/security`);
     if (path === "/security/two-step/off" && form) {
-      if (auth.blockedFor(req, "second")) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second") }) }, 429);
-      const ok = auth.totp.enabled() && (await auth.checkPassword(req, String(form.get("password") ?? ""))) && auth.totp.check(form.get("code"));
+      if (auth.blockedFor(req, "second", second)) return showSecurity(res, session, { error: fill(t.login.limited, { minutes: auth.blockedFor(req, "second", second) }) }, 429);
+      const passwordOk = auth.totp.enabled(me.id) && (await auth.checkPassword(req, me, String(form.get("password") ?? "")));
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      const ok = passwordOk && auth.totp.check(me.id, form.get("code"));
       if (!ok) {
-        auth.fail(req, "second");
+        auth.fail(req, "second", second);
         return ask(res, session, asks.twoStepOff({ off: t.security.err.replace }), 422, { error: t.security.err.replace });
       }
-      auth.totp.disable();
+      auth.totp.disable(me.id);
       record(req, "auth.totp_disabled");
       log("panel", { level: "warn", decision: "totp_disabled" });
       return redirect(res, `${BASE}/security?m=security.off`);
@@ -398,12 +517,99 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if ((m = path.match(/^\/security\/sessions\/([0-9a-f]{16})\/delete$/)) && get) {
       const mine = m[1] === session.idHash.slice(0, 16);
-      return mine || auth.sessions().some((x) => x.key === m[1]) ? ask(res, session, asks.closeSession(m[1], mine)) : notFound(res);
+      return mine || auth.sessions(me.id).some((x) => x.key === m[1]) ? ask(res, session, asks.closeSession(m[1], mine)) : notFound(res);
     }
     if ((m = path.match(/^\/security\/sessions\/([0-9a-f]{16})\/delete$/)) && form) {
       if (m[1] === session.idHash.slice(0, 16)) return logout(req, res, session);
-      if (auth.endByKey(m[1])) record(req, "auth.session_closed");
+      // Only one of this user's own sessions: a key of somebody else's matches nothing here.
+      if (auth.endByKey(me.id, m[1])) record(req, "auth.session_closed");
       return redirect(res, `${BASE}/security?m=security.session`);
+    }
+
+    // ---------- users (administrators only, see ACCESS) ----------
+    if (path === "/users" && get) return showUsers(res, session, { flash: FLASH[url.searchParams.get("m")] ?? null, page: url.searchParams.get("page") });
+    if (path === "/users" && form) {
+      const typed = { username: cleanUsername(form.get("username")), role: String(form.get("role") ?? "") };
+      const password = String(form.get("password") ?? "");
+      const errors = {};
+      if (!USERNAME.test(typed.username)) errors.username = t.users.err.username;
+      else if (store.userByName(typed.username)) errors.username = t.users.err.taken;
+      if (!ROLES.includes(typed.role)) errors.role = t.users.err.role;
+      if (password.length < PASSWORD_MIN || password.length > 256) errors.password = fill(t.security.err.short, { min: PASSWORD_MIN });
+      else if (password !== String(form.get("confirm") ?? "")) errors.confirm = t.security.err.confirm;
+      // The fields first, so a typo does not cost the administrator's code; then who is asking.
+      if (Object.keys(errors).length) return showUsers(res, session, { typed, errors, error: t.settings.notSaved }, 422);
+      const proof = await reauth(req, session, form, path);
+      if (proof?.denied) return forbidden(res);
+      if (proof) return showUsers(res, session, { typed, errors: { me: proof.error }, error: proof.error }, proof.status);
+      const hash = await hashOne(password);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      const out = users.add({ username: typed.username, role: typed.role, hash });
+      if (!out.ok) return showUsers(res, session, { typed, errors: { username: t.users.err[out.reason] ?? t.users.err.username }, error: t.settings.notSaved }, 422);
+      record(req, "users.created", { name: typed.username, role: t.users.roles[typed.role] });
+      log("panel", { decision: "user_created", role: typed.role });
+      return redirect(res, `${BASE}/users?m=users.added`);
+    }
+    if ((m = path.match(/^\/users\/(\d+)(?:\/([a-z-]+))?$/))) {
+      const target = store.user(m[1]);
+      if (!target) return notFound(res);
+      const action = m[2] ?? null;
+      const meTotp = auth.totp.enabled(me.id);
+      const self = target.id === me.id;
+      if (!action) return get ? showUser(res, session, target, { flash: FLASH[url.searchParams.get("m")] ?? null, error: ERR[url.searchParams.get("e")] ?? null }) : notFound(res);
+      // Every action on a user asks first, with the acting administrator's own password; an unknown one is not a page.
+      const question = USER_ACTIONS[action];
+      if (!question) return notFound(res);
+      // Another administrator's password and second step are reset here; one's own, in Seguridad.
+      if (self && (action === "password" || action === "two-step")) return showUser(res, session, target, { error: t.users.err.self }, 409);
+      if (get) return ask(res, session, question(target, meTotp));
+      const again = (errors, status = 422) => ask(res, session, question(target, meTotp, errors), status, { error: errors.me ?? Object.values(errors)[0] });
+      // A new password is checked before the administrator's code is spent on it.
+      const next = String(form.get("new") ?? "");
+      if (action === "password") {
+        if (next.length < PASSWORD_MIN || next.length > 256) return again({ new: fill(t.security.err.short, { min: PASSWORD_MIN }) });
+        if (next !== String(form.get("confirm") ?? "")) return again({ confirm: t.security.err.confirm });
+      }
+      const proof = await reauth(req, session, form, path);
+      if (proof?.denied) return forbidden(res);
+      if (proof) return again({ me: proof.error }, proof.status);
+      const done = (to = `${BASE}/users/${target.id}?m=users.saved`) => (self ? logout(req, res, session) : redirect(res, to));
+      const refused = (out) => showUser(res, session, store.user(target.id) ?? target, { error: t.users.err[out.reason] ?? t.users.err.last_admin }, 409);
+      if (action === "enable") {
+        users.setDisabled(target.id, false);
+        record(req, "users.enabled", { name: target.username });
+        return redirect(res, `${BASE}/users/${target.id}?m=users.saved`);
+      }
+      if (action === "disable") {
+        const out = users.setDisabled(target.id, true);
+        if (!out.ok) return refused(out);
+        record(req, "users.disabled", { name: target.username });
+        return done();
+      }
+      if (action === "role") {
+        const role = String(form.get("role") ?? "");
+        const out = users.setRole(target.id, role);
+        if (!out.ok) return refused(out);
+        record(req, "users.role", { name: target.username, role: t.users.roles[role] });
+        return done();
+      }
+      if (action === "password") {
+        const hash = await hashOne(next);
+        if (!stillAllowed(session, req.method, path)) return forbidden(res);
+        users.resetPassword(target.id, hash);
+        record(req, "users.password_reset", { name: target.username });
+        return done();
+      }
+      if (action === "two-step") {
+        auth.totp.reset(target.id);
+        record(req, "users.totp_reset", { name: target.username });
+        return done();
+      }
+      // delete
+      const out = users.remove(target.id);
+      if (!out.ok) return refused(out);
+      record(req, "users.deleted", { name: target.username });
+      return done(`${BASE}/users?m=users.deleted`);
     }
 
     return notFound(res);
@@ -414,10 +620,21 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     return redirect(res, `${BASE}/login`, { "Set-Cookie": auth.end(req, session), "Clear-Site-Data": '"cookies", "storage", "cache"' });
   }
 
-  // Between the password and the panel: the code of the authenticator app, or setting that app up the first time.
+  // Where a session that is not the panel yet must be: the code, the authenticator setup, or a new password.
+  const HOME = { pending: "/login/code", enroll: "/setup", change: "/password" };
+  // After both steps: the panel, or first a password of one's own when somebody else chose the current one.
+  const afterSignIn = (req, user) => {
+    store.updateUser(user.id, { last_login: now() }, now());
+    return auth.begin(req, user.must_change ? "change" : "full", user.id);
+  };
+
+  // Between the password and the panel: the code of the authenticator app, setting that app up, or replacing a
+  // password somebody else chose. Each stage opens its own page and nothing else.
   async function halfway(req, res, url, session) {
     const path = url.pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
-    const home = session.stage === "pending" ? "/login/code" : "/setup";
+    const home = HOME[session.stage];
+    if (!home) return logout(req, res, session);
+    const user = session.user;
     let form = null;
     if (req.method === "POST") {
       form = await readForm(req);
@@ -425,9 +642,30 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     } else if (req.method !== "GET") return notFound(res);
     if (path === "/logout" && form) return logout(req, res, session);
     // Leaving the setup: only a full session starts one, so it goes back to being one.
-    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/security`, { "Set-Cookie": auth.begin(req, "full") });
+    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/security`, { "Set-Cookie": auth.begin(req, "full", user.id) });
     if (path !== home && !(path === "/login/recovery" && session.stage === "pending" && form)) return redirect(res, `${BASE}${home}`);
-    const wait = auth.blockedFor(req, "second");
+
+    if (session.stage === "change") {
+      // Only while the password is still one somebody else chose: an old session of this stage cannot replace the
+      // password the user has since picked.
+      if (!user.must_change) return logout(req, res, session);
+      const show = (status, extra = {}) => page(res, status, forcedPasswordPage({ csrf: session.csrf, username: user.username, ...extra }));
+      if (!form) return show(200);
+      const next = String(form.get("new") ?? "");
+      if (next.length < PASSWORD_MIN || next.length > 256) return show(422, { errors: { new: fill(t.security.err.short, { min: PASSWORD_MIN }) } });
+      if (await auth.checkPassword(req, user, next)) return show(422, { errors: { new: t.forced.same } });
+      // The wait may have let another session of this stage finish first.
+      if (!store.session(session.idHash) || !store.user(user.id)?.must_change) return logout(req, res, session);
+      await auth.setPassword(user.id, next);
+      // Any other session of this user, of any stage, ends: whoever else knew the first password is out.
+      auth.endUser(user.id);
+      record(req, "auth.password_forced");
+      log("panel", { decision: "password_changed", reason: "first_sign_in" });
+      return redirect(res, BASE, { "Set-Cookie": auth.begin(req, "full", user.id) });
+    }
+
+    const second = { userId: user.id };
+    const wait = auth.blockedFor(req, "second", second);
     const limited = () => fill(t.login.limited, { minutes: wait });
 
     if (session.stage === "pending") {
@@ -435,31 +673,33 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!form) return show(200);
       if (wait) return show(429, { error: limited() });
       const recovery = path === "/login/recovery";
-      const ok = recovery ? auth.totp.useRecoveryCode(form.get("recovery")) : auth.totp.check(form.get("code"));
+      const ok = recovery ? auth.totp.useRecoveryCode(user.id, form.get("recovery")) : auth.totp.check(user.id, form.get("code"));
       if (!ok) {
-        auth.fail(req, "second");
+        auth.fail(req, "second", second);
         log("panel", { level: "warn", decision: "reject", reason: recovery ? "bad_recovery_code" : "bad_code" });
         return show(401, { error: recovery ? t.login2.wrongRecovery : t.login2.wrong, recoveryOpen: recovery });
       }
-      auth.succeed(req);
-      record(req, recovery ? "auth.recovery_used" : "auth.login", recovery ? { left: auth.totp.recoveryLeft() } : {});
+      auth.succeed(req, user);
+      record(req, recovery ? "auth.recovery_used" : "auth.login", recovery ? { left: auth.totp.recoveryLeft(user.id) } : {});
       log("panel", { decision: "login", second_step: recovery ? "recovery_code" : "totp" });
-      return redirect(res, recovery ? `${BASE}/security` : BASE, { "Set-Cookie": auth.begin(req, "full") });
+      const cookie = afterSignIn(req, user);
+      return redirect(res, user.must_change ? `${BASE}/password` : recovery ? `${BASE}/security` : BASE, { "Set-Cookie": cookie });
     }
 
-    const pending = auth.totp.pending();
+    const pending = auth.totp.pending(user.id);
     const show = (status, extra = {}) => page(res, status, setupPage({ csrf: session.csrf, secret: pending.secret, uri: pending.uri, qr: qrSvgPath(pending.uri), ...extra }));
     if (!form) return show(200);
     if (wait) return show(429, { error: limited() });
-    const replaced = auth.totp.enabled();
-    const codes = auth.totp.confirm(form.get("code"));
+    const replaced = auth.totp.enabled(user.id);
+    const codes = auth.totp.confirm(user.id, form.get("code"));
     if (!codes) {
-      auth.fail(req, "second");
+      auth.fail(req, "second", second);
       return show(422, { error: t.setup.wrong });
     }
-    auth.succeed(req);
-    auth.endOthers(null);
-    const cookie = auth.begin(req, "full");
+    auth.succeed(req, user);
+    // A new app: this user's other sessions end, and this one starts again.
+    auth.endUser(user.id);
+    const cookie = auth.begin(req, "full", user.id);
     record(req, replaced ? "auth.totp_replaced" : "auth.totp_enabled");
     log("panel", { decision: replaced ? "totp_replaced" : "totp_enabled" });
     return page(res, 200, recoveryCodesPage({ codes, first: true }), { "Set-Cookie": cookie });
@@ -467,33 +707,39 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
   const notFound = (res) => page(res, 404, messagePage({ title: t.errors.notFoundTitle, message: t.errors.notFound, isError: true, link: { href: BASE, label: t.nav.home } }));
 
+  // Username and password. An unknown name, a wrong password and a disabled user get the same answer, after the
+  // same scrypt work.
   async function login(req, res) {
     if (req.method === "GET") return page(res, 200, loginPage({ formToken: auth.formToken() }));
     if (req.method !== "POST") return notFound(res);
     const form = await readForm(req);
-    const again = (status, error, headers = {}) => page(res, status, loginPage({ formToken: auth.formToken(), error }), headers);
-    const wait = auth.blockedFor(req);
+    const name = cleanUsername(form.get("username")).slice(0, 64);
+    const again = (status, error, headers = {}) => page(res, status, loginPage({ formToken: auth.formToken(), error, username: name }), headers);
+    const wait = auth.blockedFor(req, "password", { name });
     if (wait) {
       log("panel", { level: "warn", decision: "reject", reason: "login_rate_limited" });
       return again(429, fill(t.login.limited, { minutes: wait }), { "Retry-After": String(wait * 60) });
     }
     if (!auth.sameOrigin(req) || !auth.validFormToken(form.get("form"))) return again(403, t.login.expired);
-    if (!(await auth.checkPassword(req, String(form.get("password") ?? "")))) {
-      auth.fail(req);
+    const user = await auth.checkLogin(req, name, String(form.get("password") ?? ""));
+    if (!user) {
+      auth.fail(req, "password", { name });
       log("panel", { level: "warn", decision: "reject", reason: "bad_password" });
       return again(401, t.login.wrong);
     }
+    req.actor = { id: user.id, username: user.username };
     // With the second step on, the failures are only forgotten once it is passed too.
-    if (auth.totp.enabled()) return redirect(res, `${BASE}/login/code`, { "Set-Cookie": auth.begin(req, "pending") });
-    auth.succeed(req);
+    if (auth.totp.enabled(user.id)) return redirect(res, `${BASE}/login/code`, { "Set-Cookie": auth.begin(req, "pending", user.id) });
+    auth.succeed(req, user);
     record(req, "auth.login");
     log("panel", { decision: "login", second_step: "off" });
-    return redirect(res, BASE, { "Set-Cookie": auth.begin(req, "full") });
+    return redirect(res, user.must_change ? `${BASE}/password` : BASE, { "Set-Cookie": afterSignIn(req, user) });
   }
 
   return {
     enabled: () => auth.enabled(),
     auth,
+    users,
     cleanUp: () => auth.cleanUp(),
     // A small page in the panel's look, for the login callback.
     message: (res, status, opts) => page(res, status, messagePage(opts)),
@@ -504,6 +750,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         res.writeHead(200, { "Content-Type": ASSETS[name], "Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
         return res.end(asset(name));
       }
+      auth.visitor(req); // notes a proxy header that TRUST_PROXY does not trust, for the warning on Ajustes
       const session = auth.session(req);
       if (!session) {
         if (url.pathname === `${BASE}/login`) {
@@ -516,6 +763,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         }
         return redirect(res, `${BASE}/login`);
       }
+      // Whoever this session belongs to, for the history.
+      req.actor = { id: session.user.id, username: session.user.username };
       try {
         return await (session.stage === "full" ? signedIn(req, res, url, session) : halfway(req, res, url, session));
       } catch (e) {

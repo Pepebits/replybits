@@ -11,6 +11,7 @@ const PATHS = {
   settings: SLIDERS,
   security: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6z",
   // Seguridad and Ajustes blocks
+  users: "M5 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2 20v-2a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v2M15 5a3 3 0 0 1 0 6M17 15a3 3 0 0 1 3 3v2",
   key: "M3 15a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10 12l10-10M16 6l3 3M13 9l2 2",
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8 12l3 3 5-6",
   ticket: "M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4zM9 9v1M9 14v1",

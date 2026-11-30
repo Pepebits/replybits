@@ -2,10 +2,15 @@
 //   apps                       lists the Meta apps set up here
 //   login-url [app name]       prints the link to connect an Instagram account, valid 15 minutes
 //   set-webhook [app name]     sets that app's webhook through Meta's API (instead of the dashboard)
-//   reset-2fa                  turns the second step off (authenticator and recovery codes), when the phone is lost
+//   users                      lists the panel's users: name, role, second step, disabled
+//   reset-2fa [username]       turns that user's second step off (authenticator and recovery codes) and ends their
+//                              sessions, when the phone is lost. Without a name: PANEL_USERNAME, else "admin"
+//   set-role <username> admin|editor
 // Without an app name, the first app is used. The panel shows the same login links under Accounts.
+// No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
+import { strings } from "./panel/strings.js";
 
 const fail = (message) => {
   console.error(message);
@@ -20,7 +25,13 @@ try {
 }
 const { apps, connector, meta, store } = app;
 const config = app.config;
-const [cmd, name] = process.argv.slice(2);
+const [cmd, name, extra] = process.argv.slice(2);
+// A panel user by name, or the end of the command.
+const user = (username) => {
+  const found = store.userByName(String(username ?? "").toLowerCase());
+  if (!found) fail(`No user called "${username}". Run: node src/cli.js users`);
+  return found;
+};
 const pick = () => {
   const found = name ? apps.list().find((a) => a.name === name) : apps.first();
   if (!found) fail(name ? `No Meta app called "${name}". Run: node src/cli.js apps` : "No Meta app yet. Add one in the panel (Settings) or set META_APP_ID, META_APP_SECRET and META_VERIFY_TOKEN.");
@@ -44,11 +55,21 @@ if (cmd === "apps") {
   } catch (e) {
     fail(`Meta refused: ${app.log.redact(String(e.message ?? e))}`);
   }
+} else if (cmd === "users") {
+  for (const u of store.users()) console.log(`${u.username}\t${u.role}\t${u.totp_secret ? "two-step on" : "two-step off"}${u.disabled ? "\tdisabled" : ""}`);
+  if (!store.userCount()) console.log("No users yet. Set PANEL_PASSWORD and start the service.");
 } else if (cmd === "reset-2fa") {
-  app.panel.auth.totp.reset();
-  store.addEvent("auth.totp_reset_cli", {}, null, Date.now());
-  console.log("Two-step sign-in turned off and every session closed. Turn it on again under Seguridad.");
+  const u = user(name ?? config.panelUsername ?? "admin");
+  app.panel.auth.totp.reset(u.id);
+  store.addEvent("users.totp_reset_cli", { name: u.username }, null, Date.now());
+  console.log(`Two-step sign-in turned off for ${u.username} and their sessions closed. They can turn it on again under Seguridad.`);
+} else if (cmd === "set-role") {
+  const u = user(name);
+  const out = app.panel.users.setRole(u.id, extra);
+  if (!out.ok) fail(out.reason === "last_admin" ? "There must be at least one active admin left." : "Usage: node src/cli.js set-role <username> admin|editor");
+  store.addEvent("users.role", { name: u.username, role: strings().users.roles[extra] }, null, Date.now());
+  console.log(`${u.username} is now ${extra}. Their sessions were closed.`);
 } else {
-  fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | reset-2fa");
+  fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | users | reset-2fa [username] | set-role <username> admin|editor");
 }
 store.close();
