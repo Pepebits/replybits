@@ -395,13 +395,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // The tabs of Ajustes, by the key of their page.
   const webhookUrl = () => (config.publicUrl ? `${config.publicUrl}/webhook` : null);
   const SETTINGS = {
-    general: () => [settingsPage, { proxyWarning: auth.proxyWarning(), values: settings.view(), keySource, refused: humanAgentRefused() }],
+    general: (req) => [settingsPage, { proxyWarning: auth.proxyWarning(), address: req ? auth.clientAddress(req) : null, values: settings.view(), keySource, refused: humanAgentRefused() }],
     apps: () => [settingsAppsPage, { apps: appRows(), webhookUrl: webhookUrl() }],
     notify: () => [settingsNotifyPage, { values: settings.view(), reporting: reporter.enabled(), https: /^https:\/\//.test(config.publicUrl ?? "") }],
     log: () => [settingsLogPage, { values: settings.view() }],
   };
-  const showSettings = (res, session, tab, extra = {}, status = 200) => {
-    const [render, data] = SETTINGS[tab]();
+  // `extra.req`: the request, for what a tab shows about it (the visitor's address on General).
+  const showSettings = (res, session, tab, { req = null, ...extra } = {}, status = 200) => {
+    const [render, data] = SETTINGS[tab](req);
     return page(res, status, render({ ...view(session), ...data, ...extra }));
   };
   const showHistory = (res, session, asked) => {
@@ -1129,7 +1130,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     // ---------- settings: a page per tab ----------
     const TAB_PATHS = { "/settings": "general", "/settings/apps": "apps", "/settings/notifications": "notify", "/settings/log": "log" };
-    if (Object.hasOwn(TAB_PATHS, path) && get) return showSettings(res, session, TAB_PATHS[path], { flash: flashOf(url), error: errorOf(url) });
+    if (Object.hasOwn(TAB_PATHS, path) && get) return showSettings(res, session, TAB_PATHS[path], { req, flash: flashOf(url), error: errorOf(url) });
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
@@ -1154,7 +1155,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
           prune();
           if (leaving > 0) record(req, "log.trimmed", { days: config.retentionDays, n: leaving });
         });
-      if (Object.keys(out.errors).length) return showSettings(res, session, tab, { errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
+      if (Object.keys(out.errors).length) return showSettings(res, session, tab, { req, errors: settingErrors(out.errors), typed: values, error: t.settings.notSaved }, 422);
       // Switched on again by hand: Meta's earlier refusal no longer explains anything.
       if (out.changed.includes("humanAgent") && config.humanAgent) store.deleteSetting("human_agent_refused");
       return redirect(res, `${BASE}${tabPath}?m=${out.changed.length ? "settings.saved" : "settings.same"}#${block}`);

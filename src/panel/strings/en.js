@@ -1043,6 +1043,16 @@ export default {
       testOk: "Test event sent. It should show up in your project in a few seconds.",
       testFailed: "The error server did not accept the test event. Check the DSN.",
     },
+    address: {
+      title: "Your address",
+      seen: "The server sees this page requested from",
+      from: {
+        header: "Read from the {header} header, which your proxy sets (CLIENT_IP_HEADER).",
+        forwarded: "Read from X-Forwarded-For: entry {hop} counting from the end (TRUST_PROXY).",
+        connection: "It is the connection's own: TRUST_PROXY is off, or your proxy sent no header that could be used.",
+      },
+      hint: "If it is not the address you browse from (for example one of Cloudflare's, starting with 104.16 to 104.31, 172.64 to 172.71, 162.158, 162.159 or 141.101), the sign-in limits count every visitor as one. The README explains how to set it up with Caddy and Cloudflare.",
+    },
     key: {
       title: "Encryption",
       env: "Tokens and secrets are stored encrypted with the key in REPLYBITS_SECRET_KEY. Keep a copy of that key away from the server: without it the database cannot be read.",

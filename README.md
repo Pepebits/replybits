@@ -58,6 +58,37 @@ replybits.example.com {
 }
 ```
 
+Set `TRUST_PROXY=true` in `.env` so the sign-in limits count each visitor apart. **Ajustes → General → Tu dirección** shows the address the server sees for you and where it read it: it should be the one you browse from.
+
+### Behind Cloudflare
+
+With Cloudflare in front of Caddy, every request reaches Caddy from a Cloudflare address, and that is what the service would see: one visitor's wrong passwords would lock the sign-in for everybody near them. Tell Caddy which addresses are Cloudflare's and which header carries the visitor's, and pass it on in a header of its own:
+
+```caddy
+{
+    servers {
+        # Cloudflare's ranges: https://www.cloudflare.com/ips/ (they change rarely; check them now and then).
+        trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        client_ip_headers CF-Connecting-IP
+    }
+}
+
+replybits.example.com {
+    reverse_proxy 127.0.0.1:8787 {
+        header_up X-Real-IP {client_ip}
+    }
+}
+```
+
+and in `.env`:
+
+```bash
+TRUST_PROXY=true
+CLIENT_IP_HEADER=X-Real-IP
+```
+
+`{client_ip}` is the `CF-Connecting-IP` value only when the request really comes from Cloudflare; anybody else gets their own address, and `header_up` replaces whatever `X-Real-IP` the visitor sent. The service reads `X-Real-IP` only from the proxy's own connection (this machine or a private network such as Docker's, or `TRUSTED_PROXIES`). If your site imports a snippet that already sets `X-Real-IP`, make it use `{client_ip}` (not `{remote_host}`, which is Cloudflare's address). With `trusted_proxies` alone and no header, `TRUST_PROXY=2` works too: Caddy then adds Cloudflare's address after the one Cloudflare added. Reading `CF-Connecting-IP` straight from the request (`CLIENT_IP_HEADER=CF-Connecting-IP`) is only safe when the server takes connections from Cloudflare alone: anybody reaching Caddy directly could send their own. Check the result in **Ajustes → General → Tu dirección**.
+
 Open `https://replybits.example.com/panel`, sign in, connect your Instagram account under **Cuentas** and create an automation under **Automatizaciones**. Comment the keyword from another account: the log shows the comment and what would have been sent. When that looks right, set `DRY_RUN=false` and run `docker compose up -d --force-recreate`.
 
 `/healthz` reports the state of every account. Leave it out of the proxy if you do not want it public: only `/webhook`, `/auth/callback` and `/panel` have to be reachable.
@@ -93,7 +124,9 @@ Two kinds of values. Secrets are never logged.
 | `REPLYBITS_SECRET_KEY` | | The key that seals tokens and secrets in the database, 32 characters or more (`openssl rand -base64 32`). Keep a copy outside the server |
 | `PORT` | `8787` | Port to listen on |
 | `DATA_DIR` | `./data` | Where the SQLite database lives (`/data` in the image) |
-| `TRUST_PROXY` | `false` | `true` behind a proxy that sets `X-Forwarded-For`, so failed sign-ins count per visitor |
+| `TRUST_PROXY` | `false` | `true` behind a proxy that sets `X-Forwarded-For`, so failed sign-ins count per visitor: the last entry is the visitor. A number (`2`) is how many proxies add an entry: the visitor is that many entries from the end. See [Behind Cloudflare](#behind-cloudflare) |
+| `CLIENT_IP_HEADER` | | With `TRUST_PROXY`: a header your proxy sets to the visitor's address (`X-Real-IP`, `CF-Connecting-IP`), read instead of `X-Forwarded-For`, and only on requests that come from the proxy |
+| `TRUSTED_PROXIES` | this machine and private networks | Addresses or ranges your proxy connects from, comma-separated (`172.18.0.1`, `172.16.0.0/12`). `CLIENT_IP_HEADER` is only read from them; set, `X-Forwarded-For` too |
 | `PUSH_HOSTS` | the browsers' push services | Where browser notifications may go: domains, comma-separated, each matching itself and any name under it. Empty means `fcm.googleapis.com,push.services.mozilla.com,notify.windows.com,push.apple.com`; `*` means any public name. See [Browser notifications](#browser-notifications) |
 | `REPLYBITS_ENVIRONMENT` | `production` | The environment name sent with error reports |
 | `NOTIFY_MAX_ATTEMPTS` | `6` | Tries per notification |
@@ -357,7 +390,7 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 - The panel: users with two roles, checked on the server for every page; passwords kept as scrypt hashes; an optional second step with an authenticator app per user; sessions in the database behind an `HttpOnly` cookie (`__Host-` over HTTPS), a CSRF token on every write, locks on failed sign-ins, recovery codes kept as keyed hashes, a strict Content-Security-Policy and no third-party requests.
 - Account tokens, app secrets and the secrets set in the panel are sealed with AES-256-GCM. The key is `REPLYBITS_SECRET_KEY`. Without that variable a key is made and kept in the data folder (`.secret_key`), which protects nothing if the whole folder is copied: the panel warns about it. To move to the variable, copy that file's content into `REPLYBITS_SECRET_KEY` (`docker compose exec replybits cat /data/.secret_key`), restart, and delete the file. Keep the key outside the server too, because without it the database cannot be read.
 - **Ajustes → Historial** (administrators only) records what was changed, by whom and from which address, never the values. It keeps 180 days: at most the last 2000 changes (users, roles, passwords, second steps, settings, apps), and apart from them the last 1000 sign-ins, locks and automation edits, so a flood of those never pushes the changes out.
-- **Behind a reverse proxy, set `TRUST_PROXY=true`.** Without it every visitor counts as one address: five wrong passwords for a name lock that name for everyone, and twenty from anyone lock sign-in for everyone, for 15 minutes. The service logs a warning, and shows one on **Ajustes → General**, when it sees `X-Forwarded-For` without it.
+- **Behind a reverse proxy, set `TRUST_PROXY=true`.** Without it every visitor counts as one address: five wrong passwords for a name lock that name for everyone, and twenty from anyone lock sign-in for everyone, for 15 minutes. The service logs a warning, and shows one on **Ajustes → General**, when it sees `X-Forwarded-For` without it. Behind Cloudflare see [Behind Cloudflare](#behind-cloudflare); **Ajustes → General** shows the address the server sees for you and where it came from.
 - The log keeps `LOG_RETENTION_DAYS` days. Deleted rows are overwritten in the database file (`secure_delete`), and the write-ahead log is reset after each clean-up, so they do not linger in free pages.
 - Browser notifications go to the push service each browser names (only `http(s)` addresses, no redirects followed, a 10-second limit), encrypted end to end; their addresses and keys are sealed in the database. A signed-in user can only add or remove their own.
 - The image runs as a non-root user and works with a read-only root filesystem.
