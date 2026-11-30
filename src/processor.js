@@ -1,6 +1,7 @@
 import { findRule, parseRules, pickVariant } from "./rules.js";
 import { parseComments } from "./webhook.js";
-import { classify } from "./meta.js";
+import { MetaError, classify } from "./meta.js";
+import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
 
@@ -185,13 +186,25 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       store.markDone(job.comment_id, "failed", "window_closed");
       return log("dm", { ...base, decision: "fail", reason: "window_closed" });
     }
+    // The automation's steps, as they are published now: its first message is this one. A rule from a rules file
+    // read by tests has none, and sends its message as before.
+    const flow = flowFor(job);
+    const first = flow?.first ?? null;
+    const step = flow ? { ruleId: flow.ruleId, step: first.id } : null;
     // A rule can hold several messages: one is drawn for each comment, by weight. Only a comment gets a public reply.
-    const dm = pickVariant(rule.dmVariants, random);
+    const dm = pickVariant(first ? first.variants : rule.dmVariants, random);
     const reply = message ? null : pickVariant(rule.publicVariants, random);
+    // A run is kept when there is something after the first message: a next step, or a button that continues.
+    const more = Boolean(first && (first.next || first.buttons.some((b) => b.kind === "continue")));
     // Dry run holds everything but a test: a test is the one way to send while it is on.
     if ((config.dryRun && !job.test) || contact?.simulated) {
-      store.markDone(job.comment_id, "dry_run");
+      store.markDone(job.comment_id, "dry_run", null, { flow: step, at: now() });
       log("dm", { ...base, decision: "dry_run", would_send: dm && preview(rule, dm), would_reply: reply });
+      // In a conversation the steps after it go on, kept as simulated too. A comment has no conversation to go on in.
+      if (more && contact) {
+        const id = store.startRun({ ruleId: flow.ruleId, version: flow.version, accountId: job.account_id, contactId: contact.id, userId: contact.user_id, commentId: job.comment_id, trigger: job.trigger, step: first.id, status: "sending", at: now(), dry: true, test: job.test });
+        store.runMessage(store.run(id), { text: preview(rule, dm), status: "dry_run", rule: rule.name }, afterMessage(first, [], [first.id], now()), { now: now() });
+      }
       return job.test ? undefined : notify(job, account, true);
     }
     const hold = holdOf(account.id);
@@ -200,23 +213,36 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       return log("dm", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
     const text = withCountedLinks(job, rule, dm);
+    // The run, made before the message so its buttons can name it. A retry finds the one it made before.
+    const runId = more ? (store.runByComment(job.comment_id)?.id ?? store.startRun({ ruleId: flow.ruleId, version: flow.version, accountId: job.account_id, userId: job.user_id, commentId: job.comment_id, trigger: job.trigger, step: first.id, status: "sending", at: now(), test: job.test })) : null;
+    const buttons = first ? buttonsOf(first, runId, job, rule) : [];
     let sent;
     try {
-      sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, text) : await meta.privateReply(account.token, account.id, job.comment_id, text);
+      const body = buttons.length ? { text, buttons } : text;
+      sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, body) : await privateReplyWithButtons(account, job, body, base);
     } catch (e) {
-      return onError(job, base, e, account);
+      return onError(job, base, e, account, { step, runId });
     }
     // Meta took it: it is sent. What follows is bookkeeping; a local error there is logged, never a reason to send
     // the message again.
     hold.strikes = 0;
     try {
       // A message whose links were rewritten counts its person as having got a counted link.
-      store.markSent(job.comment_id, now(), { linked: text !== dm });
+      store.markSent(job.comment_id, now(), { linked: text !== dm || buttons.some((b) => b.counted), flow: step });
     } catch (e) {
       unrecordedDm.add(job.comment_id);
       log("dm", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
     }
     inbox?.recordAutomationDm(job, sent, text);
+    if (runId) {
+      try {
+        // The person, as Meta names them in its answer: the one the next steps write to.
+        const who = store.contactByUser(job.account_id, sent.recipientId ?? job.user_id);
+        store.moveRun(runId, who ? { contact_id: who.id, ...afterMessage(first, [], [first.id], now()) } : { status: "done", due_at: null, error: "no conversation" }, { now: now() });
+      } catch (e) {
+        log("run", { ...base, level: "error", decision: "not_recorded", error: String(e.message ?? e) });
+      }
+    }
     try {
       if (!account.token_ok) accounts.setTokenOk(account.id, true);
       if (!job.test) notify(job, account, false);
@@ -294,7 +320,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     log("reply", { ...base, decision: "sent", attempts: m.attempts + 1 });
   }
 
-  function onError(job, base, e, account) {
+  function onError(job, base, e, account, { step = null, runId = null } = {}) {
     const kind = classify(e);
     const error = log.redact(String(e.message ?? e));
     const hold = holdOf(account.id);
@@ -310,12 +336,223 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     }
     const attempts = job.attempts + 1;
     if (kind === "fatal" || attempts >= config.maxAttempts) {
-      store.markDone(job.comment_id, "failed", error);
+      store.markDone(job.comment_id, "failed", error, { flow: step, at: now() });
+      if (runId) store.moveRun(runId, { status: "failed", due_at: null, error: error.slice(0, 300) }, { now: now() });
       return log("dm", { ...base, level: "error", decision: "fail", reason: kind === "fatal" ? "meta_refused" : "too_many_attempts", attempts, error });
     }
     const wait = kind === "throttled" ? HOUR : backoffMs(attempts);
     store.retryLater(job.comment_id, attempts, now() + wait, error);
     log("dm", { ...base, level: "warn", decision: "retry", reason: kind, attempts, retry_in_s: Math.round(wait / 1000), ...(kind === "hold" ? { hold_until: new Date(hold.until).toISOString() } : {}), error });
+  }
+
+  // ---------- an automation's steps ----------
+  // The published steps of the automation that set this job off, when it has them and they start with a message.
+  function flowFor(job) {
+    if (!job.rule_id) return null;
+    const r = store.rule(job.rule_id);
+    if (!r?.flow_version) return null;
+    const graph = store.flowVersion(r.id, r.flow_version);
+    const first = firstMessage(graph);
+    return first ? { ruleId: r.id, version: r.flow_version, graph, first } : null;
+  }
+  // A message's buttons as the send API takes them: a link (counted, when the automation counts clicks) or a payload
+  // that names the run, the message and the button. Without a run (dry run, a test without one) a continue button has
+  // nowhere to go and is left out.
+  function buttonsOf(step, runId, job, rule) {
+    return step.buttons
+      .filter((b) => b.title && (b.kind === "link" ? b.url : runId))
+      .map((b) => {
+        if (b.kind !== "link") return { title: b.title, payload: payloadOf(runId, step.id, b.id) };
+        const url = withCountedLinks(job, rule, b.url);
+        return { title: b.title, url, counted: url !== b.url };
+      });
+  }
+  // A private reply with buttons. Meta documents only text for private replies; when it refuses the buttons, the
+  // message goes as text, with the links of its link buttons written under it, and the log says so.
+  async function privateReplyWithButtons(account, job, body, base) {
+    if (typeof body === "string") return meta.privateReply(account.token, account.id, job.comment_id, body);
+    try {
+      return await meta.privateReply(account.token, account.id, job.comment_id, body);
+    } catch (e) {
+      if (!(e instanceof MetaError) || e.status !== 400 || classify(e) !== "fatal") throw e;
+      log("dm", { ...base, level: "warn", decision: "retry", reason: "buttons_refused", error: log.redact(String(e.message ?? e)).slice(0, 200) });
+      const links = body.buttons.filter((b) => b.url).map((b) => `${b.title}: ${b.url}`);
+      return meta.privateReply(account.token, account.id, job.comment_id, [body.text, ...links].join("\n"));
+    }
+  }
+  // Whether a run still has a button to wait for: a continue button of a message it sent, not tapped yet.
+  const openButtons = (graph, sentSteps, taps) =>
+    sentSteps.some((sid) => graph.steps.find((s) => s.id === sid)?.buttons?.some((b) => b.kind === "continue" && b.next && !taps.includes(`${sid}.${b.id}`)));
+  // Where a run goes after a message: its next step now, or, with nothing after it, waiting for a tap or done.
+  function afterMessage(step, taps, sentSteps, at, graph = null) {
+    if (step.next) return { step: step.next, status: "active", due_at: at, last_sent_at: at, sent_steps: sentSteps, attempts: 0 };
+    const open = graph ? openButtons(graph, sentSteps, taps) : step.buttons.some((b) => b.kind === "continue" && b.next);
+    return { step: null, status: open ? "waiting" : "done", due_at: open ? at + TAP_WAIT_MS : null, last_sent_at: at, sent_steps: sentSteps, attempts: 0 };
+  }
+  // What a condition asks, about this run and its person.
+  // `pending`: tags this turn put on or took off, not written yet: they count already.
+  function conditionHolds(cond, run, contact, pending = []) {
+    if (cond.test === "tapped") return cond.button ? run.taps.includes(cond.button) : run.taps.length > 0;
+    if (cond.test === "clicked") return store.linkClicked(run.comment_id);
+    if (cond.test === "replied") return Boolean(contact) && store.repliedSince(contact.id, run.started_at);
+    if (cond.test === "tag") {
+      if (!contact || !cond.tag) return false;
+      const key = cond.tag.toLocaleLowerCase();
+      const last = pending.findLast((t) => t.name.toLocaleLowerCase() === key);
+      return last ? last.action === "add" : store.contactHasTag(contact.id, cond.tag);
+    }
+    return false;
+  }
+
+  // A run whose step is due: it goes through the steps that send nothing (a condition, a split, a tag) at once, stops
+  // at a wait until it is due, and sends at most one message per turn.
+  async function stepRun(run) {
+    const base = { account_id: run.account_id, run: run.id, rule_id: run.rule_id };
+    const at = now();
+    const end = (status, extra = {}, opts = {}) => store.moveRun(run.id, { status, due_at: null, ...extra }, { now: at, ...opts });
+    const rule = store.rule(run.rule_id);
+    if (!rule || rule.archived_at) {
+      end("stopped");
+      return log("run", { ...base, decision: "stop", reason: "rule_gone" });
+    }
+    if (run.status === "waiting") {
+      end("done");
+      return log("run", { ...base, decision: "done", reason: "no_tap" });
+    }
+    const graph = store.flowVersion(run.rule_id, run.version);
+    if (!graph) {
+      end("failed", { error: "version gone" });
+      return log("run", { ...base, level: "warn", decision: "fail", reason: "version_gone" });
+    }
+    const byId = new Map(graph.steps.map((s) => [s.id, s]));
+    const contact = run.contact_id ? store.contact(run.contact_id) : null;
+    const bumps = [];
+    const tags = [];
+    let cur = run.step;
+    for (let i = 0; i <= MAX_STEPS; i++) {
+      const s = cur ? byId.get(cur) : null;
+      if (!s) {
+        const open = openButtons(graph, run.sent_steps, run.taps);
+        store.moveRun(run.id, { step: null, status: open ? "waiting" : "done", due_at: open ? (run.last_sent_at ?? at) + TAP_WAIT_MS : null }, { bumps, tags, now: at });
+        return log("run", { ...base, decision: open ? "wait_tap" : "done" });
+      }
+      if (s.type === "message") {
+        if (bumps.length || tags.length || cur !== run.step) store.moveRun(run.id, { step: s.id }, { bumps, tags, now: at });
+        return sendStep(store.run(run.id), s, graph, rule);
+      }
+      bumps.push([s.id, "reached"]);
+      if (s.type === "wait") {
+        store.moveRun(run.id, { step: s.next, status: "active", due_at: at + s.minutes * 60_000 }, { bumps, tags, now: at });
+        return log("run", { ...base, decision: "wait", step: s.id, minutes: s.minutes });
+      }
+      if (s.type === "condition") {
+        const yes = conditionHolds(s, run, contact, tags);
+        bumps.push([s.id, yes ? "yes" : "no"]);
+        cur = yes ? s.yes : s.no;
+      } else if (s.type === "split") {
+        const k = pickIndex(s.paths.map((p) => p.weight), random);
+        bumps.push([s.id, `path${k}`]);
+        cur = s.paths[k].next;
+      } else if (s.type === "tag") {
+        if (contact && s.tag) {
+          tags.push({ action: s.action, name: s.tag });
+          bumps.push([s.id, "tagged"]);
+        }
+        cur = s.next;
+      } else cur = s.next;
+    }
+    end("failed", { error: "too many steps" }, { bumps, tags });
+  }
+
+  // One message of a run, after the first: only inside the person's 24-hour window, checked now. Outside it the run
+  // ends as "too late".
+  async function sendStep(run, s, graph, rule) {
+    const base = { account_id: run.account_id, run: run.id, rule_id: run.rule_id, step: s.id };
+    const at = now();
+    const contact = run.contact_id ? store.contact(run.contact_id) : null;
+    const account = run.account_id ? accounts.get(run.account_id) : null;
+    if (!contact || !account) {
+      store.moveRun(run.id, { status: "failed", due_at: null, error: contact ? "account removed" : "contact deleted" }, { bumps: [[s.id, "reached"], [s.id, "failed"]], now: at });
+      return log("run", { ...base, decision: "fail", reason: contact ? "account_removed" : "contact_deleted" });
+    }
+    if (at - (contact.last_in_at ?? 0) > WINDOW_MS) {
+      store.moveRun(run.id, { status: "too_late", due_at: null }, { bumps: [[s.id, "reached"], [s.id, "too_late"]], now: at });
+      return log("run", { ...base, decision: "too_late", reason: "window_closed" });
+    }
+    const parsed = getRules().find((r) => r.id === rule.id) ?? { trackClicks: rule.track_clicks, name: rule.name };
+    const job = { comment_id: run.comment_id ?? `r:${run.id}`, rule_id: run.rule_id, rule: rule.name, account_id: run.account_id, user_id: contact.user_id };
+    const variant = pickVariant(s.variants, random);
+    const sentSteps = [...new Set([...run.sent_steps, s.id])];
+    const after = afterMessage(s, run.taps, sentSteps, at, graph);
+    if (run.dry || (config.dryRun && !run.test) || contact.simulated) {
+      store.runMessage(run, { text: preview(parsed, variant), status: "dry_run", rule: rule.name }, after, { bumps: [[s.id, "reached"], [s.id, "dry_run"]], now: at });
+      return log("run", { ...base, decision: "dry_run" });
+    }
+    const hold = holdOf(account.id);
+    if (!account.token) {
+      hold.until = at + AUTH_HOLD_MS;
+      return log("run", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
+    }
+    const text = withCountedLinks(job, parsed, variant);
+    const buttons = buttonsOf(s, run.id, job, parsed);
+    let sent;
+    try {
+      sent = await meta.sendMessage(account.token, account.id, contact.user_id, buttons.length ? { text, buttons } : text);
+    } catch (e) {
+      const kind = classify(e);
+      const error = log.redact(String(e.message ?? e)).slice(0, 300);
+      if (kind === "auth") {
+        hold.until = now() + AUTH_HOLD_MS;
+        accounts.setTokenOk(account.id, false);
+        store.moveRun(run.id, { due_at: now() + AUTH_HOLD_MS }, { now: now() });
+        return log("run", { ...base, level: "error", decision: "wait", reason: "token_invalid", error });
+      }
+      if (kind === "hold") {
+        hold.strikes++;
+        hold.until = now() + Math.min(HOUR, HOLD_MS * 2 ** (hold.strikes - 1));
+      }
+      const attempts = run.attempts + 1;
+      if (kind === "fatal" || attempts >= config.maxAttempts) {
+        store.moveRun(run.id, { status: "failed", due_at: null, attempts, error }, { bumps: [[s.id, "reached"], [s.id, "failed"]], now: now() });
+        return log("run", { ...base, level: "error", decision: "fail", attempts, error });
+      }
+      store.moveRun(run.id, { attempts, error, due_at: now() + (kind === "throttled" ? HOUR : backoffMs(attempts)) }, { now: now() });
+      return log("run", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
+    }
+    hold.strikes = 0;
+    try {
+      store.runMessage(run, { mid: sent.messageId, text, status: "sent", rule: rule.name }, { ...after, last_sent_at: now() }, { bumps: [[s.id, "reached"], [s.id, "sent"]], now: now() });
+    } catch (e) {
+      log("run", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
+    }
+    log("run", { ...base, decision: "sent", message_id: sent.messageId });
+  }
+
+  // A tap on a continue button: the run of that message goes down that button's way, whatever it was doing (a wait
+  // is left). Each button is followed once per run. The tap itself is a message in, so it opened the window.
+  function onPostback(e) {
+    const p = readPayload(e.payload);
+    if (!p) return false;
+    const run = store.run(p.runId);
+    const contact = run?.contact_id ? store.contact(run.contact_id) : null;
+    const base = { account_id: e.accountId, run: p.runId };
+    if (!run || !contact || run.account_id !== String(e.accountId) || contact.user_id !== String(e.userId) || ["stopped", "failed"].includes(run.status)) {
+      log("postback", { ...base, decision: "skip", reason: "no_run" });
+      return false;
+    }
+    const graph = store.flowVersion(run.rule_id, run.version);
+    const step = graph?.steps.find((s) => s.id === p.stepId && s.type === "message");
+    const button = step?.buttons.find((b) => b.id === p.buttonId && b.kind === "continue");
+    const key = `${p.stepId}.${p.buttonId}`;
+    if (!button || !run.sent_steps.includes(p.stepId) || run.taps.includes(key)) {
+      log("postback", { ...base, decision: "skip", reason: button ? "already_tapped" : "no_button" });
+      return false;
+    }
+    const fields = { taps: [...run.taps, key], ...(button.next ? { step: button.next, status: "active", due_at: now(), attempts: 0 } : {}) };
+    store.moveRun(run.id, fields, { bumps: [[p.stepId, `tapped:${p.buttonId}`]], now: now() });
+    log("postback", { ...base, decision: "tapped", step: p.stepId, button: p.buttonId });
+    if (button.next) setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
+    return true;
   }
 
   // The accounts that cannot send right now: held by Meta, or at the hour's budget.
@@ -341,6 +578,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (running) return;
     running = true;
     try {
+      const seenRuns = new Map();
       const expired = store.expire(now() - REPLY_WINDOW_MS, now() - WINDOW_MS);
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
       for (;;) {
@@ -355,7 +593,17 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
           if (config.sendGapMs > 0 && !config.dryRun) await sleep(config.sendGapMs);
           continue;
         }
-        if (!job) break;
+        if (!job) {
+          // Then the runs: steps due now, after what came in.
+          const run = store.nextRunDue(now(), stop);
+          if (!run) break;
+          // A run that did not move (its bookkeeping failed) waits for the next turn instead of spinning here.
+          const turns = (seenRuns.get(run.id) ?? 0) + 1;
+          if (turns > MAX_STEPS + 2) break;
+          seenRuns.set(run.id, turns);
+          await stepRun(run);
+          continue;
+        }
         const account = job.account_id ? accounts.get(job.account_id) : null;
         if (!account) {
           store.markDone(job.comment_id, "failed", "account removed");
@@ -375,6 +623,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     ingest,
     fromMessage,
     runTest,
+    onPostback,
+    stepRun,
     decide,
     preview,
     tick,

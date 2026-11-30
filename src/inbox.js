@@ -18,6 +18,8 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
   // Whether a message is a test code (see testcodes.js), and what runs the test.
   let testCodes = { check: () => null };
   let onTest = () => false;
+  // A tap on a button of an automation's message: the run it belongs to moves on.
+  let onPostback = () => false;
   // An account here, and connected through the app that signed the delivery.
   const accountFor = (id, appId) => {
     const a = accounts.get(id);
@@ -60,6 +62,7 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       log("dm_in", { ...base, decision: "stored", message_kind: e.kind });
       if (test?.match) tested(e, test);
       else if (e.type === "message" && !test?.locked) triggered(e, first);
+      else if (e.type === "postback") tapped(e);
     }
     if (changed) setImmediate(() => fillUsernames().catch((err) => log("username_failed", { level: "warn", error: String(err.message ?? err) })));
     return changed;
@@ -71,6 +74,14 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
       onMessage(e, { first, ...extra });
     } catch (err) {
       log("message_trigger", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
+    }
+  }
+
+  function tapped(e) {
+    try {
+      onPostback(e);
+    } catch (err) {
+      log("postback", { level: "error", account_id: e.accountId, decision: "fail", error: String(err.message ?? err) });
     }
   }
 
@@ -165,5 +176,5 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
     for (const a of accounts.list()) if (a.token && a.subscribed_fields !== FIELDS) await subscribe(a);
   }
 
-  return { setTrigger: (fn) => (onMessage = fn), setTests: (codes, run) => ((testCodes = codes), (onTest = run)), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
+  return { setTrigger: (fn) => (onMessage = fn), setPostback: (fn) => (onPostback = fn), setTests: (codes, run) => ((testCodes = codes), (onTest = run)), ingest, fillUsernames, recordAutomationDm, queueReply, simulate, subscribe, resubscribe, windowLeft: (contact) => Math.max(0, (contact?.last_in_at ?? 0) + DAY - now()) };
 }

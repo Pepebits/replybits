@@ -11,6 +11,7 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 - **Several messages per automation.** Give an automation more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. An automation applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
 - **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, figures over 7, 30 or 90 days or all time (see [Figures](#figures)), a simulator that runs a comment or message you type through the automations without sending anything, a code to test an automation on the real account, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
+- **Several steps per automation**: messages with buttons, waits, conditions, splits and tags, drawn on a canvas or edited with a form, published as versions. See [Steps](#steps).
 - **Contacts with tags**: every person who wrote or was written to, with search, filters by tag and automation, and a CSV download for administrators. See [Contacts](#contacts).
 - **An inbox** for the direct messages people send to your accounts: conversations with search and filters, unread counts, and replies typed by hand inside Instagram's 24-hour window, through the same queue and hourly budget as the automatic ones. See [Inbox](#inbox).
 - **Secrets sealed at rest.** Account tokens, app secrets and the secrets you type in the panel are encrypted in the database with a key you keep.
@@ -175,6 +176,25 @@ An automation with **Contar los clics en los enlaces** on sends each link of its
 A reply is text only, up to Instagram's 1000 bytes, and goes out through the same queue and hourly budget as the private replies, with the same retries. Instagram only allows it within 24 hours of the person's last message: the server checks it when you send and again when it goes out, and the page says how long is left or why the box is off. In dry run it is kept as simulated and nothing is sent. Every reply is written to the history with who sent it, never the text. Administrators and editors read and reply; only administrators delete a conversation, which deletes the person and every message of theirs from the server after asking. The simulator can make up an incoming message, kept as simulated, to try it all without Instagram.
 
 What is stored: per account and person, their Instagram-scoped id, their username (asked for after a message arrives), and their messages both ways with time, kind and, for text, the text sealed with a key of its own derived from `REPLYBITS_SECRET_KEY`. Messages older than `CONVERSATION_RETENTION_DAYS` (Ajustes → Registro, 30 by default) are deleted every night, and a person with none left goes too. Disconnecting an account deletes its conversations too. The history names a conversation by its number, never the person. Read receipts (`messaging_seen`) mark the account's messages as seen and feed the "seen, at least" figure: only people who share read receipts send them. With the page's script, an open inbox asks every 20 seconds, while the tab is in sight, whether something new arrived, and offers to reload; that check does not keep the session alive. The webhook fields to switch on in the Meta app are in [docs/meta-setup.md](docs/meta-setup.md#6-the-webhook).
+
+### Steps
+
+An automation is a small graph of at most 20 steps, joined by their ways out:
+
+| Step | What it does | Ways out |
+|---|---|---|
+| Start | What sets it off (the automation's form) | one |
+| Message | Text, with up to three buttons: a button opens a link or continues | one per "continue" button, plus "after sending" |
+| Wait | Pauses, at most 23 hours, so the next step is still inside the 24-hour window | one |
+| Condition | Tapped a button, opened a counted link, wrote back, has a tag | yes, no |
+| Split | Sends people down one of two to four paths by weight | one per path |
+| Tag | Adds or removes a tag on the contact | one |
+
+The first step after the start is always a message: for a comment it is the private reply, the only message Instagram allows before the person writes or taps. A way out left unconnected ends the run; a graph that loops is refused. A tap on a button arrives as a postback (`messaging_postbacks`), opens the 24-hour window and moves that person down the button's way. Every later message is checked against the window when it is sent; outside it the run ends as "too late". Buttons only show in Instagram's phone apps.
+
+Each person's place is a run, which keeps the version it started with: publishing makes a new version for whoever starts next. Changes are kept as a draft until **Publish**; the page of the steps shows the published version, drawn and in text, with each step's figures for the period (reached, sent, tapped, each way out of a condition or split). Editing is a canvas (drag, connect, zoom, and the keyboard: arrow keys move a card, each way out has a "connect to…" menu) or, without the page's script, a form with a "then go to" choice for each way out; both save the same data and the server checks every graph either one sends. Dry run, the simulator and test codes follow the steps too; tests are counted nowhere.
+
+Automations from before steps became a start and their message, with their message variants, as version 1.
 
 ### Contacts
 
