@@ -138,7 +138,8 @@ export function rulesFromStore(store) {
   return () => {
     if (store.rulesVersion() !== version) {
       version = store.rulesVersion();
-      rules = parseRules(store.rules());
+      // An archived automation never runs.
+      rules = parseRules(store.rules().filter((r) => !r.archived_at));
     }
     return rules;
   };

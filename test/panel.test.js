@@ -243,6 +243,7 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       media_ids: [],
       next_since: null,
       next_known: [],
+      archived_at: null,
       track_clicks: false,
       enabled: true,
       updated_at: 0,
@@ -266,7 +267,10 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
 
   assert.equal((await p.post(`/panel/automations/${rule.id}/toggle`)).status, 303);
   assert.equal(p.app.store.rule(rule.id).enabled, true);
-  assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).location, "/panel/automations?m=rules.deleted");
+  // Deleting for good only from the archive.
+  assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).location, "/panel/automations?e=rules.not_archived");
+  assert.equal((await p.post(`/panel/automations/${rule.id}/archive`)).location, "/panel/automations?m=rules.archived");
+  assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).location, "/panel/automations?view=archived&m=rules.deleted");
   assert.equal(p.app.store.rules().length, 0);
   assert.equal((await p.request(`/panel/automations/${rule.id}`)).status, 404);
   assert.equal((await p.post(`/panel/automations/${rule.id}/delete`)).status, 404);
@@ -509,14 +513,16 @@ test("panel: every destructive action asks first, in a dialog and on a page of i
   await p.login();
   await p.post("/panel/automations", RULE);
   const rule = p.app.store.rules()[0];
-  const list = (await p.request("/panel/automations")).text;
+  await p.post(`/panel/automations/${rule.id}/archive`);
+  const list = (await p.request("/panel/automations?view=archived")).text;
   // The trigger is a link to the page that asks, plus the button the script shows instead; the dialog does it.
   assert.ok(list.includes(`<a class="btn btn-danger btn-icon" href="/panel/automations/${rule.id}/delete" data-ask>`));
   assert.match(list, new RegExp(`<button type="button" class="btn btn-danger btn-icon" commandfor="del-${rule.id}" command="show-modal" data-ask hidden>`));
   assert.match(list, new RegExp(`<dialog id="del-${rule.id}" class="ask" closedby="any" aria-labelledby="del-${rule.id}-title" aria-describedby="del-${rule.id}-body">`));
   // Cancel closes without sending; the confirm button, the form's only submit, is what Enter presses.
-  assert.match(list, new RegExp(`<div class="card-foot"><button type="button" class="btn" commandfor="del-${rule.id}" command="close" autofocus>Cancelar</button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la automatización</button></div>`));
-  assert.match(list, /role="switch" aria-checked="true"/);
+  assert.match(list, new RegExp(`<div class="card-foot"><button type="button" class="btn" commandfor="del-${rule.id}" command="close" autofocus>Cancelar</button>\n<button type="submit" class="btn btn-danger btn-solid">Borrar la automatización para siempre</button></div>`));
+  // Out of the main list; there it is archived, not deleted.
+  assert.doesNotMatch((await p.request("/panel/automations")).text, new RegExp(`href="/panel/automations/${rule.id}"`));
 
   // Each one as a page: the same question, nothing done until it is sent.
   const pages = [`/panel/automations/${rule.id}/delete`, "/panel/account/sessions/others", "/panel/account/two-step/off", "/panel/account/recovery", "/panel/settings/dry-run-off"];

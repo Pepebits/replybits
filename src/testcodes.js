@@ -39,7 +39,7 @@ export function createTestCodes({ store, now = Date.now, random = (n) => randomI
     if (locked(e.accountId, e.userId)) return { locked: true };
     const row = store.testCodeByCode(m[1], now());
     const rule = row ? store.rule(row.rule_id) : null;
-    if (!row || !rule || (rule.account_id != null && rule.account_id !== String(e.accountId))) {
+    if (!row || !rule || rule.archived_at || (rule.account_id != null && rule.account_id !== String(e.accountId))) {
       fail(e.accountId, e.userId);
       return { wrong: true };
     }

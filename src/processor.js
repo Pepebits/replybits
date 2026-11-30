@@ -76,6 +76,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // window, marked as a test. It skips the waiting period and the daily cap, and is kept out of every figure. The
   // history says who asked for the code.
   function runTest(e, { match, rule }) {
+    if (rule.archived_at) return false;
     const trigger = rule.trigger === "comment" ? "dm" : rule.trigger;
     const c = { trigger, test: true, ruleId: rule.id, accountId: e.accountId, commentId: `t:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: "" };
     if (!store.insert(c, rule.name, "queued", now())) return false;
@@ -176,7 +177,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     // made-up person from the simulator is never written to.
     const message = Boolean(job.trigger);
     const contact = message ? store.contactByUser(job.account_id, job.user_id) : null;
-    if (message && contact && now() - (contact.last_in_at ?? 0) > WINDOW_MS) {
+    if (message && !contact) {
+      store.markDone(job.comment_id, "failed", "contact deleted");
+      return log("dm", { ...base, decision: "fail", reason: "contact_deleted" });
+    }
+    if (message && now() - (contact.last_in_at ?? 0) > WINDOW_MS) {
       store.markDone(job.comment_id, "failed", "window_closed");
       return log("dm", { ...base, decision: "fail", reason: "window_closed" });
     }

@@ -43,6 +43,9 @@ const PATHS = {
   edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   signOut: "M10 4H4v16h6M15 8l4 4-4 4M19 12H9",
   send: "M21 3L10 14M21 3l-7 18-4-7-7-4z",
+  copy: "M8 8h12v12H8zM4 16V4h12",
+  archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+  restore: "M3 12a9 9 0 1 0 3-6.7M3 3v5h5",
 };
 
 export const ICONS = Object.keys(PATHS);

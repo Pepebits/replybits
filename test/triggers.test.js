@@ -190,6 +190,17 @@ test("triggers: the waiting period counts across every run of an automation, and
   held.clock.t += DAY + 1;
   await held.processor.tick();
   assert.equal(held.store.search({ status: "expired" }, 5).total, 1);
+  // A conversation deleted while its answer waited: the answer is not sent.
+  const gone = makeApp({ fetch: ids(), rules });
+  gone.config.hourlyBudget = 0;
+  gone.inbox.ingest(delivery(dm("PRECIO")));
+  await settle();
+  await gone.processor.tick();
+  gone.store.deleteContact(gone.store.contactByUser(ACCOUNT, PERSON).id);
+  gone.config.hourlyBudget = 700;
+  await gone.processor.tick();
+  assert.equal(gone.fetch.messages().length, 0);
+  assert.equal(gone.store.search({ status: "failed" }, 5).rows[0].error, "contact deleted");
 });
 
 test("triggers: in dry run, and for a made-up person of the simulator, nothing is sent", async (t) => {
@@ -240,7 +251,7 @@ test("triggers: the form picks a trigger, keeps only the fields it uses, and say
   assert.match(edit, /value="story_mention" aria-describedby="trigger-story_mention-hint" checked>/);
   // The list shows the trigger and filters by it; an unknown one is no filter.
   const list = (await p.request("/panel/automations")).text;
-  assert.match(list, /<search>\n<form method="get" action="\/panel\/automations" class="filters"/);
+  assert.match(list, /<search>\n<form method="get" action="\/panel\/automations" class="filters filters-wide"/);
   assert.match(list, /Una mención en una historia/);
   const only = (await p.request("/panel/automations?trigger=story_reply")).text;
   assert.match(only, />rep</);
