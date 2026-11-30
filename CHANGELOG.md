@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format follows
   there is a new message; the name and first line are an opt-in. Standard Web Push, encrypted end
   to end, with the server's key made on the first start.
 - The panel has a web app manifest, so a phone can add it to its home screen.
+- **Backups.** `node src/cli.js backup <file>` writes a consistent copy of the database while the
+  service runs, checks it (integrity, and that the current key opens it) and says where the secret
+  key lives. The key is never in the copy; `--with-key` writes it to `<file>.key` only when asked.
+  The README has a new section, "Backups and restore".
+- **Ajustes → General → Tu dirección** shows the address the server sees for you and where it read
+  it (the connection, `X-Forwarded-For` or your proxy's header), to check the proxy setup.
 
 ### Changed
 - **A shorter steps form.** With the page's script each step folds to its name and a summary line,
@@ -27,16 +33,50 @@ All notable changes to this project are documented here. The format follows
 - The menu's unread number leaves out the conversation open and in sight, and that conversation's
   new messages count as read.
 - New README screenshots.
+- `TRUST_PROXY` also takes a number of proxies (`2` behind Cloudflare and Caddy), and
+  `CLIENT_IP_HEADER` reads the visitor's address from a header your proxy sets (`X-Real-IP`), only
+  on requests from the proxy itself (`TRUSTED_PROXIES`, by default this machine and private networks).
+- `docker-compose.yml` uses `pepebits/replybits:1.2` instead of `:latest`, so a new minor version
+  is never pulled by surprise, and gives the container 30 seconds to stop.
+- Meta's answers are read more carefully: an HTTP 429 holds the account like Meta's rate-limit
+  codes, a 408 is retried, a temporary block (code 368) holds the account for an hour and logs an
+  error, and an answer without Meta's error (a proxy's page) is retried 3 times, with the start of
+  its text in the log. Before, all of these were dropped at once.
 
 ### Fixed
 - The canvas's "Conectar a…" and "Añadir un paso" menus stay next to their button when the page
   scrolls, and flip at the edge of the window.
 - The canvas toolbar wraps on a narrow screen.
+- **A stop or a crash never sends a message twice.** The first message of an automation and a reply
+  typed in the inbox are taken in the database before Meta is called, as the steps' messages were.
+  One still taken at the next start may have gone out: it ends as "may have been sent" and is never
+  sent again. On `SIGTERM` the service starts nothing new and waits up to 20 seconds for the message
+  being sent before it closes the database.
+- An ordinary message that got a gateway's 5xx (no Meta error in it) may have been sent, and is no
+  longer retried.
+- **Outgoing notifications for every trigger.** A message, story reply or mention trigger made the
+  webhook and Telegram notification fail (and, in dry run, stopped the queue's turn). They are now
+  sent with `"comment": null`, and an error while queueing one is logged without stopping the queue.
+- SQLite keeps its temporary data in memory (`temp_store`), so `VACUUM`, big sorts and the CSV export
+  work in the read-only container.
 
 ### Security
 - The live stream needs a session, never keeps it alive, ends with it and is capped per user.
-- Notifications go only to http(s) push services, without following redirects, with a time limit,
-  after the message is stored and never while a webhook waits. Push addresses and keys are sealed.
+- **Browser notifications only reach push services.** A browser's push address must be `https` on
+  the standard port, a name and not an IP address, under the browsers' push service domains
+  (`PUSH_HOSTS` to change them), and resolve only to public addresses. The name is checked again
+  before every notification and the connection goes to the checked address. Redirects are never
+  followed. A refused address gets one answer, so the panel cannot be used to probe the server's
+  network. Notifications go with a time limit, after the message is stored and never while a webhook
+  waits. Push addresses and keys are sealed.
+- **Browser notifications end with the sessions that turned them on.** Signing out or closing a
+  session removes that session's browsers; changing your password or closing your other sessions
+  removes every other browser; an administrator resetting a password or second step, disabling or
+  deleting a user, or a new `PANEL_PASSWORD`, removes all of that user's. Mi cuenta says so.
+- **`/healthz` tells strangers only `{"ok":true}`.** The state of each account, the queues and the
+  last webhook need `Authorization: Bearer <HEALTH_TOKEN>` or an administrator's panel session.
+- Behind Cloudflare the sign-in limits can count each visitor apart (see `TRUST_PROXY` and
+  `CLIENT_IP_HEADER` above): before, every visitor near one Cloudflare edge shared its address.
 - The Content-Security-Policy adds `worker-src 'self'` and `manifest-src 'self'`, and the service
   worker is registered through a Trusted Types policy that allows only `/panel/sw.js`.
 
@@ -47,6 +87,19 @@ All notable changes to this project are documented here. The format follows
 - The proxy must pass `/panel/sw.js` and `/panel/manifest.webmanifest` (they are under `/panel`).
 - Browser notifications need the panel on HTTPS and the server able to reach the browsers' push
   services over the internet. On iPhone and iPad the panel must be added to the home screen first.
+  A self-hosted push service needs its domain in `PUSH_HOSTS`.
+- **Take a backup before upgrading:** `docker compose exec replybits node src/cli.js backup
+  /data/backup.sqlite`, then copy it out (README, "Backups and restore").
+- **Pin the image:** in your `docker-compose.yml`, change `image: pepebits/replybits:latest` to
+  `image: pepebits/replybits:1.2` and add `stop_grace_period: 30s` (or download the new file).
+- **Behind Cloudflare:** add Cloudflare's ranges to Caddy's `trusted_proxies`, set
+  `client_ip_headers CF-Connecting-IP` and `header_up X-Real-IP {client_ip}`, then set
+  `TRUST_PROXY=true` and `CLIENT_IP_HEADER=X-Real-IP` (README, "Behind Cloudflare"). Check
+  **Ajustes → General → Tu dirección** afterwards.
+- **A monitor that reads `/healthz`'s details** needs `HEALTH_TOKEN` set and sent as
+  `Authorization: Bearer <token>`. One that only checks the status code needs nothing.
+- Browser notifications turned on before this version are not tied to a session: closing your
+  other sessions or changing your password removes them, and they can be turned on again.
 
 ## [1.1.2] - 2026-11-30
 
