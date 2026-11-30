@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // The "messages", "message_echoes", "messaging_seen" and "messaging_postbacks" webhooks, as Instagram sends them:
 // { object: "instagram", entry: [{ id: "<account id>", time, messaging: [{ sender: { id }, recipient: { id },
 //   timestamp, message: { mid, text, attachments: [{ type, payload: { url } }], is_echo, is_deleted,
@@ -11,7 +13,7 @@ const ID = /^[0-9]{1,32}$/;
 const MID = /^[\w.:=+/-]{1,300}$/;
 
 // What a message holds when it is not text. Media itself is never stored: Meta's addresses expire.
-const KINDS = {
+const KINDS = new Map(Object.entries({
   image: "photo",
   audio: "audio",
   video: "video",
@@ -24,13 +26,14 @@ const KINDS = {
   story_mention: "story_mention",
   story: "story_mention",
   ig_story: "story_mention",
-};
+}));
 
 const clip = (text) => (typeof text === "string" && text ? text.slice(0, MAX_TEXT) : null);
 // Meta's times are milliseconds. One that is missing or far from now is now.
 const timeOf = (ts, now) => {
   const n = Number(ts);
-  return Number.isFinite(n) && Math.abs(n - now) < 7 * 24 * 60 * 60 * 1000 ? n : now;
+  // Never in the future: a time ahead of ours would keep the 24-hour window open longer than Instagram does.
+  return Number.isFinite(n) && n <= now && now - n < 7 * 24 * 60 * 60 * 1000 ? n : now;
 };
 
 // Each usable event of a delivery, or nothing for what this service does not handle. Every id is checked; text is
@@ -60,7 +63,7 @@ export function parseMessaging(payload, now = Date.now()) {
         const first = Array.isArray(m.attachments) ? m.attachments[0] : null;
         if (m.is_unsupported === true) kind = "unsupported";
         else if (m.reply_to?.story) kind = "story_reply";
-        else if (first) kind = KINDS[String(first.type)] ?? "other";
+        else if (first) kind = KINDS.get(String(first.type)) ?? "other";
         const text = clip(m.text);
         if (kind === "text" && !text) continue;
         out.push({ type: echo ? "echo" : "message", accountId, userId, mid, kind, text, at });
@@ -73,8 +76,10 @@ export function parseMessaging(payload, now = Date.now()) {
         continue;
       }
       if (ev.postback && typeof ev.postback === "object") {
-        const mid = String(ev.postback.mid ?? "");
-        out.push({ type: "postback", accountId: to, userId: from, mid: MID.test(mid) ? mid : null, kind: "postback", text: clip(ev.postback.title) ?? clip(ev.postback.payload), at });
+        // Without Meta's id, one made from what identifies the tap, so a second delivery is still the same one.
+        const given = String(ev.postback.mid ?? "");
+        const mid = MID.test(given) ? given : `pb-${createHash("sha256").update(JSON.stringify([from, to, ev.timestamp ?? null, ev.postback.title ?? null, ev.postback.payload ?? null])).digest("base64url").slice(0, 32)}`;
+        out.push({ type: "postback", accountId: to, userId: from, mid, kind: "postback", text: clip(ev.postback.title) ?? clip(ev.postback.payload), at });
       }
     }
   }

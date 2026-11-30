@@ -196,7 +196,7 @@ test("inbox: a reply goes through the queue to Meta, and is written to the histo
   assert.deepEqual(call.body, { recipient: { id: PERSON }, message: { text: "Sí, nos queda una." } });
   assert.equal(p.app.store.messagesOf(c.id).at(-1).status, "sent");
   const e = p.app.store.events().find((x) => x.kind === "inbox.reply");
-  assert.deepEqual([e.username, e.args.name], ["admin", PERSON]);
+  assert.deepEqual([e.username, e.args], ["admin", { n: c.id }]);
   assert.equal(JSON.stringify(p.app.store.events()).includes("nos queda"), false);
   // Too long for Instagram (1000 bytes), or empty: refused, nothing queued.
   assert.equal((await p.post(`/panel/inbox/${c.id}/reply`, { text: "ñ".repeat(501) })).status, 422);

@@ -169,6 +169,13 @@ function readForm(req) {
   });
 }
 
+// A request a browser says came from another site. A browser that sends no Sec-Fetch-Site (older ones) is taken
+// at its word, as sameOrigin() does for forms.
+const crossSite = (req) => {
+  const site = req.headers["sec-fetch-site"];
+  return Boolean(site) && site !== "same-origin" && site !== "none";
+};
+
 const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
@@ -554,11 +561,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const contact = store.contact(m[1]);
       if (!contact) return notFound(res);
       const action = m[2] ?? null;
-      const name = contact.username ? `@${contact.username}` : contact.user_id;
+      // The history names the conversation by its number here, never the person.
+      const n = contact.id;
       if (!action) {
         if (!get) return notFound(res);
-        // Opening the conversation is reading it.
-        store.markRead(contact.id);
+        // Opening the conversation is reading it, when it was opened from the panel itself (or typed in): a link on
+        // another site must not mark anything read.
+        if (!crossSite(req)) store.markRead(contact.id);
         requestContext().unread = store.inboxState().unread;
         return showThread(res, session, store.contact(contact.id), { flash: flashOf(url) });
       }
@@ -566,11 +575,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!form) return notFound(res);
       if (action === "close" || action === "reopen") {
         store.setClosed(contact.id, action === "close");
+        record(req, action === "close" ? "inbox.closed" : "inbox.reopened", { n });
         return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.${action === "close" ? "closed" : "reopened"}`);
       }
       if (action === "delete") {
         store.deleteContact(contact.id);
-        record(req, "inbox.deleted", { name });
+        record(req, "inbox.deleted", { n });
         log("panel", { decision: "contact_deleted" });
         return redirect(res, `${BASE}/inbox?m=inbox.deleted`);
       }
@@ -584,7 +594,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (problem) return showThread(res, session, contact, { draft: text, errors: { text: problem }, error: problem }, 422);
       if (!stillAllowed(session, req.method, path)) return forbidden(res);
       inbox.queueReply(contact, text, me.username);
-      record(req, "inbox.reply", { name });
+      record(req, "inbox.reply", { n });
       log("panel", { decision: "reply_queued", account_id: contact.account_id });
       setImmediate(() => processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) })));
       return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.sent`);
@@ -605,6 +615,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const typed = String(form.get("username") ?? "").trim().replace(/^@/, "");
       if (!accounts.get(accountId) || !text) return redirect(res, `${BASE}/simulator?e=simulator.dm`);
       const contact = inbox.simulate({ accountId, username: /^[\w.]{1,30}$/.test(typed) ? typed : null, text });
+      record(req, "inbox.simulated", { n: contact.id });
       return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.simulated`);
     }
 
@@ -794,7 +805,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const self = target.id === me.id;
       if (!action) return get ? showUser(res, session, target, { flash: flashOf(url), error: errorOf(url) }) : notFound(res);
       // Every action on a user asks first, with the acting administrator's own password; an unknown one is not a page.
-      const question = USER_ACTIONS[action];
+      const question = Object.hasOwn(USER_ACTIONS, action) ? USER_ACTIONS[action] : null;
       if (!question) return notFound(res);
       // Another administrator's password and second step are reset here; one's own, in Mi cuenta.
       if (self && (action === "password" || action === "two-step")) return showUser(res, session, target, { error: t.users.err.self }, 409);
@@ -1015,8 +1026,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return res.end(asset(name));
       }
       auth.visitor(req); // notes a proxy header that TRUST_PROXY does not trust, for the warning on Ajustes
-      // The inbox's background check does not count as using the session: an open tab does not keep it alive.
-      const session = auth.session(req, { touch: url.pathname !== `${BASE}/inbox/state` });
+      // Neither the inbox's background check (an open tab must not keep a session alive) nor a page opened from
+      // another site (a link somebody else placed) counts as using the session.
+      const path = url.pathname.replace(/\/+$/, "");
+      const session = auth.session(req, { touch: path !== `${BASE}/inbox/state` && !crossSite(req) });
       return withRequest(contextFor(req, url, session), () => route(req, res, url, session));
     },
   };

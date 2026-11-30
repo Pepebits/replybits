@@ -23,6 +23,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return holds.get(id);
   };
   let running = false;
+  // Messages Meta took whose bookkeeping failed here: never sent again, only written down again on the next turn.
+  const unrecordedDm = new Set();
+  const unrecordedReply = new Map();
 
   // What one comment would do, without storing or sending anything. The simulator and ingest() share it.
   function decide(c, { anyAccount = false } = {}) {
@@ -85,7 +88,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (!counted(rule)) return text;
     const own = new URL(config.publicUrl).host;
     const out = rewriteLinks(text, (url) => linkUrl(config.publicUrl, store.linkCode(job, url, newCode(), now(), config.linkDays * DAY)), own);
-    if (out.length <= MAX_TEXT) return out;
+    // Instagram counts bytes, as the inbox's replies do.
+    if (Buffer.byteLength(out, "utf8") <= MAX_TEXT) return out;
     log("dm", { level: "warn", comment_id: job.comment_id, rule: job.rule, decision: "note", reason: "counted_links_too_long" });
     return text;
   }
@@ -94,6 +98,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
 
   async function sendOne(job, account) {
     const base = { account_id: job.account_id, comment_id: job.comment_id, user_id: job.user_id, media_id: job.media_id, rule: job.rule };
+    if (unrecordedDm.has(job.comment_id)) {
+      store.markSent(job.comment_id, now());
+      unrecordedDm.delete(job.comment_id);
+      return log("dm", { ...base, decision: "sent", reason: "recorded_late" });
+    }
     const rule = getRules().find((r) => r.name === job.rule);
     if (!rule) {
       store.markDone(job.comment_id, "failed", "rule removed");
@@ -112,18 +121,30 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       hold.until = now() + AUTH_HOLD_MS;
       return log("dm", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
+    const text = withCountedLinks(job, rule, dm);
+    let sent;
     try {
-      const text = withCountedLinks(job, rule, dm);
-      const sent = await meta.privateReply(account.token, account.id, job.comment_id, text);
-      store.markSent(job.comment_id, now());
-      inbox?.recordAutomationDm(job, sent, text);
-      hold.strikes = 0;
-      if (!account.token_ok) accounts.setTokenOk(account.id, true);
-      log("dm", { ...base, decision: "sent", message_id: sent.messageId, attempts: job.attempts + 1 });
-      notify(job, account, false);
+      sent = await meta.privateReply(account.token, account.id, job.comment_id, text);
     } catch (e) {
       return onError(job, base, e, account);
     }
+    // Meta took it: it is sent. What follows is bookkeeping; a local error there is logged, never a reason to send
+    // the message again.
+    hold.strikes = 0;
+    try {
+      store.markSent(job.comment_id, now());
+    } catch (e) {
+      unrecordedDm.add(job.comment_id);
+      log("dm", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
+    }
+    inbox?.recordAutomationDm(job, sent, text);
+    try {
+      if (!account.token_ok) accounts.setTokenOk(account.id, true);
+      notify(job, account, false);
+    } catch (e) {
+      log("dm", { ...base, level: "error", decision: "sent", reason: "notify_failed", error: String(e.message ?? e) });
+    }
+    log("dm", { ...base, decision: "sent", message_id: sent.messageId, attempts: job.attempts + 1 });
     if (!reply) return;
     try {
       await meta.publicReply(account.token, job.comment_id, reply);
@@ -137,6 +158,11 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // window has closed, whatever the page said when it was typed.
   async function sendReply(m, account) {
     const base = { account_id: m.account_id, message: m.id };
+    if (unrecordedReply.has(m.id)) {
+      store.replyDone(m.id, "sent", unrecordedReply.get(m.id));
+      unrecordedReply.delete(m.id);
+      return log("reply", { ...base, decision: "sent", reason: "recorded_late" });
+    }
     const contact = store.contact(m.contact_id);
     if (!contact) {
       store.replyDone(m.id, "failed", { error: "contact deleted" });
@@ -155,11 +181,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       hold.until = now() + AUTH_HOLD_MS;
       return log("reply", { ...base, level: "error", decision: "wait", reason: "no_access_token" });
     }
+    let sent;
     try {
-      const sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text);
-      store.replyDone(m.id, "sent", { mid: sent.messageId, at: now() });
-      hold.strikes = 0;
-      log("reply", { ...base, decision: "sent", attempts: m.attempts + 1 });
+      sent = await meta.sendMessage(account.token, account.id, contact.user_id, m.text);
     } catch (e) {
       const kind = classify(e);
       const error = log.redact(String(e.message ?? e)).slice(0, 300);
@@ -178,8 +202,17 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         return log("reply", { ...base, level: "error", decision: "fail", attempts, error });
       }
       store.replyRetry(m.id, attempts, now() + (kind === "throttled" ? HOUR : backoffMs(attempts)), error);
-      log("reply", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
+      return log("reply", { ...base, level: "warn", decision: "retry", reason: kind, attempts, error });
     }
+    // Meta took it: it is sent, whatever happens next here. A local error is logged, never retried as a send.
+    hold.strikes = 0;
+    try {
+      store.replyDone(m.id, "sent", { mid: sent.messageId, at: now() });
+    } catch (e) {
+      unrecordedReply.set(m.id, { mid: sent.messageId, at: now() });
+      log("reply", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
+    }
+    log("reply", { ...base, decision: "sent", attempts: m.attempts + 1 });
   }
 
   function onError(job, base, e, account) {
