@@ -140,6 +140,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       } else {
         store.updateUser(u.id, { password: hash, role: "admin", disabled: 0, must_change: 0, must_change_until: null }, now());
         store.deleteUserSessions(u.id);
+        store.revokePush(u.id);
         store.addEvent("auth.password_from_env", { name }, null, now());
         if (u.role !== "admin" || u.disabled) store.addEvent("users.restored_from_env", { name }, null, now());
       }
@@ -297,18 +298,26 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       if (old) store.deleteSession(sha(old));
       return start(req, stage, userId);
     },
+    // Signing out: the session, and the browser notifications it turned on (the browser forgets its subscription too,
+    // with Clear-Site-Data).
     end(req, session) {
-      if (session) store.deleteSession(session.idHash);
+      if (session)
+        store.tx(() => {
+          store.deleteSession(session.idHash);
+          store.revokePush(session.userId, { only: session.idHash });
+        });
       return cookie(req, "", true);
     },
     // A user's signed-in sessions. `key` is the short name a page shows, never the cookie.
     sessions: (userId) => store.sessions(userId).map((s) => ({ key: s.id_hash.slice(0, 16), idHash: s.id_hash, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent })),
+    // One session ends with the browser notifications it turned on.
     endByKey(userId, key) {
       const hit = store.sessions(userId).find((s) => s.id_hash.slice(0, 16) === key);
-      return hit ? store.deleteSession(hit.id_hash) : false;
+      return hit ? store.tx(() => (store.revokePush(userId, { only: hit.id_hash }), store.deleteSession(hit.id_hash))) : false;
     },
-    // The other sessions of the same user.
-    endOthers: (session) => store.deleteUserSessions(session.userId, session.idHash),
+    // The other sessions of the same user, and every browser notification but this session's: whoever had one of them
+    // (a stolen session) must not keep reading the messages' first lines. Used by a password change too.
+    endOthers: (session) => store.tx(() => (store.revokePush(session.userId, { keep: session.idHash }), store.deleteUserSessions(session.userId, session.idHash))),
     endUser: (userId) => store.deleteUserSessions(userId),
     cleanUp() {
       store.deleteSessionsBefore(now() - IDLE_MS, now() - ABSOLUTE_MS);
@@ -436,6 +445,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
           store.updateUser(userId, { totp_secret: null, totp_pending: null, totp_last_step: 0 }, now());
           store.replaceRecoveryCodes(userId, []);
           store.deleteUserSessions(userId);
+          store.revokePush(userId);
         });
       },
     },

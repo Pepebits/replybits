@@ -854,6 +854,7 @@ export default {
     previewHint: "Desactivado, el aviso solo dice «Nuevo mensaje en ReplyBits». Activado, el nombre y la primera línea del mensaje se ven en la pantalla, también bloqueada.",
     previewSubmit: "Guardar",
     previewSaved: "Preferencia de avisos guardada.",
+    revokeHint: "Cambiar tu contraseña o cerrar tus demás sesiones quita los avisos de los demás navegadores, y cerrar sesión quita los de este. Si un administrador cambia tu contraseña, quita tu segundo paso o te desactiva, se quitan todos.",
     listTitle: "Navegadores con avisos",
     none: "Ningún navegador recibe avisos todavía.",
     browser: "Navegador",

@@ -2504,6 +2504,7 @@ ${csrfField(csrf)}
 ${foot(html`<button type="submit" class="btn btn-primary">${p.previewSubmit}</button>`)}
 </form>
 <h3 id="h-push-browsers">${p.listTitle}</h3>
+<p class="hint">${p.revokeHint}</p>
 ${rows.length ? dataTable({ id: "cap-push", caption: p.listTitle, cols: [p.browser, p.since, p.lastOk, t.accounts.actions], rows }) : html`<p class="empty">${p.none}</p>`}
 ${rows.length ? html`<form method="post" action="${BASE}/account/push/test">${csrfField(csrf)}${foot(html`<button type="submit" class="btn">${btnContent(p.test, "send")}</button>`)}</form>` : ""}
 </section>`;

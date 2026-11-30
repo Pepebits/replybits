@@ -854,6 +854,7 @@ export default {
     previewHint: "Off, the notification only says “New message in ReplyBits”. On, the name and the first line of the message show on the screen, locked too.",
     previewSubmit: "Save",
     previewSaved: "Notification preference saved.",
+    revokeHint: "Changing your password or closing your other sessions removes notifications from your other browsers, and signing out removes them from this one. If an administrator resets your password or your second step, or disables you, they are removed from all of them.",
     listTitle: "Browsers with notifications",
     none: "No browser gets notifications yet.",
     browser: "Browser",
