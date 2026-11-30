@@ -463,6 +463,9 @@ export default {
     themes: { auto: "Automatic", light: "Light", dark: "Dark" },
     // After "Automatic": what the device asks for right now.
     themeNow: { light: "light right now", dark: "dark right now" },
+    themeHint: "The theme changes as soon as you pick it. The language changes when you press Save.",
+    themeSaved: "Theme saved.",
+    themeFailed: "The theme could not be saved, so the previous one is back. Try again or press Save.",
     prefsSubmit: "Save",
     prefsSaved: "Preferences saved.",
     passwordTitle: "Change password",

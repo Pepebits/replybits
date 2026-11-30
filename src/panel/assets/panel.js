@@ -174,6 +174,64 @@
     });
   }
 
+  // My account: a theme applies as soon as it is picked, and is saved in the background with the same form's token.
+  // If the save fails, the theme that was saved comes back and the page says so. Without this script the form and
+  // its Save button do it all, as before. The language still waits for Save: it changes the page's words.
+  const prefs = document.querySelector("form[data-live-theme]");
+  if (prefs) {
+    const root = document.documentElement;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    const status = prefs.querySelector("[data-theme-status]");
+    const hint = document.getElementById("theme-hint");
+    const radios = [...prefs.querySelectorAll('input[name="theme"]')];
+    if (hint) {
+      hint.hidden = false;
+      hint.closest("fieldset")?.setAttribute("aria-describedby", hint.id);
+    }
+    let saved = radios.find((r) => r.checked)?.value ?? "auto";
+    let asked = 0;
+    const apply = (theme) => {
+      root.dataset.theme = theme;
+      if (meta) meta.content = theme === "auto" ? "light dark" : theme;
+      for (const r of radios) r.checked = r.value === theme;
+    };
+    const failed = () => {
+      prefs.querySelector("[data-theme-error]")?.remove();
+      const note = document.createElement("p");
+      note.className = "notice notice-error";
+      note.setAttribute("role", "alert");
+      note.dataset.themeError = "";
+      note.textContent = prefs.dataset.failed;
+      prefs.prepend(note);
+    };
+    for (const radio of radios) {
+      radio.addEventListener("change", async () => {
+        if (!radio.checked) return;
+        const theme = radio.value;
+        const mine = ++asked;
+        apply(theme);
+        prefs.querySelector("[data-theme-error]")?.remove();
+        if (status) status.textContent = "";
+        let ok = false;
+        try {
+          const body = new URLSearchParams({ csrf: prefs.elements.csrf.value, theme, only: "theme" });
+          const res = await fetch(prefs.action, { method: "POST", body, credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+          ok = res.ok && (await res.json()).ok === true;
+        } catch {
+          ok = false;
+        }
+        if (mine !== asked) return; // a later choice is on its way: it decides
+        if (ok) {
+          saved = theme;
+          if (status) status.textContent = prefs.dataset.saved;
+        } else {
+          apply(saved);
+          failed();
+        }
+      });
+    }
+  }
+
   // A form sent once is not sent twice.
   document.addEventListener("submit", (e) => {
     const form = e.target;
