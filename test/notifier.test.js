@@ -150,3 +150,62 @@ test("notifier: off without a target, and a URL without its secret is not a targ
   assert.throws(() => loadConfig({ ...base, PANEL_PASSWORD: "short" }), /12 characters/);
   assert.equal(loadConfig({ ...base, NOTIFY_WEBHOOK_URL: HOOK, NOTIFY_WEBHOOK_SECRET: "s" }).notifyWebhookUrl, HOOK);
 });
+
+// Every trigger, both destinations, sending and in dry run: one notification each, and the queue's turn goes on.
+test("notifier: every trigger is notified to the webhook and Telegram, sending and in dry run, without stopping the queue", async () => {
+  const PERSON = "6000000000000001";
+  const rules = {
+    rules: [
+      { name: "demo", keywords: ["DEMO"], media_id: "all", dm_text: "Hola" },
+      { name: "info", trigger: "dm", keywords: ["INFO"], dm_text: "Info" },
+      { name: "historia", trigger: "story_reply", any_reply: true, dm_text: "Gracias por responder" },
+      { name: "mencion", trigger: "story_mention", dm_text: "Gracias por la mención" },
+    ],
+  };
+  const at = (app) => app.clock.t;
+  const events = {
+    comment: (app) => app.processor.ingest(commentPayload({ id: "c-1", text: "DEMO" })),
+    dm: (app) => app.inbox.ingest({ object: "instagram", entry: [{ id: ACCOUNT, time: 1, messaging: [{ sender: { id: PERSON }, recipient: { id: ACCOUNT }, timestamp: at(app), message: { mid: "in-dm", text: "INFO" } }] }] }),
+    story_reply: (app) => app.inbox.ingest({ object: "instagram", entry: [{ id: ACCOUNT, time: 1, messaging: [{ sender: { id: PERSON }, recipient: { id: ACCOUNT }, timestamp: at(app), message: { mid: "in-sr", text: "¡qué bien!", reply_to: { story: { id: "st1", url: "https://cdn.example/s" } } } }] }] }),
+    story_mention: (app) => app.inbox.ingest({ object: "instagram", entry: [{ id: ACCOUNT, time: 1, messaging: [{ sender: { id: PERSON }, recipient: { id: ACCOUNT }, timestamp: at(app), message: { mid: "in-sm", attachments: [{ type: "story_mention", payload: { url: "https://cdn.example/m" } }] } }] }] }),
+  };
+  for (const dryRun of [false, true]) {
+    for (const [trigger, fire] of Object.entries(events)) {
+      const fetch = fetchWith();
+      const app = makeApp({ fetch, rules, env: { ...hookEnv, telegramBotToken: TG_TOKEN, telegramChatId: "42", dryRun } });
+      fire(app);
+      await new Promise((r) => setImmediate(r));
+      await app.processor.tick();
+      const label = `${trigger} dry_run=${dryRun}`;
+      const queued = app.store.notifications();
+      assert.deepEqual(queued.map((n) => n.target).sort(), ["telegram", "webhook"], label);
+      assert.ok(queued.every((n) => n.comment_id), label);
+      assert.equal(app.logs().filter((l) => l.event === "tick_error" || l.reason === "notify_failed" || l.reason === "not_queued").length, 0, label);
+      await app.notifier.tick();
+      assert.deepEqual(app.store.notifications().map((n) => n.status), ["sent", "sent"], label);
+      const hook = JSON.parse(fetch.hits.find((h) => h.url === HOOK).body);
+      assert.equal(hook.trigger, trigger, label);
+      assert.equal(hook.event, dryRun ? "reply.dry_run" : "reply.sent", label);
+      if (trigger === "comment") assert.deepEqual(hook.comment, { id: "c-1", text: "DEMO" }, label);
+      else assert.equal(hook.comment, null, label);
+      assert.equal(hook.commenter.id, trigger === "comment" ? "u1" : PERSON, label);
+      const tg = JSON.parse(fetch.hits.find((h) => h.url.includes("api.telegram.org")).body).text;
+      assert.match(tg, trigger === "comment" ? /Comment: DEMO/ : new RegExp(`Trigger: ${trigger}`), label);
+    }
+  }
+});
+
+test("notifier: an error while queueing a notification never stops the queue's turn, in dry run too", async () => {
+  for (const dryRun of [false, true]) {
+    const app = makeApp({ env: { ...hookEnv, dryRun } });
+    app.notifier.enqueue = () => {
+      throw new Error("disk full");
+    };
+    app.processor.ingest(commentPayload({ id: "c-1", text: "DEMO" }));
+    app.processor.ingest(commentPayload({ id: "c-2", text: "DEMO", userId: "u2" }));
+    await app.processor.tick();
+    assert.deepEqual(app.store.counts().sent ?? 0, dryRun ? 0 : 2);
+    assert.equal(app.store.queued(), 0, `dry_run=${dryRun}`);
+    assert.equal(app.logs().filter((l) => l.reason === "not_queued").length, 2);
+  }
+});

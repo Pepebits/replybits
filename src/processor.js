@@ -308,19 +308,30 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return queued;
   }
 
-  const notify = (job, account, dryRun) =>
-    notifier?.enqueue({
-      event: dryRun ? "reply.dry_run" : "reply.sent",
-      dry_run: dryRun,
-      account: { id: account.id, username: account.username ?? null },
-      rule: job.rule,
-      trigger: job.trigger ?? "comment",
-      commenter: { id: job.user_id, username: job.username ?? null },
-      comment: job.trigger ? null : { id: job.comment_id, text: job.text ?? null },
-      media_id: job.media_id ?? null,
-      commented_at: new Date(job.created_at).toISOString(),
-      replied_at: new Date(now()).toISOString(),
-    });
+  // The outgoing notification (webhook, Telegram) for a message that went out or would have. For any trigger but a
+  // comment, `comment` is null; the delivery is kept under the queue's id of the job. A failure here is logged and
+  // never stops the queue: the message is already sent (or simulated).
+  const notify = (job, account, dryRun) => {
+    try {
+      notifier?.enqueue(
+        {
+          event: dryRun ? "reply.dry_run" : "reply.sent",
+          dry_run: dryRun,
+          account: { id: account.id, username: account.username ?? null },
+          rule: job.rule,
+          trigger: job.trigger ?? "comment",
+          commenter: { id: job.user_id, username: job.username ?? null },
+          comment: job.trigger ? null : { id: job.comment_id, text: job.text ?? null },
+          media_id: job.media_id ?? null,
+          commented_at: new Date(job.created_at).toISOString(),
+          replied_at: new Date(now()).toISOString(),
+        },
+        job.comment_id,
+      );
+    } catch (e) {
+      log("notify", { level: "error", comment_id: job.comment_id, rule: job.rule, decision: "fail", reason: "not_queued", error: String(e.message ?? e).slice(0, 200) });
+    }
+  };
 
   // The message with its links sent through this installation, when the automation counts clicks: one code per
   // person and destination, the same again on a retry. A message the codes would make too long goes as it was.
