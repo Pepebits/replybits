@@ -6,11 +6,18 @@
 //   reset-2fa [username]       turns that user's second step off (authenticator and recovery codes) and ends their
 //                              sessions, when the phone is lost. Without a name: PANEL_USERNAME, else "admin"
 //   set-role <username> admin|editor
+//   backup <file> [--with-key] a consistent copy of the database, taken while the service runs, in a new file (in
+//                              Docker, under /data). Says where the secret key is; the key goes in <file>.key only
+//                              with --with-key. See "Backups and restore" in the README.
 // Without an app name, the first app is used. The panel shows the same login links under Accounts.
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
 import { APP_FIELDS as FIELDS, APP_FIELDS_MESSAGES as FIELDS_MESSAGES } from "./inbox.js";
+import { backup, writeKey } from "./backup.js";
+import { loadMasterKey } from "./secretbox.js";
+import { databasePath } from "./app.js";
+import { join } from "node:path";
 
 const fail = (message) => {
   console.error(message);
@@ -25,7 +32,8 @@ try {
 }
 const { apps, connector, meta, store } = app;
 const config = app.config;
-const [cmd, name, extra] = process.argv.slice(2);
+const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
+const [cmd, name, extra] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 // A panel user by name, or the end of the command.
 const user = (username) => {
   const found = store.userByName(String(username ?? "").toLowerCase());
@@ -79,7 +87,29 @@ if (cmd === "apps") {
   // The role by its key: the history shows it in the reader's language.
   store.addEvent("users.role", { name: u.username, role: extra }, null, Date.now());
   console.log(`${u.username} is now ${extra}. Their sessions were closed.`);
+} else if (cmd === "backup") {
+  const master = loadMasterKey({ secretKey: config.secretKey, dataDir: config.dataDir });
+  let out;
+  try {
+    out = backup({ store, box: app.box, dbPath: databasePath(config.dataDir), dest: name });
+  } catch (e) {
+    fail(`No copy made: ${e.message}`);
+  }
+  if (out.integrity !== "ok" || !out.opens) fail(`The copy at ${out.path} did not check out (integrity: ${out.integrity}; the key opens it: ${out.opens ? "yes" : "no"}). Delete it and try again.`);
+  console.log(`Copy written: ${out.path} (${out.bytes} bytes, checked: integrity ok, the current key opens it).`);
+  console.log(
+    master.source === "env"
+      ? "The secret key is in REPLYBITS_SECRET_KEY, not in the copy. The copy cannot be read without it: keep the key somewhere apart from the copy."
+      : `The secret key is in ${join(config.dataDir, ".secret_key")}, not in the copy. The copy cannot be read without it: keep a copy of that file apart from the copy (or move the key to REPLYBITS_SECRET_KEY).`,
+  );
+  if (flags.includes("--with-key")) {
+    try {
+      console.log(`The key, as asked (--with-key), is in ${writeKey(`${out.path}.key`, master.key)}: move it somewhere apart from the copy: whoever has both can read every token and secret in it.`);
+    } catch (e) {
+      fail(`The copy is made, but the key could not be written: ${e.message}`);
+    }
+  }
 } else {
-  fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | users | reset-2fa [username] | set-role <username> admin|editor");
+  fail("Usage: node src/cli.js apps | login-url [app] | set-webhook [app] | users | reset-2fa [username] | set-role <username> admin|editor | backup <file> [--with-key]");
 }
 store.close();
