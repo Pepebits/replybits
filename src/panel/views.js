@@ -997,7 +997,7 @@ ${
           cell(html`${t.rules.triggers[r.trigger] ?? r.trigger}${r.first_only ? html`<div class="muted">${t.rules.firstOnlyShort}</div>` : ""}`),
           cell(words(r)),
           cell(who(r), "nowrap"),
-          cell(r.trigger === "comment" ? (r.media_id ?? t.rules.allMedia) : html`<span class="muted">—</span>`, "mono"),
+          cell(r.trigger !== "comment" ? html`<span class="muted">—</span>` : r.media_mode === "next" ? t.rules.mediaNext : r.media_ids?.length > 1 ? fill(t.rules.postsCount, { n: r.media_ids.length }) : (r.media_ids?.[0] ?? t.rules.allMedia), r.media_ids?.length === 1 ? "mono" : ""),
           cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
           cell(num(per30.get(r.id)?.runs ?? 0)),
           cell(r.track_clicks || per30.get(r.id)?.linked ? rate(per30.get(r.id)?.clickRate ?? null) : html`<span class="muted">${t.rules.noClicks}</span>`, "nowrap"),
@@ -1068,7 +1068,49 @@ ${foot(
 </section>`;
 }
 
-export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null }) {
+// Which posts a comment automation answers on: every post, some picked from the accounts' latest posts (caption, type
+// and date; no pictures, which live on Instagram's servers), or the next one published. Ids can also be typed: the
+// way when Instagram did not send the list, and for older posts. `posts`: [{ account, list }], list null when it did
+// not come.
+function postChoice(rule, posts, error = null) {
+  const r = t.rules;
+  const mode = rule.media_mode ?? (rule.media_ids?.length ? "these" : "all");
+  const saved = new Set(rule.media_ids ?? []);
+  const listed = new Set(posts.flatMap((p) => p.list?.map((m) => m.id) ?? []));
+  const unlisted = [...saved].filter((id) => !listed.has(id));
+  const radio = (value, hint) => html`<label class="check check-block"><input type="radio" name="media_mode" value="${value}" aria-describedby="media-${value}-hint"${attr("checked", mode === value)}><span>${r.mediaModes[value]}<span id="media-${value}-hint" class="hint">${hint}</span></span></label>`;
+  const item = (m) => {
+    const name = m.caption || r.postNoCaption;
+    return html`<li class="post-item">
+<label class="check check-block"><input type="checkbox" name="media_ids" value="${m.id}"${attr("checked", saved.has(m.id))}><span><span class="post-caption">${name}</span><span class="hint">${r.postTypes[m.type] ?? m.type}${m.timestamp ? html` · ${when(m.timestamp)}` : ""}</span></span></label>
+${m.permalink ? html`<a class="post-link" href="${m.permalink}" target="_blank" rel="noopener noreferrer external">${r.postOpen}<span class="sr-only">: ${name} ${r.newTab}</span></a>` : ""}
+</li>`;
+  };
+  const list = (p) => html`<div class="post-group">
+<p class="post-account">${accountName(p.account)}</p>
+${p.list === null ? html`<p class="hint">${r.postsUnavailable}</p>` : p.list.length ? html`<ul class="post-items">${p.list.map(item)}</ul>` : html`<p class="hint">${r.postsNone}</p>`}
+</div>`;
+  const waitingSince = mode === "next" && rule.next_since ? html`<p class="hint">${raw(fill(esc(r.waitingSince), { when: when(rule.next_since) }))}</p>` : "";
+  return html`<fieldset class="choices post-choice" data-for="comment"${error ? raw(' aria-describedby="err-posts"') : ""}>
+<legend>${r.media}</legend>
+${radio("all", r.mediaHints.all)}
+${radio("these", r.mediaHints.these)}
+${radio("next", r.mediaHints.next)}
+${waitingSince}
+<div class="posts" data-posts>
+${posts.map(list)}
+${unlisted.length ? html`<div class="post-group"><p class="post-account">${r.postsSaved}</p><ul class="post-items">${unlisted.map((id) => html`<li class="post-item"><label class="check"><input type="checkbox" name="media_ids" value="${id}" checked><span class="mono">${fill(r.postById, { id })}</span></label></li>`)}</ul></div>` : ""}
+<div class="field">
+<label for="media_other">${r.postOther}</label>
+<textarea id="media_other" name="media_other" rows="2" inputmode="numeric" autocomplete="off" spellcheck="false" class="mono" aria-describedby="media-other-hint"></textarea>
+<span id="media-other-hint" class="hint">${r.postOtherHint}</span>
+</div>
+</div>
+${error ? html`<span id="err-posts" class="field-error">${error}</span>` : ""}
+</fieldset>`;
+}
+
+export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [] }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
@@ -1114,11 +1156,7 @@ ${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.ac
 <textarea id="keywords" name="keywords" rows="3"${bad("keywords", "keywords-hint")}>${rule.keywords.join("\n")}</textarea>
 <span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${e("keywords")}
 </div>
-<div class="field" data-for="comment">
-<label for="media_id">${t.rules.media}</label>
-<input type="text" id="media_id" name="media_id" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" value="${rule.media_id ?? ""}" aria-describedby="media-hint">
-<span id="media-hint" class="hint">${t.rules.mediaHint}</span>
-</div>
+${postChoice(rule, posts, errors.posts)}
 ${variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
 ${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
 <div class="field">

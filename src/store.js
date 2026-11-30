@@ -227,7 +227,10 @@ const ADDED = {
   comments: { account_id: "TEXT", username: "TEXT", text: "TEXT", rule_id: "INTEGER", trigger: "TEXT", test: "INTEGER NOT NULL DEFAULT 0" },
   // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
   // any_reply (story_reply): any reply, without keywords.
-  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0" },
+  rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0",
+    // media_mode: all | these (media_ids, a JSON list) | next (waits for the next post: next_since is when it started
+    // waiting, next_known the posts the account already had then). media_id keeps the first of media_ids.
+    media_mode: "TEXT NOT NULL DEFAULT 'all'", media_ids: "TEXT NOT NULL DEFAULT '[]'", next_since: "INTEGER", next_known: "TEXT NOT NULL DEFAULT '[]'" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
@@ -294,11 +297,22 @@ const ruleRow = (r) => ({
   trigger: r.trigger ?? "comment",
   first_only: Boolean(r.first_only),
   any_reply: Boolean(r.any_reply),
+  media_mode: r.media_mode ?? (r.media_id ? "these" : "all"),
+  media_ids: r.media_ids ? JSON.parse(r.media_ids) : r.media_id ? [r.media_id] : [],
+  next_since: r.next_since ?? null,
+  next_known: r.next_known ? JSON.parse(r.next_known) : [],
   track_clicks: Boolean(r.track_clicks),
   enabled: Boolean(r.enabled),
   updated_at: r.updated_at,
 });
 
+// The post columns of a rule as parseRules() returns it (or a shorter one with only mediaId): mode, list, since, known.
+const mediaOf = (r, now) => {
+  const ids = r.mediaIds ?? (r.mediaId != null ? [r.mediaId] : []);
+  const mode = r.mediaMode ?? (ids.length ? "these" : "all");
+  return [mode, JSON.stringify(mode === "these" ? ids : []), mode === "next" ? (r.nextSince ?? now) : null, JSON.stringify(mode === "next" ? (r.nextKnown ?? []) : [])];
+};
+const firstPost = (r) => (r.mediaMode === "next" ? null : (r.mediaIds?.[0] ?? r.mediaId ?? null));
 // A rule as parseRules() returns it, or a shorter one with only dmText / publicReplies.
 const dmOf = (r) => r.dmVariants ?? [{ text: r.dmText, weight: 1 }];
 const publicOf = (r) => r.publicVariants ?? (r.publicReplies ?? []).map((text) => ({ text, weight: 1 }));
@@ -315,6 +329,9 @@ export function openStore(path, { box = PLAIN } = {}) {
   }
   db.exec("CREATE INDEX IF NOT EXISTS comments_account ON comments (account_id, created_at)");
   db.exec("CREATE INDEX IF NOT EXISTS comments_person ON comments (user_id, created_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS comments_media ON comments (media_id, created_at)");
+  // An automation for one post, from before posts were a list: that post is its list.
+  db.exec("UPDATE rules SET media_mode = 'these', media_ids = json_array(media_id) WHERE media_id IS NOT NULL AND media_id != '' AND media_mode = 'all' AND media_ids = '[]'");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)");
 
   // Several writes that stand or fall together. Inside another transaction it simply joins it.
@@ -923,11 +940,11 @@ export function openStore(path, { box = PLAIN } = {}) {
     insertRule(r, now) {
       rulesVersion++;
       return Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
-          r.mediaId ?? null,
+          firstPost(r),
           dmOf(r)[0].text,
           JSON.stringify(dmOf(r)),
           JSON.stringify(publicOf(r)),
@@ -939,17 +956,18 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.trigger ?? "comment",
           r.firstOnly ? 1 : 0,
           r.anyReply ? 1 : 0,
+          ...mediaOf(r, now),
         ).lastInsertRowid,
       );
     },
     updateRule(id, r, now) {
       rulesVersion++;
       return (
-        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ? WHERE id = ?`).run(
+        q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
-          r.mediaId ?? null,
+          firstPost(r),
           dmOf(r)[0].text,
           JSON.stringify(dmOf(r)),
           JSON.stringify(publicOf(r)),
@@ -960,10 +978,18 @@ export function openStore(path, { box = PLAIN } = {}) {
           r.trigger ?? "comment",
           r.firstOnly ? 1 : 0,
           r.anyReply ? 1 : 0,
+          ...mediaOf(r, now),
           Number(id),
         ).changes > 0
       );
     },
+    // A rule waiting for the next post, bound to the one that came: from now on it answers on that post alone.
+    bindNextPost(id, mediaId, now) {
+      rulesVersion++;
+      return q(`UPDATE rules SET media_mode = 'these', media_ids = ?, media_id = ?, next_since = NULL, next_known = '[]', updated_at = ? WHERE id = ? AND media_mode = 'next'`).run(JSON.stringify([String(mediaId)]), String(mediaId), now, Number(id)).changes > 0;
+    },
+    // Whether any comment on this post came in before then: a post seen before is not "the next post".
+    mediaSeenBefore: (mediaId, before) => Boolean(q(`SELECT 1 FROM comments WHERE media_id = ? AND created_at < ? LIMIT 1`).get(String(mediaId), before)),
     setRuleEnabled(id, enabled, now) {
       rulesVersion++;
       return q(`UPDATE rules SET enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, now, Number(id)).changes > 0;

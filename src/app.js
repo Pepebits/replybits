@@ -16,6 +16,7 @@ import { createMetaApps } from "./metaapps.js";
 import { createReporter } from "./errors.js";
 import { createInbox } from "./inbox.js";
 import { createTestCodes } from "./testcodes.js";
+import { createMediaList } from "./media.js";
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -80,8 +81,9 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   inbox.setTrigger(processor.fromMessage);
   const testCodes = createTestCodes({ store, now });
   inbox.setTests(testCodes, processor.runTest);
+  const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, box, keySource: master.source, log, now, prune });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune });
   const server = createServer({ config, processor, inbox, store, accounts, apps, connector, panel, log, getRules, now });
   return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, getRules, prune, version: VERSION };
 }

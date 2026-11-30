@@ -239,6 +239,10 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       trigger: "comment",
       first_only: false,
       any_reply: false,
+      media_mode: "all",
+      media_ids: [],
+      next_since: null,
+      next_known: [],
       track_clicks: false,
       enabled: true,
       updated_at: 0,
@@ -255,7 +259,7 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
 
   const form = await p.request(`/panel/automations/${rule.id}`);
   assert.match(form.text, /name="name" required maxlength="80" autocomplete="off" value="demo"/);
-  assert.equal((await p.post(`/panel/automations/${rule.id}`, { ...RULE, name: "demo 2", account_id: ACCOUNT, media_id: "M1", dm_text: "Nuevo texto", enabled: "" })).location, "/panel/automations?m=rules.saved");
+  assert.equal((await p.post(`/panel/automations/${rule.id}`, { ...RULE, name: "demo 2", account_id: ACCOUNT, media_mode: "these", media_other: "M1", dm_text: "Nuevo texto", enabled: "" })).location, "/panel/automations?m=rules.saved");
   const edited = p.app.store.rule(rule.id);
   assert.deepEqual([edited.name, edited.account_id, edited.media_id, edited.dm_text, edited.enabled], ["demo 2", ACCOUNT, "M1", "Nuevo texto", false]);
   assert.equal(p.app.getRules().length, 0); // switched off: out of the matching
@@ -342,7 +346,7 @@ test("simulator: runs a typed comment through the rules and neither stores nor s
   await p.login();
   p.app.accounts.save({ id: OTHER, username: "second", token: "EAAsecondTOKENabcdefghijklmnop0123456789" });
   await p.post("/panel/automations", RULE);
-  await p.post("/panel/automations", { ...RULE, name: "solo-second", keywords: "precio", account_id: OTHER, media_id: "M1", cooldown_days: "0", public_reply: [] });
+  await p.post("/panel/automations", { ...RULE, name: "solo-second", keywords: "precio", account_id: OTHER, media_mode: "these", media_other: "M1", cooldown_days: "0", public_reply: [] });
 
   const hit = await p.post("/panel/simulator", { text: "Quiero la démo!!", account: ACCOUNT });
   assert.ok(hit.text.includes("Salta la automatización «demo»."));

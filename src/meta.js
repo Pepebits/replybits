@@ -81,6 +81,38 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       return typeof body.username === "string" ? body.username.slice(0, 64) : null;
     },
 
+    // The account's latest posts and reels, newest first: [{ id, caption, type, timestamp, permalink }]. Meta documents
+    // `caption` and `media_product_type` for Facebook login only; when a token refuses a field, the list is asked again
+    // without them. Nothing here is trusted: ids are checked, captions cut, links kept only on instagram.com.
+    async recentMedia(token, accountId, limit = 25) {
+      const ask = (fields) => call(`${base(token)}${me(token, accountId)}/media?${new URLSearchParams({ fields, limit: String(limit) })}`, { headers: auth(token) });
+      let body;
+      try {
+        body = await ask("id,caption,media_type,media_product_type,timestamp,permalink");
+      } catch (e) {
+        if (!(e instanceof MetaError) || e.code !== 100) throw e;
+        body = await ask("id,media_type,timestamp,permalink");
+      }
+      const link = (u) => {
+        try {
+          const url = new URL(String(u));
+          return url.protocol === "https:" && /(^|\.)instagram\.com$/.test(url.hostname) ? url.href : null;
+        } catch {
+          return null;
+        }
+      };
+      return (Array.isArray(body.data) ? body.data : [])
+        .filter((m) => /^\d{1,32}$/.test(String(m?.id ?? "")))
+        .slice(0, limit)
+        .map((m) => ({
+          id: String(m.id),
+          caption: typeof m.caption === "string" ? m.caption.replace(/\s+/g, " ").trim().slice(0, 140) : null,
+          type: m.media_product_type === "REELS" ? "reel" : m.media_type === "VIDEO" ? "video" : m.media_type === "CAROUSEL_ALBUM" ? "carousel" : "image",
+          timestamp: Number.isFinite(Date.parse(m.timestamp)) ? Date.parse(m.timestamp) : null,
+          permalink: link(m.permalink),
+        }));
+    },
+
     // Public reply under the comment.
     async publicReply(token, commentId, text) {
       await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });

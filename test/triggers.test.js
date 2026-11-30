@@ -217,11 +217,11 @@ test("triggers: the form picks a trigger, keeps only the fields it uses, and say
   const blank = (await p.request("/panel/automations/new")).text;
   for (const k of ["comment", "dm", "story_reply", "story_mention"]) assert.match(blank, new RegExp(`<input type="radio" name="trigger" value="${k}" aria-describedby="trigger-${k}-hint"`));
   assert.match(blank, /value="comment" aria-describedby="trigger-comment-hint" checked>/);
-  assert.match(blank, /<div class="field" data-for="comment">\n<label for="media_id">/);
+  assert.match(blank, /<fieldset class="choices post-choice" data-for="comment">/);
   assert.match(blank, /<fieldset class="variants" data-variants data-item="[^"]+" data-for="comment"/);
 
   // A mention needs no keywords; a post and a public reply sent with it are dropped.
-  const made = await p.post("/panel/automations", { name: "gracias", trigger: "story_mention", keywords: "x", media_id: "M1", dm_text: "¡Gracias!", public_reply: "hola", enabled: "1" });
+  const made = await p.post("/panel/automations", { name: "gracias", trigger: "story_mention", keywords: "x", media_mode: "these", media_other: "M1", dm_text: "¡Gracias!", public_reply: "hola", enabled: "1" });
   assert.equal(made.location, "/panel/automations?m=rules.created");
   const r = p.app.store.ruleByName("gracias");
   assert.deepEqual([r.trigger, r.keywords, r.media_id, r.public_variants], ["story_mention", [], null, []]);
