@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { sign } from "../src/signature.js";
-import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
+import { ACCOUNT, IG_TOKEN, SECRET, UNIFIED_TOKEN, commentPayload, makeApp, metaError, stubFetch, healthOf } from "./helpers.js";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -258,7 +258,7 @@ test("http: a signed webhook is answered 200 and the DM goes out once, even if d
   await new Promise((r) => setTimeout(r, 50));
   await app.processor.tick();
   assert.equal(app.fetch.messages().length, 1);
-  const health = await (await fetch(`${base}/healthz`)).json();
+  const health = await healthOf(base);
   assert.deepEqual({ ok: health.ok, dry_run: health.dry_run, rules: health.rules, token: health.token, queued: health.queued }, { ok: true, dry_run: false, rules: 2, token: "ok", queued: 0 });
   assert.equal(JSON.stringify(health).includes(UNIFIED_TOKEN), false);
   assert.equal((await fetch(`${base}/nope`)).status, 404);

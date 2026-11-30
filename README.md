@@ -91,7 +91,7 @@ CLIENT_IP_HEADER=X-Real-IP
 
 Open `https://replybits.example.com/panel`, sign in, connect your Instagram account under **Cuentas** and create an automation under **Automatizaciones**. Comment the keyword from another account: the log shows the comment and what would have been sent. When that looks right, set `DRY_RUN=false` and run `docker compose up -d --force-recreate`.
 
-`/healthz` reports the state of every account. Leave it out of the proxy if you do not want it public: only `/webhook`, `/auth/callback` and `/panel` have to be reachable.
+`/healthz` answers `{"ok":true}` with a 200 to anybody, which is what Docker's health check and an uptime monitor need. The state of every account (token, sent in the last hour, queue, holds), dry run, pending notifications and the last webhook come only with `Authorization: Bearer <HEALTH_TOKEN>`, or to an administrator signed in to the panel. Only `/webhook`, `/auth/callback`, `/l/` and `/panel` have to be reachable from outside.
 
 ### Try it without Meta
 
@@ -128,6 +128,7 @@ Two kinds of values. Secrets are never logged.
 | `CLIENT_IP_HEADER` | | With `TRUST_PROXY`: a header your proxy sets to the visitor's address (`X-Real-IP`, `CF-Connecting-IP`), read instead of `X-Forwarded-For`, and only on requests that come from the proxy |
 | `TRUSTED_PROXIES` | this machine and private networks | Addresses or ranges your proxy connects from, comma-separated (`172.18.0.1`, `172.16.0.0/12`). `CLIENT_IP_HEADER` is only read from them; set, `X-Forwarded-For` too |
 | `PUSH_HOSTS` | the browsers' push services | Where browser notifications may go: domains, comma-separated, each matching itself and any name under it. Empty means `fcm.googleapis.com,push.services.mozilla.com,notify.windows.com,push.apple.com`; `*` means any public name. See [Browser notifications](#browser-notifications) |
+| `HEALTH_TOKEN` | | 16 characters or more (`openssl rand -base64 24`). With `Authorization: Bearer <it>`, `/healthz` gives the details; without, only `{"ok":true}` |
 | `REPLYBITS_ENVIRONMENT` | `production` | The environment name sent with error reports |
 | `NOTIFY_MAX_ATTEMPTS` | `6` | Tries per notification |
 | `SEND_GAP_MS` | `1000` | Pause between two sends |
