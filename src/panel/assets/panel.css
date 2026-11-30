@@ -943,3 +943,19 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
 /* Browser notifications: Mi cuenta's switch for this browser, and the inbox's offer. */
 .push-switch, .push-offer { display: grid; gap: 10px; }
 .push-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+
+/* The steps form with the page's script: each step folds to a row, its heading's button opens it. */
+.flow-step > h2:has(.flow-step-toggle) { display: block; }
+.flow-step-toggle { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 12px; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* The marker before the name, pointing at the name while folded and down while open. */
+.flow-step-toggle::before { content: ""; grid-column: 1; grid-row: 1; width: 10px; height: 10px; margin: 0 4px; border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; rotate: -45deg; }
+.flow-step-toggle:dir(rtl)::before { rotate: 135deg; }
+.flow-step-toggle[aria-expanded="true"]::before { rotate: 45deg; }
+@media (prefers-reduced-motion: no-preference) { .flow-step-toggle::before { transition: rotate 0.2s; } }
+.flow-step-name { grid-column: 2; display: inline-flex; align-items: center; gap: 10px; }
+.flow-step-sum { grid-column: 2; font: 400 0.95rem/1.4 var(--font-body); color: var(--muted); overflow-wrap: anywhere; }
+.flow-step-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+.flow-step-body { display: grid; gap: 14px; }
+/* A folded step is its heading alone. */
+.flow-step:has(> .flow-step-body[hidden]) { padding-bottom: 0; gap: 0; }
+.flow-step:has(> .flow-step-body[hidden]) > h2 { margin-bottom: 0; border-bottom: 0; }

@@ -546,6 +546,81 @@
     }
   }
 
+  // The steps form, shorter. Each step folds to its name and a line of what it does; its button opens it. A step with an
+  // error, the one in the address, a field the browser finds while searching the page or one it must show to say it is
+  // invalid open by themselves. A message shows only the buttons it has, and "Add a button" for the next one, up to
+  // three; the empty slots are left out of what is sent, which the server reads as no button, as it does an empty
+  // slot. Without this script the form is as it was: every step open, every slot there.
+  const stepsForm = document.querySelector("form.flow-form");
+  if (stepsForm) {
+    const steps = [...stepsForm.querySelectorAll("section.flow-step")];
+    const setOpen = (section, open) => {
+      const body = section.querySelector(":scope > .flow-step-body");
+      const toggle = section.querySelector(":scope > h2 .flow-step-toggle");
+      if (!body || !toggle) return;
+      if (open) body.removeAttribute("hidden");
+      else body.setAttribute("hidden", "until-found");
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    for (const section of steps) {
+      const heading = section.querySelector(":scope > h2");
+      if (!heading) continue;
+      const body = document.createElement("div");
+      body.className = "flow-step-body";
+      body.id = `${section.id}-body`;
+      while (heading.nextSibling) body.append(heading.nextSibling);
+      section.append(body);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "flow-step-toggle";
+      toggle.setAttribute("aria-controls", body.id);
+      const name = document.createElement("span");
+      name.className = "flow-step-name";
+      name.append(...heading.childNodes);
+      const summary = document.createElement("span");
+      summary.className = "flow-step-sum";
+      summary.textContent = section.dataset.summary ?? "";
+      toggle.append(name, summary);
+      heading.append(toggle);
+      toggle.addEventListener("click", () => setOpen(section, toggle.getAttribute("aria-expanded") !== "true"));
+      body.addEventListener("beforematch", () => setOpen(section, true));
+      setOpen(section, section.classList.contains("flow-step-bad") || location.hash === `#${section.id}`);
+    }
+    // A link to a step (the list of errors at the top) opens it.
+    addEventListener("hashchange", () => {
+      const section = steps.find((x) => `#${x.id}` === location.hash);
+      if (section) setOpen(section, true);
+    });
+    // A field the browser must point at as invalid is never inside a folded step.
+    stepsForm.addEventListener("invalid", (e) => {
+      const section = e.target instanceof Element ? e.target.closest("section.flow-step") : null;
+      if (section) setOpen(section, true);
+    }, true);
+    for (const set of stepsForm.querySelectorAll("fieldset[data-buttons]")) {
+      const slots = [...set.querySelectorAll(":scope > .flow-button")];
+      const used = (slot) => [...slot.querySelectorAll('input[type="text"], input[type="url"]')].some((f) => f.value.trim() !== "") || Boolean(slot.querySelector('[aria-invalid="true"]'));
+      const show = (slot, on) => {
+        slot.hidden = !on;
+        for (const f of slot.querySelectorAll("input, select, textarea")) f.disabled = !on;
+      };
+      for (const slot of slots) show(slot, used(slot));
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "btn";
+      add.textContent = set.dataset.add ?? "";
+      const refresh = () => (add.hidden = !slots.some((x) => x.hidden));
+      add.addEventListener("click", () => {
+        const next = slots.find((x) => x.hidden);
+        if (!next) return;
+        show(next, true);
+        refresh();
+        next.querySelector('input[type="text"]')?.focus();
+      });
+      refresh();
+      set.append(add);
+    }
+  }
+
   // The chart's days: without this script each one is a stop for the Tab key; with it they are one stop, and the
   // arrow keys (Home, End too) move from day to day. Each shows its numbers on focus, by CSS.
   for (const days of document.querySelectorAll("[data-chart-days]")) {
