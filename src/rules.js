@@ -40,6 +40,16 @@ export function pickVariant(list, random = Math.random) {
   return list.at(-1).text;
 }
 
+// What sets an automation off. comment: a comment with a keyword (the only one before). dm: a direct message with a
+// keyword. story_reply: a reply to one of the account's stories, with a keyword or any. story_mention: a story that
+// mentions the account; it has no words to match.
+export const TRIGGERS = ["comment", "dm", "story_reply", "story_mention"];
+// The trigger as the figures keep it (daily_stats.trigger).
+export const STAT_TRIGGER = { comment: "comment_keyword", dm: "dm_keyword", story_reply: "story_reply", story_mention: "story_mention" };
+export const statTrigger = (trigger) => STAT_TRIGGER[TRIGGERS.includes(trigger) ? trigger : "comment"];
+// Whether a trigger matches words: a story mention never does, a story reply may match any reply.
+export const needsKeywords = (trigger, anyReply = false) => trigger === "comment" || trigger === "dm" || (trigger === "story_reply" && !anyReply);
+
 // `keepDisabled` is for storing and importing: rules that are switched off stay in the list, marked.
 export function parseRules(input, { keepDisabled = false } = {}) {
   const list = Array.isArray(input) ? input : input?.rules;
@@ -52,19 +62,27 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (!name) throw new Error(`rule ${i + 1}: "name" is required`);
       if (names.has(name)) throw new Error(`rule "${name}": duplicated name`);
       names.add(name);
-      const keywords = (Array.isArray(r.keywords) ? r.keywords : [r.keywords]).map((k) => String(k ?? "").trim()).filter((k) => normalize(k));
-      if (!keywords.length) throw new Error(`rule "${name}": at least one keyword`);
+      const trigger = r.trigger == null || r.trigger === "" ? "comment" : String(r.trigger);
+      if (!TRIGGERS.includes(trigger)) throw new Error(`rule "${name}": "trigger" must be one of ${TRIGGERS.join(", ")}`);
+      const anyReply = trigger === "story_reply" && (r.any_reply === true || r.any_reply === 1 || r.anyReply === true);
+      const firstOnly = trigger === "dm" && (r.first_only === true || r.first_only === 1 || r.firstOnly === true);
+      const keywords = trigger === "story_mention" ? [] : (Array.isArray(r.keywords) ? r.keywords : [r.keywords]).map((k) => String(k ?? "").trim()).filter((k) => normalize(k));
+      if (needsKeywords(trigger, anyReply) && !keywords.length) throw new Error(`rule "${name}": at least one keyword`);
       const dmVariants = variants(r.dm_variants ?? r.dm_text, `rule "${name}": "dm_text"`);
       if (!dmVariants.length) throw new Error(`rule "${name}": "dm_text" is required`);
       if (dmVariants.some((v) => v.text.length > MAX_TEXT)) throw new Error(`rule "${name}": "dm_text" is over ${MAX_TEXT} characters`);
-      const media = r.media_id == null || r.media_id === "" || r.media_id === "all" ? null : String(r.media_id);
-      const publicVariants = variants(r.public_variants ?? r.public_reply, `rule "${name}": "public_reply"`);
+      // A post and a public reply only mean something under a comment.
+      const media = trigger !== "comment" || r.media_id == null || r.media_id === "" || r.media_id === "all" ? null : String(r.media_id);
+      const publicVariants = trigger !== "comment" ? [] : variants(r.public_variants ?? r.public_reply, `rule "${name}": "public_reply"`);
       const cooldown = Number(r.cooldown_days ?? 0);
       if (!Number.isFinite(cooldown) || cooldown < 0) throw new Error(`rule "${name}": "cooldown_days" must be 0 or more`);
       const account = r.account_id == null || r.account_id === "" || r.account_id === "all" ? null : String(r.account_id);
       return {
         ...(r.id != null ? { id: r.id } : {}),
         name,
+        trigger,
+        firstOnly,
+        anyReply,
         keywords,
         mediaId: media,
         accountId: account,
@@ -80,14 +98,18 @@ export function parseRules(input, { keepDisabled = false } = {}) {
     });
 }
 
-// Only the rules of the comment's account, or of every account, can match. A rule for one post wins over a rule
-// for every post, and inside each of those a rule for one account wins over a rule for all. Then the oldest first.
-export function findRule(rules, { text, mediaId, accountId = null }) {
-  const mine = rules.filter((r) => r.enabled !== false && (r.accountId == null || r.accountId === accountId) && r.keywords.some((k) => matchesKeyword(k, text)));
+// Only the rules of the event's trigger and account (or of every account) can match. A rule for one post wins over a
+// rule for every post, and inside each of those a rule for one account wins over a rule for all. Then the oldest
+// first. `first`: a direct message from someone who never wrote before; a "first message only" rule needs it, and
+// wins over the others when it matches.
+export function findRule(rules, { text, mediaId, accountId = null, trigger = "comment", first = false }) {
+  const words = (r) => (r.trigger === "story_mention" || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text)));
+  const mine = rules.filter((r) => r.enabled !== false && (r.trigger ?? "comment") === trigger && (r.accountId == null || r.accountId === accountId) && (!r.firstOnly || first) && words(r));
   const post = (r) => r.mediaId != null && r.mediaId === mediaId;
   const all = (r) => r.mediaId == null;
   const own = (r) => r.accountId != null;
-  return mine.find((r) => post(r) && own(r)) ?? mine.find(post) ?? mine.find((r) => all(r) && own(r)) ?? mine.find(all) ?? null;
+  const ordered = [...mine.filter((r) => r.firstOnly), ...mine.filter((r) => !r.firstOnly)];
+  return ordered.find((r) => post(r) && own(r)) ?? ordered.find(post) ?? ordered.find((r) => all(r) && own(r)) ?? ordered.find(all) ?? null;
 }
 
 // The rules kept in SQLite, parsed once per change.

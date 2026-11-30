@@ -9,6 +9,7 @@ const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
 export const FIELDS = [
   { key: "dryRun", env: "DRY_RUN", type: "bool" },
   { key: "hourlyBudget", env: "HOURLY_BUDGET", type: "int", min: 1, max: 750 },
+  { key: "personDailyCap", env: "PERSON_DAILY_CAP", type: "int", min: 1, max: 100 },
   { key: "retentionDays", env: "LOG_RETENTION_DAYS", type: "int", min: 1, max: 3650 },
   { key: "linkDays", env: "LINK_RETENTION_DAYS", type: "int", min: 7, max: 3650 },
   { key: "conversationDays", env: "CONVERSATION_RETENTION_DAYS", type: "int", min: 1, max: 3650 },

@@ -8,7 +8,7 @@ import { THEMES, inboxPage, threadPage, accountPage, accountsPage, appFormPage, 
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
-import { MAX_WEIGHT, importRules, normalize } from "../rules.js";
+import { MAX_WEIGHT, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
@@ -360,19 +360,25 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // The automations, with their runs and click rate over the last 30 days. Sorted by name in the database, a page
   // at a time; by a figure, all of them sorted here and then cut into pages.
   const SORTS = ["name", "runs", "clicks"];
-  const showRules = (res, session, { page: asked = 1, sort: wanted = "name", ...extra } = {}, status = 200) => {
+  // The list's filters from the address: anything that is not one of the choices is no filter.
+  const ruleFilters = (params) => {
+    const trigger = String(params?.get("trigger") ?? "");
+    return { trigger: TRIGGERS.includes(trigger) ? trigger : "" };
+  };
+  const showRules = (res, session, { page: asked = 1, sort: wanted = "name", filters = {}, ...extra } = {}, status = 200) => {
     const sort = SORTS.includes(wanted) ? wanted : "name";
-    const total = store.ruleCount();
+    const f = { trigger: filters.trigger || null };
+    const total = store.ruleCount(f);
     const pages = pageCount(total, RULES_PER_PAGE);
     const n = pageNumber(asked, pages);
     const per30 = new Map(topRules(store, { period: "30", now: now(), limit: Infinity }).filter((r) => r.ruleId > 0).map((r) => [r.ruleId, r]));
     let rules;
-    if (sort === "name") rules = store.rulesPage(RULES_PER_PAGE, (n - 1) * RULES_PER_PAGE);
+    if (sort === "name") rules = store.rulesPage(RULES_PER_PAGE, (n - 1) * RULES_PER_PAGE, f);
     else {
       const key = (r) => (sort === "runs" ? (per30.get(r.id)?.runs ?? 0) : (per30.get(r.id)?.clickRate ?? -1));
-      rules = store.rules().sort((a, b) => key(b) - key(a) || a.name.localeCompare(b.name)).slice((n - 1) * RULES_PER_PAGE, n * RULES_PER_PAGE);
+      rules = store.rulesWhere(f).sort((a, b) => key(b) - key(a) || a.name.localeCompare(b.name)).slice((n - 1) * RULES_PER_PAGE, n * RULES_PER_PAGE);
     }
-    return page(res, status, rulesPage({ ...view(session), rules, figures: per30, sort, accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
+    return page(res, status, rulesPage({ ...view(session), rules, figures: per30, sort, filters: { trigger: f.trigger ?? "" }, anyRules: store.ruleCount() > 0, accounts: accountRows(), page: n, pages, total, per: RULES_PER_PAGE, ...extra }));
   };
 
   // The rule form as text fields -> one rule ready for the store, or the errors to show next to each field.
@@ -386,25 +392,34 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         .filter((v) => v.text);
     };
     const badWeight = (list) => list.some((v) => !Number.isInteger(v.weight) || v.weight < 1 || v.weight > MAX_WEIGHT);
+    // What sets it off decides which fields count: a post and a public reply only under a comment, no words for a
+    // story mention. The others may still come with the form (hidden, not cleared) and are dropped here.
+    const typedTrigger = String(form.get("trigger") ?? "comment");
+    const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
+    const comment = trigger === "comment";
     const raw = {
       name: String(form.get("name") ?? "").trim(),
+      trigger,
+      first_only: trigger === "dm" && form.get("first_only") === "1",
+      any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
-      keywords: lines(form.get("keywords")),
-      media_id: String(form.get("media_id") ?? "").trim() || null,
+      keywords: trigger === "story_mention" ? [] : lines(form.get("keywords")),
+      media_id: comment ? String(form.get("media_id") ?? "").trim() || null : null,
       dm_variants: variants("dm_text", "dm_weight"),
-      public_variants: variants("public_reply", "public_weight"),
+      public_variants: comment ? variants("public_reply", "public_weight") : [],
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
       enabled: form.get("enabled") === "1",
       // Without PUBLIC_URL the box is off and not sent: what was stored stays.
       track_clicks: config.publicUrl ? form.get("track_clicks") === "1" : Boolean(currentId !== null && store.rule(currentId)?.track_clicks),
     };
     const errors = {};
+    if (!TRIGGERS.includes(typedTrigger)) errors.trigger = t.rules.err.trigger;
     if (!raw.name) errors.name = t.rules.err.name;
     else {
       const same = store.ruleByName(raw.name);
       if (same && same.id !== currentId) errors.name = t.rules.err.nameTaken;
     }
-    if (!raw.keywords.some((k) => normalize(k))) errors.keywords = t.rules.err.keywords;
+    if (needsKeywords(trigger, raw.any_reply) && !raw.keywords.some((k) => normalize(k))) errors.keywords = trigger === "story_reply" ? t.rules.err.keywordsReply : t.rules.err.keywords;
     if (!raw.dm_variants.length) errors.dm = t.rules.err.dm;
     else if (raw.dm_variants.some((v) => v.text.length > 1000)) errors.dm = t.rules.err.dmLong;
     if (badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
@@ -412,7 +427,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaId: raw.media_id, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
+    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaId: raw.media_id, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
     return { raw, rule, errors };
   }
 
@@ -505,9 +520,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return redirect(res, `${BASE}/accounts?m=accounts.removed`);
     }
 
-    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort") });
+    if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
     if (path === "/automations/new" && get) {
-      const blank = { name: "", account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
+      const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_id: null, dm_variants: [], public_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true }));
     }
     if (path === "/automations" && form) {
@@ -624,9 +639,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/simulator" && get) return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows() }));
     if (path === "/simulator" && form) {
-      const input = { text: String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: String(form.get("media") ?? "").trim(), user: String(form.get("user") ?? "").trim() };
+      const typedTrigger = String(form.get("trigger") ?? "comment");
+      const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
+      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: trigger === "story_mention" ? "" : String(form.get("text") ?? ""), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
       // Nothing is stored: decide() only reads.
-      const result = processor.decide({ accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
+      const result = processor.decide({ trigger, first: input.first, accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
       return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
     }
 
@@ -647,7 +664,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "hourlyBudget", "retentionDays", "linkDays", "conversationDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "hourlyBudget", "personDailyCap", "retentionDays", "linkDays", "conversationDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.

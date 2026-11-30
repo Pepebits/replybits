@@ -10,6 +10,12 @@ const DAY = 24 * HOUR;
 export const REPLY_WINDOW_MS = 7 * DAY; // a private reply is allowed up to 7 days after the comment
 const HOLD_MS = 5 * MIN; // Meta's rate limit: stop for 5 minutes, doubling up to an hour
 const AUTH_HOLD_MS = 10 * MIN;
+// Automated messages one person may get from one account in a day, whatever set them off, when the setting is not
+// there: the guard against two automated accounts answering each other for ever.
+export const DEFAULT_DAILY_CAP = 5;
+// What a message in the inbox can set off, by its kind. Any other kind (a photo, a voice note, a button) sets off
+// nothing.
+const MESSAGE_TRIGGER = { text: "dm", story_reply: "story_reply", story_mention: "story_mention" };
 
 // 2, 4, 8 ... minutes, capped at an hour.
 export const backoffMs = (attempts) => Math.min(HOUR, 2 ** attempts * MIN);
@@ -27,16 +33,43 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   const unrecordedDm = new Set();
   const unrecordedReply = new Map();
 
-  // What one comment would do, without storing or sending anything. The simulator and ingest() share it.
+  const dailyCap = () => (Number.isInteger(config.personDailyCap) && config.personDailyCap > 0 ? config.personDailyCap : DEFAULT_DAILY_CAP);
+
+  // What one comment or message would do, without storing or sending anything. The simulator and ingest() share it.
+  // `c.trigger`: what it is (comment when missing). `c.first`: a direct message from someone who never wrote before.
   function decide(c, { anyAccount = false } = {}) {
+    const trigger = c.trigger ?? "comment";
     if (c.own) return { decision: "skip", reason: "own_comment" };
     const account = c.accountId ? accounts.get(c.accountId) : null;
     if (!account && !anyAccount) return { decision: "skip", reason: "unknown_account", status: "ignored" };
-    const rule = findRule(getRules(), c);
+    const rule = findRule(getRules(), { ...c, trigger });
     if (!rule) return { decision: "skip", reason: "no_rule_matched", status: "ignored", account };
+    // Somebody is answering this conversation by hand: a message typed to them is not the automation's.
+    if (trigger === "dm" && c.accountId && store.manualReplySince(c.accountId, c.userId, now() - DAY)) return { decision: "skip", reason: "manual_conversation", rule, account };
     const since = rule.cooldownDays ? now() - rule.cooldownDays * DAY : null;
     if (since !== null && store.hasRecent(c.userId, rule.name, since, c.commentId)) return { decision: "skip", reason: "user_cooldown", status: "repeat", rule, account };
+    if (store.automatedSince(c.accountId ?? null, c.userId, now() - DAY) >= dailyCap()) return { decision: "skip", reason: "daily_cap", status: "limited", rule, account, cap: dailyCap() };
     return { decision: "queue", status: "queued", rule, account };
+  }
+
+  // A message the inbox has just stored for the first time: a direct message, a story reply or a story mention may set
+  // off an automation. Stored like a comment, with the message's id, and sent by the same queue. `first`: the person
+  // had never written before. Returns whether one was queued.
+  function fromMessage(e, { first = false } = {}) {
+    const trigger = Object.hasOwn(MESSAGE_TRIGGER, e.kind ?? "") ? MESSAGE_TRIGGER[e.kind] : null;
+    if (!trigger || e.type !== "message") return false;
+    const c = { trigger, first, accountId: e.accountId, commentId: `m:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: e.text ?? "", own: e.userId === e.accountId };
+    const base = { account_id: c.accountId, user_id: c.userId, trigger };
+    const d = decide(c);
+    if (!d.status || d.status === "ignored") {
+      if (d.reason !== "no_rule_matched") log("message_trigger", { ...base, decision: d.decision, reason: d.reason, ...(d.rule ? { rule: d.rule.name } : {}) });
+      return false;
+    }
+    if (!store.insert(c, d.rule.name, d.status, now())) return false;
+    log("message_trigger", { ...base, rule: d.rule.name, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}) });
+    if (d.decision !== "queue") return false;
+    setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
+    return true;
   }
 
   // Webhook payload in, one decision per comment. Nothing is sent here: matched comments are queued in SQLite.
@@ -62,7 +95,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         continue;
       }
       if (d.decision === "queue") queued++;
-      log("comment", { ...base, ...(d.rule ? { rule: d.rule.name } : {}), decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.reason === "user_cooldown" ? { cooldown_days: d.rule.cooldownDays } : {}) });
+      log("comment", { ...base, ...(d.rule ? { rule: d.rule.name } : {}), decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.reason === "user_cooldown" ? { cooldown_days: d.rule.cooldownDays } : {}), ...(d.reason === "daily_cap" ? { cap: d.cap } : {}) });
     }
     return queued;
   }
@@ -73,8 +106,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       dry_run: dryRun,
       account: { id: account.id, username: account.username ?? null },
       rule: job.rule,
+      trigger: job.trigger ?? "comment",
       commenter: { id: job.user_id, username: job.username ?? null },
-      comment: { id: job.comment_id, text: job.text ?? null },
+      comment: job.trigger ? null : { id: job.comment_id, text: job.text ?? null },
       media_id: job.media_id ?? null,
       commented_at: new Date(job.created_at).toISOString(),
       replied_at: new Date(now()).toISOString(),
@@ -108,10 +142,18 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       store.markDone(job.comment_id, "failed", "rule removed");
       return log("dm", { ...base, decision: "fail", reason: "rule_removed" });
     }
-    // A rule can hold several messages: one is drawn for each comment, by weight.
+    // A message, a story reply or a mention is answered by an ordinary message, inside the person's 24-hour window. A
+    // made-up person from the simulator is never written to.
+    const message = Boolean(job.trigger);
+    const contact = message ? store.contactByUser(job.account_id, job.user_id) : null;
+    if (message && contact && now() - (contact.last_in_at ?? 0) > WINDOW_MS) {
+      store.markDone(job.comment_id, "failed", "window_closed");
+      return log("dm", { ...base, decision: "fail", reason: "window_closed" });
+    }
+    // A rule can hold several messages: one is drawn for each comment, by weight. Only a comment gets a public reply.
     const dm = pickVariant(rule.dmVariants, random);
-    const reply = pickVariant(rule.publicVariants, random);
-    if (config.dryRun) {
+    const reply = message ? null : pickVariant(rule.publicVariants, random);
+    if (config.dryRun || contact?.simulated) {
       store.markDone(job.comment_id, "dry_run");
       log("dm", { ...base, decision: "dry_run", would_send: dm && preview(rule, dm), would_reply: reply });
       return notify(job, account, true);
@@ -124,7 +166,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const text = withCountedLinks(job, rule, dm);
     let sent;
     try {
-      sent = await meta.privateReply(account.token, account.id, job.comment_id, text);
+      sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, text) : await meta.privateReply(account.token, account.id, job.comment_id, text);
     } catch (e) {
       return onError(job, base, e, account);
     }
@@ -263,7 +305,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (running) return;
     running = true;
     try {
-      const expired = store.expire(now() - REPLY_WINDOW_MS);
+      const expired = store.expire(now() - REPLY_WINDOW_MS, now() - WINDOW_MS);
       if (expired) log("queue", { decision: "expire", reason: "older_than_7_days", comments: expired });
       for (;;) {
         const stop = blocked();
@@ -295,6 +337,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
 
   return {
     ingest,
+    fromMessage,
     decide,
     preview,
     tick,
