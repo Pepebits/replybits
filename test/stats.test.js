@@ -42,14 +42,14 @@ test("figures: each change of a comment is counted once, in the same write, and 
   await deliver(app, commentPayload({ id: "c3", text: "hola", userId: "u1" })); // no automation
   const today = dayOf(app.clock.t);
   // dm_out: the private reply also starts a conversation in the inbox.
-  assert.deepEqual(s.statTotals({ from: today, to: today }), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1 });
+  assert.deepEqual(s.statTotals({ from: today, to: today }), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1, new_contact: 1 });
   assert.equal(s.people({ from: today, to: today }), 2);
   // Per automation: only its own; "no automation" is not one.
   assert.deepEqual(s.statRules({}).map((r) => [r.rule, r.metrics, r.people]), [["demo", { received: 2, matched: 2, sent: 1, failed: 1, dm_out: 1 }, 2]]);
   // Marking a finished comment again does not count it twice.
   s.markSent("c2", app.clock.t);
   s.markDone("c1", "failed", "again");
-  assert.deepEqual(s.statTotals({}), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1 });
+  assert.deepEqual(s.statTotals({}), { received: 3, matched: 2, sent: 1, failed: 1, dm_out: 1, new_contact: 1 });
   // A queued comment that runs out of time counts as expired, on the day it came in.
   s.insert({ commentId: "c4", userId: "u4", mediaId: null, accountId: ACCOUNT, text: "demo" }, "demo", "queued", app.clock.t - 8 * DAY);
   assert.equal(s.expire(app.clock.t - 7 * DAY), 1);
@@ -185,8 +185,8 @@ test("summary: tiles compare with the period before, with an arrow and words, an
   // "All" compares with nothing.
   assert.equal((await p.request("/panel?period=all")).text.includes("frente a"), false);
   // The chart: an image with a name and a description, and the same numbers as a table.
-  assert.match(home, /<svg class="chart-svg" viewBox="0 0 720 240" width="720" height="240" role="img" aria-labelledby="chart-home-title chart-home-desc"/);
-  assert.match(home, /<desc id="chart-home-desc">1 comentarios recibidos y 0 mensajes enviados/);
+  assert.match(home, /<svg class="chart-svg" viewBox="0 0 720 260" width="720" height="260" role="group" aria-labelledby="chart-home-title chart-home-desc"/);
+  assert.match(home, /<desc id="chart-home-desc">1 comentarios y mensajes recibidos y 0 mensajes enviados/);
   assert.match(home, /<details class="chart-data"><summary>Ver los datos en una tabla<\/summary>/);
   assert.equal(/style=/.test(home), false);
   // One trigger only: no breakdown by trigger. The service's state is a block of its own.

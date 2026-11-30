@@ -117,8 +117,10 @@ CREATE TABLE IF NOT EXISTS daily_stats (
   value      INTEGER NOT NULL,
   PRIMARY KEY (day, account_id, rule_id, rule, trigger, metric)
 ) WITHOUT ROWID;
--- Who commented, per day, as a keyed hash: distinct people over a period cannot be added up from daily counts. Kept
--- PEOPLE_DAYS days, never the Instagram id itself.
+-- Who did what, per day, as a keyed hash: distinct people over a period cannot be added up from daily counts. Kept
+-- PEOPLE_DAYS days, never the Instagram id itself. trigger says what they did: comment_keyword (commented), inbox
+-- (wrote a direct message), reached (got an automated private message), seen (a read receipt for one), linked (got
+-- one with counted links), clicked (opened one of those links).
 CREATE TABLE IF NOT EXISTS daily_people (
   day        TEXT NOT NULL,
   account_id TEXT NOT NULL DEFAULT '',
@@ -211,6 +213,8 @@ const ADDED = {
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
+  // The hashed person a counted link was made for, as daily_people keeps it.
+  links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
   sessions: { user_id: "INTEGER" },
   // theme: light | dark | auto, NULL meaning auto. lang: a panel language, NULL meaning the installation's.
@@ -239,8 +243,10 @@ export const PEOPLE_DAYS = 180;
 // a queued one, counted on the day the comment arrived. clicks: a counted link opened; clickers: opened for the first
 // time by its person. dm_in / dm_out: inbox messages received and sent (trigger "inbox"). opened: a message sent by
 // the account and seen, by a read receipt, on the day it was seen; only people who share read receipts send one, so
-// it is a lower bound.
-export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened"];
+// it is a lower bound. new_contact: someone wrote or was written to for the first time.
+export const STAT_METRICS = ["received", "matched", "repeat", "sent", "dry_run", "failed", "expired", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
+// What daily_people records, besides commenting (see the table).
+export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "linked", "clicked"];
 export const TRIGGERS = ["comment_keyword", "inbox"];
 // Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -363,8 +369,9 @@ export function openStore(path, { box = PLAIN } = {}) {
   const bump = (at, row, metric, n = 1, trigger = "comment_keyword") =>
     q(`INSERT INTO daily_stats (day, account_id, rule_id, rule, trigger, metric, value) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (day, account_id, rule_id, rule, trigger, metric) DO UPDATE SET value = value + excluded.value`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, metric, n);
-  const seen = (at, row, userId, trigger = "comment_keyword") =>
-    q(`INSERT OR IGNORE INTO daily_people (day, account_id, rule_id, rule, trigger, person) VALUES (?, ?, ?, ?, ?, ?)`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, personOf(userId));
+  const seenPerson = (at, row, person, trigger) =>
+    q(`INSERT OR IGNORE INTO daily_people (day, account_id, rule_id, rule, trigger, person) VALUES (?, ?, ?, ?, ?, ?)`).run(dayOf(at), row.account_id ?? "", row.rule_id ?? 0, row.rule ?? "", trigger, person);
+  const seen = (at, row, userId, trigger = "comment_keyword") => seenPerson(at, row, personOf(userId), trigger);
   // Every figure one comment row stands for. `people`: also who commented, when the day is still kept.
   const countComment = (row, { people = false } = {}) => {
     bump(row.created_at, row, "received");
@@ -387,13 +394,35 @@ export function openStore(path, { box = PLAIN } = {}) {
       db.prepare(`INSERT INTO settings (key, value) VALUES ('stats_backfilled', ?)`).run(String(now));
       return rows.length;
     });
+  // Once more, for what the inbox and the links still hold when the people of each step started being kept: who
+  // wrote, who was reached, who saw it, who clicked, and each contact's first day. Marked in the same transaction.
+  const backfillPeople = (now = Date.now()) =>
+    tx(() => {
+      if (setting("stats_backfilled_people") !== null) return 0;
+      const keep = dayOf(now - PEOPLE_DAYS * DAY);
+      let n = 0;
+      for (const m of db.prepare(`SELECT m.at, m.account_id, m.direction, m.source, m.status, m.rule_id, m.rule, m.seen_at, c.user_id FROM messages m JOIN contacts c ON c.id = m.contact_id`).all()) {
+        if (dayOf(m.at) < keep) continue;
+        const row = { account_id: m.account_id, rule_id: m.rule_id, rule: m.rule };
+        if (m.direction === "in") seen(m.at, { account_id: m.account_id }, m.user_id, "inbox");
+        else if (m.source === "automation" && m.status === "sent") {
+          seen(m.at, row, m.user_id, "reached");
+          if (m.seen_at) seen(m.seen_at, row, m.user_id, "seen");
+        }
+        n++;
+      }
+      for (const c of db.prepare(`SELECT account_id, first_at FROM contacts`).all()) bump(c.first_at, { account_id: c.account_id }, "new_contact", 1, "inbox");
+      db.prepare(`INSERT INTO settings (key, value) VALUES ('stats_backfilled_people', ?)`).run(String(now));
+      return n;
+    });
   // WHERE for the figures: days from..to (inclusive, YYYY-MM-DD; null for no bound), and one automation by its id.
-  const statWhere = ({ from = null, to = null, ruleId = null } = {}) => {
+  const statWhere = ({ from = null, to = null, ruleId = null, trigger = null } = {}, alias = "") => {
     const where = [];
     const args = [];
-    if (from) where.push("day >= ?"), args.push(from);
-    if (to) where.push("day <= ?"), args.push(to);
-    if (ruleId != null) where.push("rule_id = ?"), args.push(Number(ruleId));
+    if (from) where.push(`${alias}day >= ?`), args.push(from);
+    if (to) where.push(`${alias}day <= ?`), args.push(to);
+    if (ruleId != null) where.push(`${alias}rule_id = ?`), args.push(Number(ruleId));
+    if (trigger) where.push(`${alias}trigger = ?`), args.push(trigger);
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
   // An automation in the figures: by its id when it has one, else by its name.
@@ -416,16 +445,19 @@ export function openStore(path, { box = PLAIN } = {}) {
   const texts = box.sealer ? box.sealer("messages") : { seal: (v) => v, tryOpen: (v) => v };
   const messageRow = (m) => (m ? { ...m, text: m.text == null ? null : texts.tryOpen(m.text) } : null);
   // "all", "unanswered" (their last message is newer than the account's, and it is open) or "closed".
-  const inboxWhere = ({ q: text = "", filter = "all" } = {}) => {
+  // "window": unanswered and still inside the 24 hours in which a reply can go (`now` is the time to count from).
+  const inboxWhere = ({ q: text = "", filter = "all", now = Date.now() } = {}) => {
     const where = [];
     const args = [];
     if (filter === "unanswered") where.push("closed = 0 AND last_in_at IS NOT NULL AND last_in_at > COALESCE(last_out_at, 0)");
+    if (filter === "window") where.push("closed = 0 AND last_in_at > ? AND last_in_at > COALESCE(last_out_at, 0)"), args.push(now - WINDOW_MS);
     if (filter === "closed") where.push("closed = 1");
     if (text) where.push("username LIKE ? ESCAPE '\\'"), args.push(`%${String(text).replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`);
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", args };
   };
   // A contact, made the first time a person writes or is written to.
   const contactFor = (accountId, userId, at, { username = null, simulated = false } = {}) => {
+    if (!q(`SELECT 1 FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId))) bump(at, { account_id: accountId }, "new_contact", 1, "inbox");
     q(`INSERT INTO contacts (account_id, user_id, username, first_at, last_at, simulated) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (account_id, user_id) DO UPDATE SET username = COALESCE(excluded.username, username)`).run(String(accountId), String(userId), username, at, at, simulated ? 1 : 0);
     return q(`SELECT * FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
@@ -433,6 +465,7 @@ export function openStore(path, { box = PLAIN } = {}) {
   const outTrigger = (source) => (source === "automation" ? "comment_keyword" : "inbox");
 
   backfillStats();
+  backfillPeople();
 
   return {
     // ---------- inbox ----------
@@ -465,9 +498,12 @@ export function openStore(path, { box = PLAIN } = {}) {
           // A new message from the person opens the conversation again.
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_in_at = MAX(COALESCE(last_in_at, 0), ?), unread = unread + 1, closed = 0 WHERE id = ?`).run(m.at, m.at, c.id);
           bump(m.at, { account_id: m.accountId }, "dm_in", 1, "inbox");
+          seen(m.at, { account_id: m.accountId }, m.userId, "inbox");
         } else {
           q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_out_at = MAX(COALESCE(last_out_at, 0), ?) WHERE id = ?`).run(m.at, m.at, c.id);
           if (m.status !== "queued") bump(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, "dm_out", 1, outTrigger(m.source));
+          // An automated private message that went out: its person was reached by that automation.
+          if (m.source === "automation" && m.status === "sent") seen(m.at, { account_id: m.accountId, rule_id: m.ruleId, rule: m.rule }, m.userId, "reached");
         }
         return id;
       });
@@ -480,9 +516,12 @@ export function openStore(path, { box = PLAIN } = {}) {
         const c = q(`SELECT id FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
         if (!c) return 0;
         const upTo = mid ? q(`SELECT at FROM messages WHERE account_id = ? AND mid = ?`).get(String(accountId), String(mid))?.at : null;
-        const seen = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source`).all(at, c.id, upTo ?? at);
-        for (const m of seen) bump(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, "opened", 1, outTrigger(m.source));
-        return seen.length;
+        const marked = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source`).all(at, c.id, upTo ?? at);
+        for (const m of marked) {
+          bump(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, "opened", 1, outTrigger(m.source));
+          if (m.source === "automation") seen(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, userId, "seen");
+        }
+        return marked.length;
       });
     },
     contact: (id) => q(`SELECT * FROM contacts WHERE id = ?`).get(Number(id)) ?? null,
@@ -536,13 +575,21 @@ export function openStore(path, { box = PLAIN } = {}) {
         const echo = mid ? q(`SELECT id FROM messages WHERE account_id = ? AND mid = ? AND id != ?`).get(before.account_id, String(mid), Number(id)) : null;
         if (echo) q(`DELETE FROM messages WHERE id = ?`).run(echo.id);
         q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ? WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
-        if ((status === "sent" || status === "dry_run") && !echo) bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
+        // A simulated reply is counted apart from the real ones, as simulated private replies are.
+        if (status === "sent" && !echo) bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
+        if (status === "dry_run") bump(before.at, { account_id: before.account_id }, "dry_run", 1, "inbox");
         return true;
       });
     },
     // An automated private reply whose echo arrived first: the echo row becomes the automation's message.
     claimEcho: (accountId, mid, { ruleId = 0, rule = "" } = {}) =>
-      q(`UPDATE messages SET source = 'automation', rule_id = ?, rule = ? WHERE account_id = ? AND mid = ? AND direction = 'out'`).run(ruleId, rule, String(accountId), String(mid)).changes > 0,
+      tx(() => {
+        const row = q(`UPDATE messages SET source = 'automation', rule_id = ?, rule = ? WHERE account_id = ? AND mid = ? AND direction = 'out' RETURNING at, contact_id`).get(ruleId, rule, String(accountId), String(mid));
+        if (!row) return false;
+        const c = q(`SELECT user_id FROM contacts WHERE id = ?`).get(row.contact_id);
+        if (c) seen(row.at, { account_id: accountId, rule_id: ruleId, rule }, c.user_id, "reached");
+        return true;
+      }),
     replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ? WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
     queuedReplies: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
@@ -551,6 +598,7 @@ export function openStore(path, { box = PLAIN } = {}) {
 
     // ---------- figures (see daily_stats) ----------
     backfillStats,
+    backfillPeople,
     // { metric: total } over the days.
     statTotals(f = {}) {
       const { sql, args } = statWhere(f);
@@ -561,9 +609,10 @@ export function openStore(path, { box = PLAIN } = {}) {
       const { sql, args } = statWhere(f);
       return db.prepare(`SELECT day, metric, SUM(value) AS n FROM daily_stats ${sql} GROUP BY day, metric ORDER BY day`).all(...args);
     },
-    // Distinct people who commented over the days (only days still kept in daily_people count).
+    // Distinct people over the days (only days still kept in daily_people count). `f.trigger`: what they did (see
+    // daily_people); without it, who commented.
     people(f = {}) {
-      const { sql, args } = statWhere(f);
+      const { sql, args } = statWhere({ trigger: "comment_keyword", ...f });
       return db.prepare(`SELECT COUNT(DISTINCT person) AS n FROM daily_people ${sql}`).get(...args).n;
     },
     // Per automation: [{ key, ruleId, rule, metrics: {...}, people }], automations only (not "no automation").
@@ -575,8 +624,28 @@ export function openStore(path, { box = PLAIN } = {}) {
         if (!out.has(r.key)) out.set(r.key, { key: r.key, ruleId: r.rule_id, rule: r.rule, metrics: {}, people: 0 });
         out.get(r.key).metrics[r.metric] = r.n;
       }
-      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, COUNT(DISTINCT person) AS n FROM daily_people ${only} GROUP BY key`).all(...args)) if (out.has(r.key)) out.get(r.key).people = r.n;
+      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, COUNT(DISTINCT person) AS n FROM daily_people ${only} AND trigger = 'comment_keyword' GROUP BY key`).all(...args)) if (out.has(r.key)) out.get(r.key).people = r.n;
       return [...out.values()];
+    },
+    // People reached by an automation in the days who wrote a direct message to the account on that day or later.
+    repliedAfterReach(f = {}) {
+      const { sql, args } = statWhere({ ...f, trigger: "reached" }, "r.");
+      return db
+        .prepare(`SELECT COUNT(DISTINCT r.person) AS n FROM daily_people r ${sql} AND EXISTS (SELECT 1 FROM daily_people w WHERE w.trigger = 'inbox' AND w.person = r.person AND w.account_id = r.account_id AND w.day >= r.day)`)
+        .get(...args).n;
+    },
+    // [{ day, trigger, metric, n }] over the days.
+    statDaysBy(f = {}) {
+      const { sql, args } = statWhere(f);
+      return db.prepare(`SELECT day, trigger, metric, SUM(value) AS n FROM daily_stats ${sql} GROUP BY day, trigger, metric ORDER BY day`).all(...args);
+    },
+    // Per automation and trigger of people: { key: { trigger: n } }, for the table of automations.
+    peopleByRule(f = {}) {
+      const { sql, args } = statWhere(f);
+      const only = `${sql}${sql ? " AND" : " WHERE"} rule != ''`;
+      const out = {};
+      for (const r of db.prepare(`SELECT ${RULE_KEY} AS key, trigger, COUNT(DISTINCT person) AS n FROM daily_people ${only} GROUP BY key, trigger`).all(...args)) (out[r.key] ??= {})[r.trigger] = r.n;
+      return out;
     },
     // Per trigger: { trigger: { metric: total } }.
     statTriggers(f = {}) {
@@ -599,7 +668,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     linkCode(row, url, fresh, now, ttlMs) {
       const had = q(`SELECT code FROM links WHERE comment_id = ? AND url = ? AND expires_at > ?`).get(row.comment_id, url, now);
       if (had) return had.code;
-      q(`INSERT INTO links (code, url, rule_id, rule, account_id, comment_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(fresh, url, row.rule_id ?? 0, row.rule ?? "", row.account_id ?? null, row.comment_id, now, now + ttlMs);
+      q(`INSERT INTO links (code, url, rule_id, rule, account_id, comment_id, created_at, expires_at, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(fresh, url, row.rule_id ?? 0, row.rule ?? "", row.account_id ?? null, row.comment_id, now, now + ttlMs, row.user_id != null ? personOf(row.user_id) : null);
       return fresh;
     },
     // A link opened: its destination, or null when the code is unknown or expired. `count` false (a link preview
@@ -612,6 +681,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         q(`UPDATE links SET clicks = clicks + 1, first_click_at = COALESCE(first_click_at, ?) WHERE code = ?`).run(now, link.code);
         bump(now, link, "clicks");
         if (first) bump(now, link, "clickers");
+        if (first && link.person) seenPerson(now, link, link.person, "clicked");
         q(`INSERT INTO link_stats (day, rule_id, rule, url, clicks, clickers) VALUES (?, ?, ?, ?, 1, ?)
            ON CONFLICT (day, rule_id, rule, url) DO UPDATE SET clicks = clicks + 1, clickers = clickers + excluded.clickers`).run(dayOf(now), link.rule_id, link.rule, link.url, first ? 1 : 0);
       });
@@ -660,11 +730,14 @@ export function openStore(path, { box = PLAIN } = {}) {
       accountId === null ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'queued' AND account_id = ?`).get(accountId).n,
     // What came of a queued comment, counted with the change. Only a change from "queued" counts, so nothing is
     // counted twice.
-    markSent: (id, now) =>
+    // `linked`: the message carried counted links; its person counts as having got one.
+    markSent: (id, now, { linked = false } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL WHERE comment_id = ?`).run(now, id);
-        if (before?.status === "queued") bump(before.created_at, before, "sent");
+        if (before?.status !== "queued") return;
+        bump(before.created_at, before, "sent");
+        if (linked) seen(now, before, before.user_id, "linked");
       }),
     markDone: (id, status, error = null) =>
       tx(() => {

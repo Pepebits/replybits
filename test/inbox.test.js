@@ -139,7 +139,8 @@ test("inbox: read receipts count each message seen once, as a lower bound, and p
   const today = dayOf(p.app.clock.t);
   assert.equal(p.app.store.statTotals({ from: today }).opened, 1);
   const home = (await p.request("/panel")).text;
-  assert.match(home, /<dt>Mensajes vistos, al menos<\/dt><dd><span class="num">1<\/span><span class="hint">solo avisa quien tiene activadas las confirmaciones de lectura<\/span>/);
+  assert.match(home, /<span class="funnel-label">Lo vieron, al menos<\/span>\n<span class="funnel-value"><strong>1<\/strong> <span class="muted">100\s%<\/span><\/span>/);
+  assert.ok(home.includes("solo avisa quien tiene activadas las confirmaciones de lectura"));
 });
 
 test("inbox: usernames are asked for after the webhook, never during it", async (t) => {

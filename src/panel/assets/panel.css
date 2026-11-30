@@ -49,6 +49,8 @@
   --ok-text: #006b65;
   /* Sign out on the menu, which is dark in both themes: a light red that reads on ink (7:1). */
   --sidebar-danger: #ff8f85; --sidebar-danger-bg: #3a1014;
+  /* The fold handle: the brand's electric red with ink dots (4.9:1) and an ink border, in both themes. */
+  --handle-border: #1c1b1b; --handle-dot: #1c1b1b;
   --chart-received: #555252; --chart-sent: #00756f; --chart-dry: #8a6d00;
   --disabled-bg: #e6e1e1;   --disabled-fg: #5c5a5a; --disabled-border: #a29c9a;
 
@@ -139,8 +141,29 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
   display: flex; flex-direction: column; gap: 16px; padding: 16px;
 }
 /* The top of the menu: the brand, and a quiet icon button that folds the menu to its icons. */
-.side-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 16px; border-bottom: 2px solid var(--sidebar-line); }
-.side-top form { margin: 0; }
+.side-top { display: flex; align-items: center; gap: 8px; padding-bottom: 16px; border-bottom: 2px solid var(--sidebar-line); }
+
+/* The handle that folds the menu: a slim red tab with three dots, on the border between the menu and the page, level
+   with the page's title. The button is a 44 px square (the target); the tab is drawn inside it. It stays in sight
+   while the page scrolls, and is not on a phone, where the menu does not fold. */
+.fold-anchor { position: sticky; top: 0; z-index: 45; height: 0; }
+.fold-anchor form { margin: 0; }
+.fold-handle {
+  position: absolute; left: -22px; top: 17px; width: 44px; height: 44px; padding: 0; margin: 0;
+  border: 0; background: transparent; cursor: pointer;
+}
+.fold-handle::before {
+  content: ""; position: absolute; left: 14px; top: 2px; width: 16px; height: 40px; box-sizing: border-box;
+  border: 2px solid var(--handle-border); background:
+    radial-gradient(circle, var(--handle-dot) 0 2px, transparent 2.5px) center 11px / 6px 6px no-repeat,
+    radial-gradient(circle, var(--handle-dot) 0 2px, transparent 2.5px) center 17px / 6px 6px no-repeat,
+    radial-gradient(circle, var(--handle-dot) 0 2px, transparent 2.5px) center 23px / 6px 6px no-repeat,
+    var(--live);
+}
+.fold-handle:hover::before { box-shadow: 2px 2px 0 var(--handle-border); }
+/* Its words below it, starting at the border, clear of the page's title. */
+.fold-handle .btn-label { right: auto; left: 22px; top: 100%; translate: none; width: max-content; border: 0; border-top: 28px solid transparent; }
+@media (max-width: 900px) { .fold-anchor { display: none; } }
 .brand { text-decoration: none; color: inherit; display: flex; align-items: center; gap: 10px; padding: 4px; min-width: 0; }
 .brand img { display: block; flex: none; border: 1px solid var(--sidebar-line); }
 .brand-name { font: 800 1.3rem/1 var(--font-head); display: block; letter-spacing: -0.02em; }
@@ -187,7 +210,6 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 @media (min-width: 901px) {
   .shell.folded { grid-template-columns: 80px minmax(0, 1fr); }
   .folded .side { overflow: visible; padding-inline: 16px; z-index: 40; }   /* tooltips over the page and its foot */
-  .folded .side-top { flex-direction: column; gap: 10px; }
   .folded .side :is(nav a, .whoami, .brand) { position: relative; justify-content: center; padding-inline: 0; }
   .folded .side-foot { flex-direction: column; }
   .folded .whoami { flex: none; width: 44px; padding: 2px 0; }
@@ -209,9 +231,15 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 main { flex: 1 0 auto; }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 20px var(--pad); background: var(--card); border-bottom: 2px solid var(--border); }
 .topbar .meta { display: flex; flex-wrap: wrap; gap: 10px; }
+.topbar h1 { margin-right: auto; }
+/* What governs the whole page (the period of its figures) sits in its title row. */
+.topbar-actions { display: flex; align-items: center; min-width: 0; max-width: 100%; }
+.topbar-actions .tabs { min-width: 0; }
+.topbar-actions .tabs ul { margin: -8px; padding: 8px; }
 /* Every card and table spans the same column; forms keep their fields to --measure inside it. */
-.content { padding: 24px var(--pad) 48px; display: grid; gap: 32px; align-content: start; max-width: 80rem; }
+.content { padding: 24px var(--pad) 48px; display: grid; gap: 32px; align-content: start; max-width: 80rem; container: page / inline-size; }
 .content > section { display: grid; gap: 14px; }
+.content > * { min-width: 0; }   /* a wide table scrolls in its own box, never the page */
 /* The Pepebits signature. On a desk tall enough it stays at the foot of the window, so it is always in sight. */
 .foot {
   margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 20px;
@@ -322,9 +350,46 @@ main { flex: 1 0 auto; }
 .chart-svg { display: block; width: 100%; min-width: 560px; height: auto; }
 .chart-grid { stroke: var(--line); stroke-width: 1; }
 .chart-axis { fill: var(--muted); font: 600 13px var(--font-mono); }
-.chart-received { fill: var(--chart-received); background-color: var(--chart-received); }
-.chart-sent { fill: var(--chart-sent); background-color: var(--chart-sent); }
-.chart-dry-run { fill: var(--chart-dry); background-color: var(--chart-dry); }
+.chart-received { fill: var(--chart-received); stroke: var(--chart-received); background-color: var(--chart-received); }
+.chart-sent { fill: var(--chart-sent); stroke: var(--chart-sent); background-color: var(--chart-sent); }
+.chart-dry-run { fill: var(--chart-dry); stroke: var(--chart-dry); background-color: var(--chart-dry); }
+/* Three lines told apart by their pattern too: received solid over a soft area, sent thicker, simulated dashed. */
+.chart-line { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-line.chart-sent { stroke-width: 3.5; }
+.chart-line.chart-dry-run { stroke-dasharray: 6 5; }
+.chart-area { fill: var(--chart-received); fill-opacity: 0.14; stroke: none; }
+/* A day: a column that takes the pointer and the focus, with a cursor, the day's points and its numbers. */
+.chart-hit { fill: transparent; stroke: none; }
+.chart-day { outline: none; cursor: default; }
+.chart-day :is(.chart-cursor, .chart-dot, .chart-tip) { visibility: hidden; }
+.chart-day:is(:hover, :focus) :is(.chart-cursor, .chart-dot, .chart-tip) { visibility: visible; }
+.chart-day:focus-visible .chart-hit { stroke: var(--focus); stroke-width: 3; }
+.chart-cursor { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-dot { stroke: var(--card); stroke-width: 2; }
+.chart-tip-box { fill: var(--text); stroke: var(--border); stroke-width: 2; }
+.chart-tip-text { fill: var(--bg); font: 600 13px var(--font-body); }
+.chart-tip-day { font-weight: 800; }
+.chart-card { gap: 12px; }
+.chart-card .chart { border: 0; box-shadow: none; padding: 0; }
+/* Bars of a share, always with their count and percentage written next to them. */
+.funnel-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.funnel-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; }
+.funnel-label { font-weight: 700; }
+.funnel-value { font-variant-numeric: tabular-nums; }
+.bar { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
+.bar-track { fill: var(--surface); stroke: var(--border); stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+.bar-fill { fill: var(--chart-sent); }
+.funnel-note { grid-column: 1 / -1; }
+/* Two cards side by side where there is room, the same height. */
+.dash-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); gap: 32px; align-items: stretch; }
+.dash-pair > .card { align-content: start; }
+.overview { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-weight: 600; }
+.overview a { display: inline-flex; align-items: center; min-height: 44px; }
+.compare-note { margin-bottom: -6px; }
+/* The tiles: four, two or one in a row, so eight never leave one alone. */
+.stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container page (inline-size < 60rem) { .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container page (inline-size < 30rem) { .stats-grid { grid-template-columns: minmax(0, 1fr); } }
 .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 0.875rem; font-weight: 600; }
 .legend li { display: inline-flex; align-items: center; gap: 8px; }
 .swatch { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); }
@@ -374,13 +439,16 @@ main { flex: 1 0 auto; }
 .live a { margin-left: 4px; }
 
 /* ---------- tables ---------- */
-.table-wrap { container: table / inline-size; overflow: auto; background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); }
+.table-wrap { position: relative; container: table / inline-size; overflow: auto; background: var(--card); border: 2px solid var(--border); box-shadow: var(--shadow); }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 10px 14px; border-bottom: 2px solid var(--border); vertical-align: top; }
 thead th { background: var(--surface); font: 700 0.75rem/1.2 var(--font-mono); text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; vertical-align: middle; }
 tbody th { font-weight: 700; }
 tbody th a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; margin-block: -10px; }
 tbody tr:last-child > * { border-bottom: 0; }
+/* The row under the pointer or holding the focus: a band and a bar at its edge. */
+tbody tr:is(:hover, :focus-within) > * { background: var(--surface); }
+tbody tr:is(:hover, :focus-within) > :first-child { box-shadow: inset 4px 0 0 var(--border); }
 td.mono { font-family: var(--font-mono); font-size: 0.82rem; }
 td.text { min-width: 10rem; max-width: 28rem; overflow-wrap: anywhere; }
 td.cell-actions { width: 1%; }
@@ -577,9 +645,18 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .switch[aria-checked="true"] .switch-thumb { background: HighlightText; }
   .card-danger, dialog.ask { border-style: double; border-width: 4px; }
   /* The chart keeps three series apart with system colours; its legend keeps them too. */
-  .chart-received { fill: CanvasText; background-color: CanvasText; }
-  .chart-sent { fill: Highlight; background-color: Highlight; }
-  .chart-dry-run { fill: LinkText; background-color: LinkText; }
+  .chart-received { fill: CanvasText; stroke: CanvasText; background-color: CanvasText; }
+  .chart-sent { fill: Highlight; stroke: Highlight; background-color: Highlight; }
+  .chart-dry-run { fill: LinkText; stroke: LinkText; background-color: LinkText; }
+  .chart-line { fill: none; }
+  .chart-area { fill: none; }
+  .chart-tip-box { fill: Canvas; stroke: CanvasText; }
+  .chart-tip-text { fill: CanvasText; }
+  .chart-day:focus-visible .chart-hit { stroke: Highlight; }
+  .bar-track { fill: Canvas; stroke: CanvasText; }
+  .bar-fill { fill: Highlight; }
+  .fold-handle::before { forced-color-adjust: none; border-color: ButtonText; background: radial-gradient(circle, ButtonFace 0 2px, transparent 2.5px) center 11px / 6px 6px no-repeat, radial-gradient(circle, ButtonFace 0 2px, transparent 2.5px) center 17px / 6px 6px no-repeat, radial-gradient(circle, ButtonFace 0 2px, transparent 2.5px) center 23px / 6px 6px no-repeat, ButtonText; }
+  tbody tr:is(:hover, :focus-within) > :first-child { box-shadow: none; border-left: 4px solid Highlight; }
   .swatch { forced-color-adjust: none; border-color: CanvasText; }
   .chart-grid { stroke: GrayText; }
   .chart-axis { fill: CanvasText; }

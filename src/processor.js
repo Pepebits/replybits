@@ -132,7 +132,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     // the message again.
     hold.strikes = 0;
     try {
-      store.markSent(job.comment_id, now());
+      // A message whose links were rewritten counts its person as having got a counted link.
+      store.markSent(job.comment_id, now(), { linked: text !== dm });
     } catch (e) {
       unrecordedDm.add(job.comment_id);
       log("dm", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });

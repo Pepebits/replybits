@@ -171,9 +171,10 @@ test("menu: the fold button keeps its name, says its state, works without script
   await p.login();
   const open = (await p.request("/panel/log?page=1")).text;
   assert.match(open, /<div class="shell">/);
-  // At the top, next to the brand: an icon button named for what it does.
-  assert.match(open, /<div class="side-top">\n<a class="brand"[^\n]*\n<form method="post" action="\/panel\/account\/sidebar" class="fold">/);
-  assert.match(open, /<input type="hidden" name="nav" value="folded"><input type="hidden" name="back" value="\/panel\/log\?page=1"><button type="submit" class="side-icon side-toggle btn-icon" aria-expanded="true" aria-controls="side-nav"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="btn-label">Plegar el menú<\/span><\/button>/);
+  // A handle on the menu's edge, at the top of the page: named for what it does.
+  assert.match(open, /<div class="side-top">\n<a class="brand"[^\n]*\n<\/div>/);
+  assert.match(open, /<div class="main">\n<div class="fold-anchor"><form method="post" action="\/panel\/account\/sidebar" class="fold">/);
+  assert.match(open, /<input type="hidden" name="nav" value="folded"><input type="hidden" name="back" value="\/panel\/log\?page=1"><button type="submit" class="fold-handle btn-icon" aria-expanded="true" aria-controls="side-nav"><span class="btn-label">Plegar el menú<\/span><\/button>/);
   const fold = await p.post("/panel/account/sidebar", { nav: "folded", back: "/panel/log?page=1" });
   assert.equal(fold.location, "/panel/log?page=1");
   assert.match(fold.headers.getSetCookie()[0], /^replybits-nav=folded; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Lax$/);

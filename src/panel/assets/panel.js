@@ -62,6 +62,24 @@
     if (!document.hidden) start();
   }
 
+  // The chart's days: without this script each one is a stop for the Tab key; with it they are one stop, and the
+  // arrow keys (Home, End too) move from day to day. Each shows its numbers on focus, by CSS.
+  for (const days of document.querySelectorAll("[data-chart-days]")) {
+    const all = [...days.querySelectorAll(".chart-day")];
+    if (!all.length) continue;
+    all.forEach((d, i) => d.setAttribute("tabindex", i === all.length - 1 ? "0" : "-1"));
+    days.addEventListener("keydown", (e) => {
+      const i = all.indexOf(document.activeElement);
+      if (i < 0 || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: all.length - 1 }[e.key];
+      if (to === undefined || to < 0 || to >= all.length) return;
+      e.preventDefault();
+      all[i].setAttribute("tabindex", "-1");
+      all[to].setAttribute("tabindex", "0");
+      all[to].focus();
+    });
+  }
+
   // Dates arrive in UTC: show them in the reader's own time zone.
   const fmt = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
   for (const el of document.querySelectorAll("time[datetime]")) {

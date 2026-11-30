@@ -103,7 +103,8 @@ const NAV_HREF = { ...Object.fromEntries(NAV.map(([key, path]) => [key, BASE + p
 // The theme and whether the menu is folded come with the request (requestContext), as the language does: the page
 // is sent already in them, with no script.
 // `unread`: open conversations with something not read yet, a number next to the inbox in the menu.
-function page({ title, subtitle = null, body, before = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false }) {
+// `actions`: controls for the whole page, in its header row (the period of the figures).
+function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false }) {
   const ctx = requestContext();
   const theme = THEMES.includes(ctx.theme) ? ctx.theme : "auto";
   const menu = Boolean(csrf) && !bare;
@@ -134,11 +135,6 @@ function page({ title, subtitle = null, body, before = "", nav = null, csrf = nu
 <header class="side">
 <div class="side-top">
 <a class="brand" href="${BASE}"><img src="${BASE}/assets/icon.svg" width="40" height="40" alt=""><span class="side-label"><strong class="brand-name">${t.brand}</strong><span class="brand-tag">${t.tagline}</span></span></a>
-${
-  menu
-    ? html`<form method="post" action="${BASE}/account/sidebar" class="fold">${csrfField(csrf)}<input type="hidden" name="nav" value="${folded ? "open" : "folded"}"><input type="hidden" name="back" value="${back}"><button type="submit" class="side-icon side-toggle btn-icon" aria-expanded="${folded ? "false" : "true"}" aria-controls="side-nav">${icon(folded ? "sidebarOpen" : "sidebarFold")}<span class="btn-label">${folded ? t.nav.expand : t.nav.collapse}</span></button></form>`
-    : ""
-}
 </div>
 ${
   menu
@@ -153,8 +149,13 @@ ${me ? html`<a class="whoami" href="${BASE}/account"${current("account")}><span 
 }
 </header>
 <div class="main">
+${
+  menu
+    ? html`<div class="fold-anchor"><form method="post" action="${BASE}/account/sidebar" class="fold">${csrfField(csrf)}<input type="hidden" name="nav" value="${folded ? "open" : "folded"}"><input type="hidden" name="back" value="${back}"><button type="submit" class="fold-handle btn-icon" aria-expanded="${folded ? "false" : "true"}" aria-controls="side-nav"><span class="btn-label">${folded ? t.nav.expand : t.nav.collapse}</span></button></form></div>`
+    : ""
+}
 <main id="main">
-<div class="topbar"><h1>${title}</h1>${menu ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
+<div class="topbar"><h1>${title}</h1>${actions ? html`<div class="topbar-actions">${actions}</div>` : ""}${menu ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
 <div class="content">
 ${before}
 ${dryRun && menu ? html`<p class="notice notice-warn">${admin ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
@@ -606,22 +607,41 @@ function delta(d, period, { worse = false } = {}) {
 // One figure: its name, the number, what it is, and how it compares.
 const figure = (label, value, hint, d, period, { kind = "", worse = false } = {}) =>
   html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${value}</span><span class="hint">${hint}</span>${delta(d, period, { worse })}</dd></div>`;
+const rate = (v) => (v == null ? "—" : pct(v));
 
-// The tiles of a page of figures. `rule`: one automation's.
-function figureTiles(f, { rule = false, clicks = false } = {}) {
+// Why the click rate has no number: no automation counts clicks, or nobody got a counted link in the period.
+const clickRateHint = (v, countsClicks) => (v != null ? t.stats.clickRateHint : countsClicks ? t.stats.clickRateNone : t.stats.clickRateOff);
+
+// The eight tiles of a page of figures, in a grid of four, two or one columns: never one left on its own. `rule`: one
+// automation's.
+function figureTiles(f, { rule = false, countsClicks = false } = {}) {
   const s = t.stats;
   const T = f.tiles;
   const p = f.period;
-  const peopleHint = p === "all" ? fill(s.peopleAll, { days: PEOPLE_DAYS }) : s.peopleHint;
-  return html`<dl class="stats">
-${figure(rule ? s.receivedRule : s.received, num(T.received.value), rule ? s.receivedRuleHint : s.receivedHint, T.received.delta, p)}
-${figure(s.people, num(T.people.value), peopleHint, T.people.delta, p)}
-${figure(s.sent, num(T.sent.value), T.dryRun ? fill(s.sentDry, { n: num(T.dryRun) }) : s.sentHint, T.sent.delta, p, { kind: "stat-sent" })}
-${figure(s.rate, T.rate.value == null ? "—" : pct(T.rate.value), T.rate.value == null ? s.rateNone : s.rateHint, T.rate.delta, p)}
-${figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true })}
-${T.opened.value ? figure(s.opened, num(T.opened.value), s.openedHint, T.opened.delta, p) : ""}
-${clicks ? html`${figure(s.clicks, num(T.clicks.value), s.clicksHint, T.clicks.delta, p)}${figure(s.clickers, num(T.clickers.value), s.clickersHint, T.clickers.delta, p)}` : ""}
-</dl>`;
+  const peopleHint = (hint) => (p === "all" ? `${hint} ${fill(s.peopleAll, { days: PEOPLE_DAYS })}` : hint);
+  const tiles = rule
+    ? [
+        figure(s.runs, num(T.comments.value), s.runsHint, T.comments.delta, p),
+        figure(s.reach, num(T.reach.value), peopleHint(s.reachHint), T.reach.delta, p),
+        figure(s.sent, num(T.sent.value), T.dryRun ? fill(s.sentDry, { n: num(T.dryRun) }) : s.sentHint, T.sent.delta, p, { kind: "stat-sent" }),
+        figure(s.seen, num(T.seen.value), s.seenHint, T.seen.delta, p),
+        figure(s.replyRate, rate(T.replyRate.value), T.replyRate.value == null ? s.replyRateNone : s.replyRateHint, T.replyRate.delta, p),
+        figure(s.clickRate, rate(T.clickRate.value), clickRateHint(T.clickRate.value, countsClicks), T.clickRate.delta, p),
+        figure(s.clickers, num(T.clickers.value), s.clickersHint, T.clickers.delta, p),
+        figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true }),
+      ]
+    : [
+        figure(s.messages, num(T.messages.value), s.messagesHint, T.messages.delta, p),
+        figure(s.writers, num(T.writers.value), peopleHint(s.writersHint), T.writers.delta, p),
+        figure(s.newContacts, num(T.newContacts.value), s.newContactsHint, T.newContacts.delta, p),
+        figure(s.comments, num(T.comments.value), s.commentsHint, T.comments.delta, p),
+        figure(s.reach, num(T.reach.value), peopleHint(s.reachHint), T.reach.delta, p),
+        figure(s.replyRate, rate(T.replyRate.value), T.replyRate.value == null ? s.replyRateNone : s.replyRateHint, T.replyRate.delta, p),
+        figure(s.clickRate, rate(T.clickRate.value), clickRateHint(T.clickRate.value, countsClicks), T.clickRate.delta, p),
+        figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true }),
+      ];
+  return html`${p === "all" ? "" : html`<p class="hint compare-note">${fill(s.compareNote, { n: Number(p) })}</p>`}
+<dl class="stats stats-grid">${tiles}</dl>`;
 }
 
 // A round top for the chart's scale: 1, 2 or 5 times a power of ten.
@@ -631,57 +651,129 @@ const niceMax = (v) => {
   return [1, 2, 5, 10].map((m) => m * p).find((m) => m >= v);
 };
 
-// Comments in and messages out, per day (or week), as an SVG drawn here, with the same numbers as a table. Colours
-// come from classes, so the stylesheet gives each theme and forced colours their own.
+// Messages in and out per day (or week) as lines drawn here, with the same numbers as a table. Each day is a column
+// that takes the pointer and the keyboard focus and then shows its numbers: CSS alone shows it, so it works without
+// the page's script, which only makes the days one stop for the Tab key (arrows move between them). Colours come from
+// classes, so each theme and forced colours give their own.
 function chart(f, id) {
   const s = t.stats;
   const { list, size } = f.chart;
   const series = ["received", "sent", ...(list.some((b) => b.dry_run) ? ["dry_run"] : [])];
   const W = 720;
-  const H = 240;
+  const H = 260;
   const L = 48;
-  const R = 8;
-  const TOP = 12;
-  const B = 28;
+  const R = 12;
+  const TOP = 14;
+  const B = 30;
   const plotW = W - L - R;
   const plotH = H - TOP - B;
   const max = niceMax(Math.max(0, ...list.flatMap((b) => series.map((k) => b[k]))));
-  const y = (v) => TOP + plotH - (v / max) * plotH;
-  const slot = plotW / list.length;
-  const bar = Math.max(1, (slot * 0.8) / series.length);
   const r1 = (v) => Math.round(v * 10) / 10;
+  const y = (v) => r1(TOP + plotH - (v / max) * plotH);
+  const slot = plotW / list.length;
+  const x = (i) => r1(L + i * slot + slot / 2);
+  const base = TOP + plotH;
   const totals = Object.fromEntries(series.map((k) => [k, list.reduce((a, b) => a + b[k], 0)]));
-  const ticks = [0, max / 2, max];
+  const ticks = [0, max / 4, max / 2, (3 * max) / 4, max];
   const labelAt = [...new Set([0, Math.floor((list.length - 1) / 2), list.length - 1])];
   const title = size === 1 ? s.chart.byDay : s.chart.byWeek;
   const desc = fill(s.chart.desc, { received: num(totals.received), sent: num(totals.sent), from: longDay(list[0].from), to: longDay(list.at(-1).to) }) + (totals.dry_run ? ` ${fill(s.chart.descDry, { n: num(totals.dry_run) })}` : "");
-  const svg = html`<svg class="chart-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="${id}-title ${id}-desc" xmlns="http://www.w3.org/2000/svg">
+  const points = (k) => list.map((b, i) => `${x(i)},${y(b[k])}`).join(" ");
+  const area = `${x(0)},${base} ${points("received")} ${x(list.length - 1)},${base}`;
+  const dayWords = (b) => (size === 1 ? longDay(b.from) : fill(s.chart.weekOf, { day: longDay(b.from) }));
+  // The numbers of one day, beside its column: to the right, or to the left near the right edge.
+  const tip = (b, i) => {
+    const lines = [dayWords(b), ...series.map((k) => `${s.chart[k]}: ${num(b[k])}`)];
+    const w = 170;
+    const h = 16 + lines.length * 18;
+    const tx = x(i) + 10 + w > W ? x(i) - 10 - w : x(i) + 10;
+    return html`<g class="chart-tip"><rect class="chart-tip-box" x="${r1(tx)}" y="${TOP}" width="${w}" height="${h}"/>${lines.map(
+      (line, j) => html`<text class="chart-tip-text${j === 0 ? " chart-tip-day" : ""}" x="${r1(tx + 10)}" y="${TOP + 22 + j * 18}">${line}</text>`,
+    )}</g>`;
+  };
+  const dayLabel = (b) => `${dayWords(b)}: ${series.map((k) => `${num(b[k])} ${s.chart[`${k}Word`]}`).join(", ")}`;
+  const svg = html`<svg class="chart-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-labelledby="${id}-title ${id}-desc" xmlns="http://www.w3.org/2000/svg">
 <title id="${id}-title">${title}</title>
 <desc id="${id}-desc">${desc}</desc>
-${ticks.map((v) => html`<line class="chart-grid" x1="${L}" x2="${W - R}" y1="${r1(y(v))}" y2="${r1(y(v))}"/><text class="chart-axis" x="${L - 6}" y="${r1(y(v)) + 4}" text-anchor="end">${num(v)}</text>`)}
-${list.map((b, i) =>
-  series.map((k, j) => (b[k] ? html`<rect class="chart-bar chart-${k.replace("_", "-")}" x="${r1(L + i * slot + slot * 0.1 + j * bar)}" y="${r1(y(b[k]))}" width="${r1(bar)}" height="${r1(TOP + plotH - y(b[k]))}"/>` : "")),
-)}
-${labelAt.map((i) => html`<text class="chart-axis" x="${r1(L + i * slot + slot / 2)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === list.length - 1 ? "end" : "middle"}">${shortDay(list[i].from)}</text>`)}
+${ticks.map((v) => html`<line class="chart-grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="chart-axis" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${num(Math.round(v))}</text>`)}
+<polygon class="chart-area" points="${area}"/>
+${series.map((k) => html`<polyline class="chart-line chart-${k.replace("_", "-")}" points="${points(k)}"/>`)}
+${labelAt.map((i) => html`<text class="chart-axis" x="${x(i)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === list.length - 1 ? "end" : "middle"}">${shortDay(list[i].from)}</text>`)}
+<g class="chart-days" data-chart-days>${list.map(
+    (b, i) => html`<g class="chart-day" tabindex="0" role="img" aria-label="${dayLabel(b)}"><rect class="chart-hit" x="${r1(L + i * slot)}" y="${TOP}" width="${r1(slot)}" height="${plotH}"/><line class="chart-cursor" x1="${x(i)}" x2="${x(i)}" y1="${TOP}" y2="${base}"/>${series.map(
+      (k) => html`<circle class="chart-dot chart-${k.replace("_", "-")}" cx="${x(i)}" cy="${y(b[k])}" r="4"/>`,
+    )}${tip(b, i)}</g>`,
+  )}</g>
 </svg>`;
-  const legend = html`<ul class="legend">${series.map((k) => html`<li><span class="swatch chart-${k.replace("_", "-")}" aria-hidden="true"></span>${s.chart[k]}</li>`)}</ul>`;
+  const legend = html`<ul class="legend">${series.map((k) => html`<li><span class="swatch chart-${k.replace("_", "-")}" aria-hidden="true"></span>${s.chart[k]} <strong>${num(totals[k])}</strong></li>`)}</ul>`;
   const table = dataTable({
     id: `${id}-cap`,
     caption: title,
     cols: [size === 1 ? s.chart.day : s.chart.week, ...series.map((k) => s.chart[k])],
     rows: [...list].reverse().map((b) => [cell(longDay(b.from), "nowrap", true), ...series.map((k) => cell(num(b[k])))]),
   });
-  return html`<figure class="chart">
-<div class="chart-box" tabindex="0" role="region" aria-label="${title}">${svg}</div>
+  return html`<section class="card chart-card" aria-labelledby="${id}-h">
+<h2 id="${id}-h" class="with-icon">${titled("chart", title)}</h2>
+<p class="hint">${s.chart.note}</p>
+<figure class="chart">
+<div class="chart-box">${svg}</div>
 <figcaption>${legend}</figcaption>
 </figure>
-<details class="chart-data"><summary>${s.chart.table}</summary>${table}</details>`;
+<details class="chart-data"><summary>${s.chart.table}</summary>${table}</details>
+</section>`;
+}
+
+// A bar of `part` out of `whole`, drawn and said: the count and the share are always written beside it.
+const bar = (part, whole) => {
+  const w = whole > 0 ? Math.max(part > 0 ? 1 : 0, Math.round((part / whole) * 1000) / 10) : 0;
+  return html`<svg class="bar" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-track" x="0" y="0" width="100" height="10"/><rect class="bar-fill" x="0" y="0" width="${w}" height="10"/></svg>`;
+};
+
+// What people did with the automated messages: got one, saw it (at least), opened a link, wrote back.
+function funnel(f, { countsClicks }) {
+  const s = t.stats.funnel;
+  const x = f.funnel;
+  const row = (label, n, whole, note) => html`<li class="funnel-row">
+<span class="funnel-label">${label}</span>
+<span class="funnel-value"><strong>${num(n)}</strong> <span class="muted">${whole > 0 ? pct(n / whole) : "—"}</span></span>
+${bar(n, whole)}
+${note ? html`<span class="hint funnel-note">${note}</span>` : ""}
+</li>`;
+  return html`<section class="card funnel" aria-labelledby="h-funnel">
+<h2 id="h-funnel" class="with-icon">${titled("account", s.title)}</h2>
+${
+  x.reached
+    ? html`<ol class="funnel-rows">
+${row(s.reached, x.reached, x.reached, s.reachedNote)}
+${row(s.seen, x.seen, x.reached, s.seenNote)}
+${row(s.clicked, x.clicked, x.linked, x.linked ? fill(s.clickedNote, { n: num(x.linked) }) : countsClicks ? s.clickedNone : s.clickedOff)}
+${row(s.replied, x.replied, x.reached, s.repliedNote)}
+</ol>`
+    : html`<p class="empty">${s.none}</p>`
+}
+</section>`;
+}
+
+// What set the automations off, as bars: only "comment with a keyword" today.
+function triggerCard(triggers) {
+  const s = t.stats.triggers;
+  const list = Object.entries(triggers).filter(([, n]) => n > 0);
+  if (!list.length) return "";
+  const total = list.reduce((a, [, n]) => a + n, 0);
+  return html`<section class="card" aria-labelledby="h-triggers">
+<h2 id="h-triggers" class="with-icon">${titled("rules", s.title)}</h2>
+<ol class="funnel-rows">${list.map(
+    ([k, n]) => html`<li class="funnel-row"><span class="funnel-label">${Object.hasOwn(s.names, k) ? s.names[k] : k}</span><span class="funnel-value"><strong>${num(n)}</strong> <span class="muted">${pct(n / total)}</span></span>${bar(n, total)}</li>`,
+  )}</ol>
+<p class="hint">${s.note}</p>
+</section>`;
 }
 
 // The days a period covers, said in words.
 const rangeLine = (f) => fill(t.stats.range, { from: longDay(f.range.current.from), to: longDay(f.range.current.to) });
+const plural = (n, one, many) => fill(Number(n) === 1 ? one : many, { n: num(n) });
 
-export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, health, accounts, recent }) {
+export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, health, accounts, recent }) {
   const s = t.stats;
   const admin = me?.role === "admin";
   // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
@@ -695,52 +787,49 @@ ${
       )}</ul>`
     : html`<p class="empty">${t.home.noAccounts} <a href="${BASE}/accounts#connect">${t.home.connect}</a></p>`
 }`;
-  const clicks = Boolean(f.tiles.clicks.value || top.some((r) => r.metrics.clicks));
   const ruleLink = (r) => (r.current ? html`<a href="${BASE}/automations/${r.current.id}">${r.current.name}</a>` : html`${r.rule} <span class="muted">${s.top.gone}</span>`);
   const topTable = top.length
     ? dataTable({
         id: "cap-top",
         caption: s.top.caption,
-        cols: [s.top.name, s.top.received, s.top.people, s.top.sent, s.top.failed, ...(clicks ? [s.top.clicks] : [])],
+        cols: [s.top.name, s.top.reached, s.top.sent, s.top.seen, s.top.clicked, s.top.clickRate],
         rows: top.map((r) => [
           cell(ruleLink(r), "", true),
-          cell(num((r.metrics.matched ?? 0) + (r.metrics.repeat ?? 0))),
-          cell(num(r.people)),
+          cell(num(r.reached)),
           cell(html`${num(r.metrics.sent ?? 0)}${r.metrics.dry_run ? html` <span class="muted nowrap">${fill(s.top.dry, { n: num(r.metrics.dry_run) })}</span>` : ""}`),
-          cell(num((r.metrics.failed ?? 0) + (r.metrics.expired ?? 0))),
-          ...(clicks ? [cell(num(r.metrics.clicks ?? 0))] : []),
+          cell(rate(r.seenRate)),
+          cell(num(r.clicked)),
+          cell(rate(r.clickRate)),
         ]),
       })
     : html`<p class="empty">${s.top.none}</p>`;
-  // One trigger only (a comment with a keyword, today): nothing to break down.
-  const triggerList = Object.entries(triggers);
-  const triggerBlock =
-    triggerList.length > 1
-      ? html`<section aria-labelledby="h-triggers">
-<h2 id="h-triggers">${s.triggers.title}</h2>
-${dataTable({ id: "cap-triggers", caption: s.triggers.caption, cols: [s.triggers.trigger, s.triggers.received], rows: triggerList.map(([k, n]) => [cell(s.triggers.names[k] ?? k, "", true), cell(num(n))]) })}
-</section>`
-      : "";
   const h = health;
+  const o = overview;
   return page({
     title: t.home.title,
     nav: "home",
     csrf,
     dryRun,
     me,
+    actions: periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`),
     body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/account#two-step">${t.security.twoOffLink}</a></p>`}
+<p class="overview"><a href="${BASE}/inbox">${plural(o.contacts, s.overview.contactsOne, s.overview.contacts)}</a><span aria-hidden="true"> · </span><a href="${BASE}/automations">${plural(o.active, s.overview.activeOne, s.overview.active)}</a><span aria-hidden="true"> · </span><a href="${BASE}/inbox?filter=window">${plural(o.replyable, s.overview.replyableOne, s.overview.replyable)}</a></p>
 <section aria-labelledby="h-figures" class="figures">
-<h2 id="h-figures" class="with-icon">${titled("chart", s.title)}</h2>
-${periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`)}
+<h2 id="h-figures" class="sr-only">${s.title}</h2>
 <p class="muted">${rangeLine(f)}</p>
-${figureTiles(f, { clicks })}
-${chart(f, "chart-home")}
+${figureTiles(f, { countsClicks })}
 </section>
+${chart(f, "chart-home")}
+<div class="dash-pair">
+${funnel(f, { countsClicks })}
+${triggerCard(triggers)}
+</div>
 <section aria-labelledby="h-top">
 <h2 id="h-top">${s.top.title}</h2>
+<p class="hint">${s.top.note}</p>
 ${topTable}
+<p><a href="${BASE}/automations">${s.top.all}</a></p>
 </section>
-${triggerBlock}
 <section aria-labelledby="h-health" class="card">
 <h2 id="h-health" class="with-icon">${titled("pulse", s.health.title)}</h2>
 <dl class="facts">
@@ -758,27 +847,29 @@ ${logTable(recent, accounts, "cap-recent")}
   });
 }
 
-// An automation's own figures, above its form: the same tiles and chart, and the clicks per link.
+// An automation's own figures, above its form: the same tiles, chart and steps, and the clicks per link.
 function ruleFigures(rule, f, links) {
   const s = t.stats;
-  const clicks = Boolean(rule.track_clicks || f.tiles.clicks.value);
+  const clicks = Boolean(rule.track_clicks || f.tiles.clickers.value);
   return html`<section aria-labelledby="h-rule-figures" class="figures">
 <h2 id="h-rule-figures" class="with-icon">${titled("chart", s.ruleTitle)}</h2>
-${periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`)}
 <p class="muted">${rangeLine(f)}</p>
-${figureTiles(f, { rule: true, clicks })}
+${figureTiles(f, { rule: true, countsClicks: Boolean(rule.track_clicks) })}
+</section>
 ${chart(f, "chart-rule")}
+${funnel(f, { countsClicks: Boolean(rule.track_clicks) })}
 ${
   clicks
-    ? html`<h3 class="with-icon">${titled("link", s.links.title)}</h3>
+    ? html`<section class="card" aria-labelledby="h-links">
+<h2 id="h-links" class="with-icon">${titled("link", s.links.title)}</h2>
 ${
   links.length
-    ? dataTable({ id: "cap-links", caption: s.links.title, cols: [s.links.url, s.links.clicks, s.links.clickers], rows: links.map((l) => [cell(l.url, "mono", true), cell(num(l.clicks)), cell(num(l.clickers))]) })
+    ? dataTable({ id: "cap-links", caption: s.links.caption, cols: [s.links.url, s.links.clicks, s.links.clickers], rows: links.map((l) => [cell(l.url, "mono", true), cell(num(l.clicks)), cell(num(l.clickers))]) })
     : html`<p class="empty">${s.links.none}</p>`
-}`
-    : ""
 }
-</section>`;
+</section>`
+    : ""
+}`;
 }
 
 // Which events an account sends here: comments and messages, comments only, or none yet, with Meta's reason.
@@ -856,7 +947,8 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.accounts.pasteSubm
 const ruleSwitch = (r, csrf) =>
   html`<form method="post" action="${BASE}/automations/${r.id}/toggle" class="switch-form">${csrfField(csrf)}<button type="submit" class="switch" role="switch" aria-checked="${r.enabled ? "true" : "false"}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">${r.enabled ? t.rules.on : t.rules.off}</span><span class="sr-only">${fill(t.rules.switchName, { name: r.name })}</span></button></form>`;
 
-export function rulesPage({ csrf, dryRun, me = null, rules, accounts, flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
+// `figures`: per automation id, { runs, clickRate, counts } over the last 30 days. `sort`: name | runs | clicks.
+export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: per30 = new Map(), sort = "name", flash = null, error = null, importText = "", page: n = 1, pages = 1, total = rules.length, per = 50 }) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const who = (r) => (r.account_id == null ? t.rules.allAccounts : byId.has(r.account_id) ? accountName(byId.get(r.account_id)) : fill(t.rules.goneAccount, { id: r.account_id }));
   return page({
@@ -870,16 +962,26 @@ export function rulesPage({ csrf, dryRun, me = null, rules, accounts, flash = nu
     body: html`<p><a class="btn btn-primary" href="${BASE}/automations/new">${t.rules.new}</a></p>
 ${
   rules.length
+    ? html`<nav class="tabs sorts" aria-label="${t.rules.sortLabel}"><ul>${["name", "runs", "clicks"].map(
+        (k) => html`<li><a href="${BASE}/automations${k === "name" ? "" : `?sort=${k}`}"${k === sort ? raw(' aria-current="page"') : ""}>${t.rules.sorts[k]}</a></li>`,
+      )}</ul></nav>
+<p class="hint">${t.rules.figuresNote}</p>`
+    : ""
+}
+${
+  rules.length
     ? dataTable({
         id: "cap-rules",
         caption: t.rules.title,
-        cols: [t.rules.name, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.enabled, t.rules.actions],
+        cols: [t.rules.name, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, t.rules.enabled, t.rules.actions],
         rows: rules.map((r) => [
           cell(html`<a href="${BASE}/automations/${r.id}">${r.name}</a>`, "", true),
           cell(r.keywords.map((k) => html`<span class="chip">${k}</span>`)),
           cell(who(r), "nowrap"),
           cell(r.media_id ?? t.rules.allMedia, "mono"),
           cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
+          cell(num(per30.get(r.id)?.runs ?? 0)),
+          cell(r.track_clicks || per30.get(r.id)?.linked ? rate(per30.get(r.id)?.clickRate ?? null) : html`<span class="muted">${t.rules.noClicks}</span>`, "nowrap"),
           cell(ruleSwitch(r, csrf)),
           cell(
             html`<div class="row-actions">${askTrigger(asks.deleteRule(r), { label: t.rules.delete, iconName: "trash", row: r.name })}</div>
@@ -890,7 +992,7 @@ ${askDialog(asks.deleteRule(r), csrf)}`,
       })
     : html`<p class="empty">${t.rules.none}</p>`
 }
-${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => `${BASE}/automations${k > 1 ? `?page=${k}` : ""}` })}
+${pager({ label: t.rules.pages, page: n, pages, total, per, href: (k) => `${BASE}/automations${k > 1 || sort !== "name" ? `?${new URLSearchParams({ ...(sort !== "name" ? { sort } : {}), ...(k > 1 ? { page: k } : {}) })}` : ""}` })}
 <section aria-labelledby="h-import" class="card">
 <h2 id="h-import">${t.rules.importTitle}</h2>
 <p>${t.rules.importBody}</p>
@@ -923,6 +1025,7 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     csrf,
     dryRun,
     me,
+    actions: !isNew && f ? periodNav(f.period, (p) => `${BASE}/automations/${rule.id}${p === "30" ? "" : `?period=${p}`}`) : "",
     error: Object.keys(errors).length ? Object.values(errors)[0] : null,
     body: html`${!isNew && f ? ruleFigures(rule, f, links) : ""}
 <form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
@@ -1159,7 +1262,7 @@ export function inboxPage({ csrf, dryRun, me = null, unread = 0, contacts, last,
     flash,
     error,
     body: html`${liveNotice(latest)}
-<nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "unanswered", "closed"].map(
+<nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "window", "unanswered", "closed"].map(
       (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
     )}</ul></nav>
 <search>

@@ -378,8 +378,9 @@ test("log and summary: comments, decisions, filters and the four numbers", async
 
   const home = (await p.request("/panel")).text;
   const numbers = [...home.matchAll(/<span class="num">(\d+)<\/span>/g)].map((m) => Number(m[1]));
-  assert.deepEqual(numbers, [4, 4, 0, 0]); // comments, people, sent, failures (the rate has none yet: "—")
-  assert.ok(home.includes("y 2 simulados en modo prueba"));
+  // messages in, people who wrote, new contacts, comments, reach, failures (the two rates have none yet: "—")
+  assert.deepEqual(numbers, [0, 0, 0, 4, 0, 0]);
+  assert.match(home, /Simulados <strong>2<\/strong>/); // the chart's legend, apart from the real ones
   assert.match(home, /<dt>En cola<\/dt><dd>1<\/dd>/); // the queue is in the service's state, apart
   assert.ok(home.includes("Modo prueba"));
 
