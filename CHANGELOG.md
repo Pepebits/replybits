@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-01
+
+### Added
+- **A new automation starts on the canvas.** "Nueva automatización" asks only for the basics on one short page
+  (name, what sets it off and, for the triggers that use them, its keywords and account), with where you are in two
+  steps. "Crear" stores it switched off and opens the canvas with Start → Message placed and the message selected.
+  Publishing its steps with a message switches it on, said in the notice. Until then neither the list's switch nor the
+  settings can switch it on. Without the page's script "Crear" opens the steps form instead, and the whole form is
+  still one link away ("Editar con el formulario").
+- **Joining and cutting lines on the canvas is plain to see.** Every way out has a round handle with its label, and a
+  "+" while it goes nowhere. Dragging from it draws the line, the cards it may go to show their input port and a
+  dashed frame (the others fade), and dropping on one joins them. Dropping on the empty canvas opens "Añadir un paso"
+  there and joins the new step. One sentence above the canvas says how.
+- **Lines can be picked, cut and moved.** A click or tap picks a line (thicker, teal) and shows a "×" at its middle
+  that cuts it. Delete or Backspace cuts the picked line. Dragging its end to another card moves it. From the keyboard
+  each line is reached with Tab after the cards, named "Enlace de «Paso 2: Mensaje» (Después) a «Paso 3: Mensaje».
+  Enter picks it and its "×" comes next. In the side panel each way out says where it goes, with "Desconectar" next to
+  "Conectar a…".
+- **Undo and redo on the canvas** for adding, moving, joining, cutting, deleting and editing a step, with buttons in
+  the toolbar and Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z (or Ctrl+Y). Cutting a line asks nothing, since it can be undone.
+- **The start card's panel shows the automation's settings** (trigger, keywords, account, posts, public replies,
+  waiting days, click counting, state) with "Ajustes de la automatización" and, when it can be tested, "Código de
+  prueba". The canvas has links to the settings, the published version with its figures, and the form.
+
+### Changed
+- **The menu's open item is a square row**, edge to edge of the menu, no rounded shape: a lighter ink, the icon and
+  words in yellow, bold, with a 3 px square yellow bar at its left edge. Under the pointer the same row in a subtler
+  ink. The folded menu does the same round the icon. On a phone the bar is under the word.
+- **The list opens an automation on its canvas.** Its settings and figures are one link away ("Ajustes de la
+  automatización"). The archive still opens the settings.
+- **The whole automation form is grouped** in sections that open and close: "Lo básico" and "Mensaje privado" open,
+  "Publicaciones", "Respuestas públicas" and "Más opciones" closed unless they hold an error. "Activa" stays in sight.
+- A way out is a 44 px row on a card, so its handle is a 44 px target that never overlaps the next one. Cards are a
+  little taller, on the canvas and in the drawing of the published version.
+- The message of an automation with a draft, or never published with a message, is edited in its steps only.
+
+### Fixed
+- **A message saved without text keeps its text box on the canvas.** Empty texts are not stored, so a message added
+  and left empty came back after a reload with no box to type in. Its first, empty box is there again.
+- Deleting a step on the canvas named a button that did not exist for where the focus goes next. It is "Añadir un
+  paso" when no card is left.
+
 ## [1.3.0] - 2026-12-01
 
 ### Fixed
