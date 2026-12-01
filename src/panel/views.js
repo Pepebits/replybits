@@ -9,7 +9,7 @@ import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS, FIELDS_MESSAGES, retryable } from "../inbox.js";
 import { TRIGGERS } from "../rules.js";
-import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
+import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, ROW_TEXT, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
 class Safe {
@@ -1048,12 +1048,12 @@ ${
         caption: archive ? t.rules.viewArchived : t.rules.title,
         cols: [t.rules.name, t.rules.trigger, t.rules.keywords, t.rules.account, t.rules.media, t.rules.dm, t.rules.runs, t.rules.clickRate, archive ? t.rules.archivedOn : t.rules.enabled, t.rules.actions],
         rows: rules.map((r) => [
-          cell(html`<a href="${BASE}/automations/${r.id}">${r.name}</a>`, "", true),
+          cell(html`<a href="${BASE}/automations/${r.id}${archive ? "" : "/flow/edit"}">${r.name}</a>`, "", true),
           cell(html`${t.rules.triggers[r.trigger] ?? r.trigger}${r.first_only ? html`<div class="muted">${t.rules.firstOnlyShort}</div>` : ""}`),
           cell(words(r)),
           cell(who(r), "nowrap"),
           cell(r.trigger !== "comment" ? html`<span class="muted">—</span>` : r.media_mode === "next" ? t.rules.mediaNext : r.media_ids?.length > 1 ? fill(t.rules.postsCount, { n: r.media_ids.length }) : (r.media_ids?.[0] ?? t.rules.allMedia), r.media_ids?.length === 1 ? "mono" : ""),
-          cell(html`${r.dm_text}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
+          cell(html`${r.dm_text || html`<span class="muted">${t.rules.noMessage}</span>`}${r.dm_variants.length > 1 ? html` <span class="badge badge-more">${fill(t.rules.more, { n: r.dm_variants.length - 1 })}</span>` : ""}`, "text"),
           cell(num(per30.get(r.id)?.runs ?? 0)),
           cell(r.track_clicks || per30.get(r.id)?.linked ? rate(per30.get(r.id)?.clickRate ?? null) : html`<span class="muted">${t.rules.noClicks}</span>`, "nowrap"),
           cell(archive ? when(r.archived_at) : ruleSwitch(r, csrf), archive ? "nowrap" : ""),
@@ -1182,13 +1182,40 @@ ${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: f
 </fieldset>`;
 }
 
+// A group of the automation's form: a disclosure, open when it holds an error or what most edits touch. `only`: the
+// triggers it is for (data-for), hidden while another is picked.
+const section = (key, open, body, only = null) =>
+  html`<details class="form-section"${only ? raw(` data-for="${only}"`) : ""}${attr("open", Boolean(open))}>
+<summary>${t.rules.sections[key]}</summary>
+<div class="form-section-body">
+${body}
+</div>
+</details>`;
+// The account and the keywords: in the whole form and in a new automation's first step.
+function accountField(rule, accounts, invalid = "", error = "") {
+  const known = new Set(accounts.map((a) => a.id));
+  return html`<div class="field">
+<label for="account_id">${t.rules.account}</label>
+<select id="account_id" name="account_id"${invalid}>
+<option value=""${attr("selected", !rule.account_id)}>${t.rules.allAccounts}</option>
+${accounts.map((a) => html`<option value="${a.id}"${attr("selected", rule.account_id === a.id)}>${accountName(a)}</option>`)}
+${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.account_id}" selected>${fill(t.rules.goneAccount, { id: rule.account_id })}</option>` : ""}
+</select>${error}
+</div>`;
+}
+const keywordsField = (rule, invalid = "", error = "") =>
+  html`<div class="field" data-for="comment dm story_reply">
+<label for="keywords">${t.rules.keywords}</label>
+<textarea id="keywords" name="keywords" rows="3"${invalid}>${rule.keywords.join("\n")}</textarea>
+<span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${error}
+</div>`;
+
 export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null, steps = null, copyId = null, overLimit = {} }) {
   const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
   const bad = (key, hint) => {
     const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
     return raw(`${ids ? ` aria-describedby="${ids}"` : ""}${errors[key] ? ' aria-invalid="true"' : ""}`);
   };
-  const known = new Set(accounts.map((a) => a.id));
   return page({
     title: isNew ? t.rules.new : t.rules.edit,
     nav: "rules",
@@ -1204,9 +1231,10 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
         : ""
     }
 ${!isNew && f ? ruleFigures(rule, f, links) : ""}
-<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" aria-label="${isNew ? t.rules.new : t.rules.edit}">
+${!isNew ? html`<p class="flow-nav"><a class="btn" href="${BASE}/automations/${rule.id}/flow/edit">${btnContent(t.flows.editSteps, "edit")}</a></p>` : ""}
+<form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" id="settings" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}${copyId ? html`<input type="hidden" name="copy_of" value="${copyId}">` : ""}
-<div class="field">
+${section("basics", true, html`<div class="field">
 <label for="name">${t.rules.name} <span aria-hidden="true">*</span></label>
 <input type="text" id="name" name="name" required maxlength="80" autocomplete="off" value="${rule.name}"${bad("name", "name-hint")}>
 <span id="name-hint" class="hint">${t.rules.nameHint}</span>${e("name")}
@@ -1220,24 +1248,13 @@ ${triggerChoice(rule.trigger ?? "comment", errors.trigger)}
 <label class="check"><input type="checkbox" id="any_reply" name="any_reply" value="1" aria-describedby="any-reply-hint"${attr("checked", rule.any_reply)}><span>${t.rules.anyReply}</span></label>
 <span id="any-reply-hint" class="hint">${t.rules.anyReplyHint}</span>
 </div>
-<div class="field">
-<label for="account_id">${t.rules.account}</label>
-<select id="account_id" name="account_id"${bad("account", "")}>
-<option value=""${attr("selected", !rule.account_id)}>${t.rules.allAccounts}</option>
-${accounts.map((a) => html`<option value="${a.id}"${attr("selected", rule.account_id === a.id)}>${accountName(a)}</option>`)}
-${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.account_id}" selected>${fill(t.rules.goneAccount, { id: rule.account_id })}</option>` : ""}
-</select>${e("account")}
-</div>
-<div class="field" data-for="comment dm story_reply">
-<label for="keywords">${t.rules.keywords}</label>
-<textarea id="keywords" name="keywords" rows="3"${bad("keywords", "keywords-hint")}>${rule.keywords.join("\n")}</textarea>
-<span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${e("keywords")}
-</div>
-${postChoice(rule, posts, errors.posts)}
-${steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow">${t.flows.stepsOpen}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] })}
-${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
-${overLimitChoice(rule, errors, overLimit)}
-<div class="field">
+${accountField(rule, accounts, bad("account", ""), e("account"))}
+${keywordsField(rule, bad("keywords", "keywords-hint"), e("keywords"))}`)}
+${section("posts", errors.posts, postChoice(rule, posts, errors.posts), "comment")}
+${section("message", true, steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow/edit">${t.flows.editSteps}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] }))}
+${section("public", errors.publicWeight || errors.overWeight || errors.overText, html`${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
+${overLimitChoice(rule, errors, overLimit)}`, "comment")}
+${section("more", errors.cooldown, html`<div class="field">
 <label for="cooldown_days">${t.rules.cooldown}</label>
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
 <span id="cooldown-hint" class="hint">${t.rules.cooldownHint}</span>${e("cooldown")}
@@ -1246,14 +1263,58 @@ ${overLimitChoice(rule, errors, overLimit)}
 <label class="check"><input type="checkbox" id="track_clicks" name="track_clicks" value="1" aria-describedby="track-hint${publicUrl ? "" : " track-off"}"${attr("checked", rule.track_clicks)}${attr("disabled", !publicUrl)}><span>${t.rules.track}</span></label>
 <span id="track-hint" class="hint">${fill(t.rules.trackHint, { example: `${publicUrl || "https://…"}/l/…`, days: linkDays })}</span>
 ${publicUrl ? "" : html`<span id="track-off" class="hint">${t.rules.trackNeedsUrl}</span>`}
+</div>`)}
+<div class="field">
+<label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}${bad("enabled", "")}><span>${t.rules.enabled}</span></label>${e("enabled")}
 </div>
-<label class="check"><input type="checkbox" id="enabled" name="enabled" value="1"${attr("checked", rule.enabled)}><span>${t.rules.enabled}</span></label>
 ${foot(html`<a class="btn" href="${BASE}/automations${rule.archived_at ? "?view=archived" : ""}">${t.rules.cancel}</a>
 ${!isNew ? html`<a class="btn" href="${BASE}/automations/${rule.id}/duplicate">${btnContent(t.rules.duplicate, "copy")}</a>` : ""}
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
 </form>
 ${!isNew && steps ? stepsCard(rule, steps) : ""}
 ${!isNew && test && rule.id && !rule.archived_at ? testPanel(rule, test, csrf) : ""}`,
+  });
+}
+
+// A new automation, first step: its name, what sets it off and, for the triggers that use them, its words and account.
+// "Crear" stores it switched off and opens the canvas with its message selected (the page's script says so in
+// `then`); without the script it opens the steps form. The whole form is one link away.
+export function ruleStartPage({ csrf, dryRun, me = null, rule, accounts, errors = {} }) {
+  const r = t.rules;
+  const e = (key) => (errors[key] ? html`<span id="err-${key}" class="field-error">${errors[key]}</span>` : "");
+  const bad = (key, hint) => {
+    const ids = [hint, errors[key] ? `err-${key}` : ""].filter(Boolean).join(" ");
+    return raw(`${ids ? ` aria-describedby="${ids}"` : ""}${errors[key] ? ' aria-invalid="true"' : ""}`);
+  };
+  return page({
+    title: r.new,
+    nav: "rules",
+    csrf,
+    dryRun,
+    me,
+    error: Object.keys(errors).length ? Object.values(errors)[0] : null,
+    body: html`<ol class="progress-steps" aria-label="${r.start.progress}">
+<li aria-current="step"><span class="progress-n" aria-hidden="true">1</span>${r.start.stepBasics}</li>
+<li><span class="progress-n" aria-hidden="true">2</span>${r.start.stepSteps}</li>
+</ol>
+<form method="post" action="${BASE}/automations" class="card card-measure form rule-form rule-start" aria-labelledby="h-rule-start">
+<h2 id="h-rule-start">${r.start.title}</h2>
+<p class="hint">${r.start.intro}</p>
+${csrfField(csrf)}<input type="hidden" name="quick" value="1"><input type="hidden" name="then" value="form" data-then>
+<div class="field">
+<label for="name">${r.name} <span aria-hidden="true">*</span></label>
+<input type="text" id="name" name="name" required maxlength="80" autocomplete="off" value="${rule.name}"${bad("name", "name-hint")}>
+<span id="name-hint" class="hint">${r.nameHint}</span>${e("name")}
+</div>
+${triggerChoice(rule.trigger ?? "comment", errors.trigger)}
+<div class="field" data-for="story_reply">
+<label class="check"><input type="checkbox" id="any_reply" name="any_reply" value="1" aria-describedby="any-reply-hint"${attr("checked", rule.any_reply)}><span>${r.anyReply}</span></label>
+<span id="any-reply-hint" class="hint">${r.anyReplyHint}</span>
+</div>
+${keywordsField(rule, bad("keywords", "keywords-hint"), e("keywords"))}
+${accountField(rule, accounts, bad("account", ""), e("account"))}
+${foot(html`<a class="btn" href="${BASE}/automations">${r.cancel}</a><a class="btn" href="${BASE}/automations/new?form=full">${t.flows.editForm}</a><button type="submit" class="btn btn-primary">${r.start.create}</button>`)}
+</form>`,
   });
 }
 
@@ -2059,7 +2120,7 @@ export function flowSvg(graph, { id = "flow", rule = null, figures = null, bad =
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   const W = Math.max(...graph.steps.map((s) => s.x + CARD_W)) + 80;
   const H = Math.max(...graph.steps.map((s) => s.y + height(s))) + 40;
-  const rowY = (s, i) => s.y + CARD_HEAD + fig + ROW_H * i + 18;
+  const rowY = (s, i) => s.y + CARD_HEAD + fig + ROW_H * i + ROW_TEXT;
   const edges = graph.steps.flatMap((s) =>
     outputs(s)
       .map((o, i) => [o, i])
@@ -2147,12 +2208,13 @@ ${flowList(flow.graph, { id: "flow-view", rule, figures: { totals, runs } })}
 
 // The canvas editor. Without the page's script it shows the draft drawn and in text, read-only, with the way to the
 // form; flow-editor.js turns it into the canvas. Everything the script needs comes in data- attributes.
-export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], flash = null, error = null }) {
+export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], accounts = [], testable = false, waiting = false, select = null, flash = null, error = null }) {
   const k = t.flows;
   const discard = asks.discardDraft(rule);
   const bad = new Set(errors.map((e) => e.step).filter(Boolean));
   const errorsFor = (sid) => errors.filter((e) => e.step === sid).map((e) => flowError(e));
   const words = { flows: t.flows, triggers: t.rules.triggers, cancel: t.confirm.cancel, trigger: rule.trigger };
+  const settings = `${BASE}/automations/${rule.id}`;
   return page({
     title: fill(k.editTitle, { name: rule.name }),
     nav: "rules",
@@ -2162,13 +2224,16 @@ export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasD
     me,
     flash,
     error: error ?? (errors.length ? k.editor.publishErrors : null),
-    body: html`${backToRule(rule)}
-<section class="flow-editor" aria-labelledby="h-flow-editor" data-flow-editor data-graph="${JSON.stringify(graph)}" data-rev="${rev}" data-draft-url="${flowBase(rule)}/draft" data-view-url="${flowBase(rule)}" data-tags="${JSON.stringify(tags.map((x) => x.name))}" data-words="${JSON.stringify(words)}" data-max-steps="${MAX_STEPS}">
+    body: html`<p class="back-link back-always"><a href="${BASE}/automations${rule.archived_at ? "?view=archived" : ""}">${icon("sidebarFold", 18)}<span>${t.rules.title}</span></a></p>
+<nav class="flow-nav" aria-label="${k.editor.more}"><a class="btn" href="${settings}#settings">${btnContent(k.editor.settings, "settings")}</a><a class="btn" href="${flowBase(rule)}">${btnContent(k.view, "chart")}</a><a class="btn" href="${flowBase(rule)}/form">${k.editForm}</a></nav>
+${waiting ? html`<p class="notice notice-warn">${k.editor.waiting}</p>` : ""}
+<section class="flow-editor" aria-labelledby="h-flow-editor" data-flow-editor data-graph="${JSON.stringify(graph)}" data-rev="${rev}" data-draft-url="${flowBase(rule)}/draft" data-view-url="${flowBase(rule)}" data-tags="${JSON.stringify(tags.map((x) => x.name))}" data-words="${JSON.stringify(words)}" data-max-steps="${MAX_STEPS}"${select ? raw(` data-select="${esc(select)}"`) : ""}>
 <h2 id="h-flow-editor" class="sr-only">${k.editor.canvas}</h2>
-<p class="hint" data-flow-intro hidden>${k.editor.intro}</p>
+<p class="hint flow-hint" data-flow-intro hidden>${k.editor.intro}</p>
 <p class="notice notice-warn" data-flow-noscript>${k.editor.noScript} <a href="${flowBase(rule)}/form">${k.editForm}</a></p>
 <p class="sr-only" role="status" data-flow-status></p>
-<template data-flow-icons>${["plus", "zoomOut", "zoomReset", "zoomIn", "move"].map((n) => html`<span data-icon="${n}">${icon(n)}</span>`)}</template>
+<template data-flow-icons>${["plus", "zoomOut", "zoomReset", "zoomIn", "move", "undo", "redo"].map((n) => html`<span data-icon="${n}">${icon(n)}</span>`)}</template>
+<template data-flow-start>${startFacts(rule, accounts, { settings, testable })}</template>
 <div class="flow-static" data-flow-static>
 <div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(graph, { id: "flow-draft", rule, bad })}</div>
 <section class="card" aria-labelledby="h-flow-draft-list">
@@ -2188,8 +2253,32 @@ ${hasDraft ? askDialog(discard, csrf) : ""}`,
   });
 }
 
+// What the start card's panel says about the automation: what sets it off, its words, account and the rest of its
+// settings, with the ways to change them and to test it. Server-made, so the canvas only clones it.
+function startFacts(rule, accounts, { settings, testable }) {
+  const r = t.rules;
+  const f = t.flows.facts;
+  const a = rule.account_id ? accounts.find((x) => x.id === rule.account_id) : null;
+  const comment = rule.trigger === "comment";
+  const fact = (label, value) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  const words = rule.trigger === "story_mention" ? r.noKeywordsMention : rule.trigger === "story_reply" && rule.any_reply ? r.anyReplyShort : rule.keywords.join(", ") || f.none;
+  const posts = rule.media_mode === "next" ? r.mediaNext : rule.media_ids?.length ? fill(r.postsCount, { n: rule.media_ids.length }) : r.allMedia;
+  return html`<dl class="flow-facts">
+${fact(r.trigger, `${r.triggers[rule.trigger] ?? rule.trigger}${rule.first_only ? ` (${r.firstOnlyShort})` : ""}`)}
+${fact(r.keywords, words)}
+${fact(r.account, rule.account_id == null ? r.allAccounts : a ? accountName(a) : fill(r.goneAccount, { id: rule.account_id }))}
+${comment ? fact(r.media, posts) : ""}
+${comment ? fact(r.publicReplies, rule.public_variants?.length ? fill(f.texts, { n: rule.public_variants.length }) : f.none) : ""}
+${comment ? fact(r.overLimit.legend, rule.over_limit ? f.yes : f.no) : ""}
+${fact(r.cooldown, String(rule.cooldown_days ?? 0))}
+${fact(r.track, rule.track_clicks ? f.yes : f.no)}
+${fact(f.state, rule.archived_at ? r.archivedBadge : rule.enabled ? r.on : r.off)}
+</dl>
+<p class="flow-facts-links"><a class="btn" href="${settings}#settings">${btnContent(t.flows.editor.settings, "settings")}</a>${testable ? html`<a class="btn" href="${settings}#test">${f.test}</a>` : ""}</p>`;
+}
+
 // The form editor: every step a card of fields, every way out a "then go to" select. The same data as the canvas.
-export function flowFormPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], flash = null, error = null }) {
+export function flowFormPage({ csrf, dryRun, me = null, rule, graph, rev, hasDraft, tags = [], errors = [], waiting = false, flash = null, error = null }) {
   const k = t.flows;
   const F = k.fields;
   const discard = asks.discardDraft(rule);
@@ -2284,7 +2373,8 @@ ${goTo(s, { key: "next", to: s.next }, `${p}.next`)}`;
     flash,
     error: error ?? (errors.length ? k.editor.publishErrors : null),
     body: html`${backToRule(rule)}
-<p>${k.form.intro} <a href="${flowBase(rule)}/edit">${k.editCanvas}</a> · <a href="${flowBase(rule)}">${k.view}</a></p>
+<p>${k.form.intro} <a href="${flowBase(rule)}/edit">${k.editCanvas}</a> · <a href="${flowBase(rule)}">${k.view}</a> · <a href="${BASE}/automations/${rule.id}#settings">${k.editor.settings}</a></p>
+${waiting ? html`<p class="notice notice-warn">${k.editor.waiting}</p>` : ""}
 ${errors.length ? html`<div class="notice notice-error" role="alert"><ul class="flow-errors">${errors.map((e) => html`<li>${e.step ? html`<a href="#step-${e.step}">${flowError(e, graph)}</a>` : flowError(e, graph)}</li>`)}</ul></div>` : ""}
 <form method="post" action="${flowBase(rule)}/form" class="flow-form" aria-label="${fill(k.formTitle, { name: rule.name })}">
 ${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}">

@@ -225,7 +225,7 @@ test("triggers: in dry run, and for a made-up person of the simulator, nothing i
 test("triggers: the form picks a trigger, keeps only the fields it uses, and says what is missing", async (t) => {
   const p = await panel(t);
   await p.login();
-  const blank = (await p.request("/panel/automations/new")).text;
+  const blank = (await p.request("/panel/automations/new?form=full")).text;
   for (const k of ["comment", "dm", "story_reply", "story_mention"]) assert.match(blank, new RegExp(`<input type="radio" name="trigger" value="${k}" aria-describedby="trigger-${k}-hint"`));
   assert.match(blank, /value="comment" aria-describedby="trigger-comment-hint" checked>/);
   assert.match(blank, /<fieldset class="choices post-choice" data-for="comment">/);

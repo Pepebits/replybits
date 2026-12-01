@@ -84,7 +84,7 @@ test("posts: the form lists the latest posts as text with a link, picks several,
   const fetch = withMedia(() => json({ data: POSTS }));
   const p = await panel(t, { fetch });
   await p.login();
-  const form = (await p.request("/panel/automations/new")).text;
+  const form = (await p.request("/panel/automations/new?form=full")).text;
   assert.match(form, /<input type="radio" name="media_mode" value="all" aria-describedby="media-all-hint" checked>/);
   assert.match(form, /<input type="checkbox" name="media_ids" value="17900000000000001"><span><span class="post-caption">Nuevo catálogo de invierno #moda<\/span>/);
   assert.match(form, /<a class="post-link" href="https:\/\/www.instagram.com\/p\/AAA\/" target="_blank" rel="noopener noreferrer external">/);
@@ -113,7 +113,7 @@ test("posts: without Instagram's answer the form offers the id field, and a wron
   const fetch = withMedia(() => metaError(500, { code: 1, message: "down" }));
   const p = await panel(t, { fetch });
   await p.login();
-  const form = (await p.request("/panel/automations/new")).text;
+  const form = (await p.request("/panel/automations/new?form=full")).text;
   assert.match(form, /Instagram no ha mandado la lista ahora/);
   assert.match(form, /<textarea id="media_other" name="media_other"/);
   const none = await p.post("/panel/automations", { name: "x", keywords: "X", dm_text: "y", media_mode: "these" });
@@ -144,7 +144,7 @@ test("posts: an automation waiting for the next post binds to a new post of the 
   media.messages = fetch.messages;
   const p = await panel(t, { fetch: media });
   await p.login();
-  await p.request("/panel/automations/new"); // the list of posts the account had, cached
+  await p.request("/panel/automations/new?form=full"); // the list of posts the account had, cached
   p.app.clock.t += 60_000;
   for (const name of ["lanzamiento", "otra"]) assert.equal((await p.post("/panel/automations", { name, keywords: "QUIERO", dm_text: `De ${name}`, media_mode: "next", enabled: "1" })).status, 303);
   const waiting = p.app.store.ruleByName("lanzamiento");

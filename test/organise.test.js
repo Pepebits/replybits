@@ -118,7 +118,7 @@ test("filters: by name, trigger, account and on or off, in the list and in the a
   await add({ name: "100% mención", trigger: "story_mention", keywords: "", enabled: "" });
   await add({ name: "vieja", keywords: "VIEJA" });
   await p.post(`/panel/automations/${p.app.store.ruleByName("vieja").id}/archive`);
-  const names = async (query) => [...(await p.request(`/panel/automations${query}`)).text.matchAll(/<th scope="row" role="rowheader"><a href="\/panel\/automations\/\d+">([^<]+)<\/a>/g)].map((m) => m[1]).sort();
+  const names = async (query) => [...(await p.request(`/panel/automations${query}`)).text.matchAll(/<th scope="row" role="rowheader"><a href="\/panel\/automations\/\d+(?:\/flow\/edit)?">([^<]+)<\/a>/g)].map((m) => m[1]).sort();
   assert.deepEqual(await names(""), ["100% mención", "demo", "precio_dm"]);
   assert.deepEqual(await names("?q=DM"), ["precio_dm"]);
   assert.deepEqual(await names("?q=%25"), ["100% mención"]); // a % is a character, not a wildcard

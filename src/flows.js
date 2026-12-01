@@ -38,10 +38,13 @@ export const TAP_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 export const STEP_ID = /^s[1-9]\d{0,2}$/;
 const BUTTON_ID = /^b[1-3]$/;
 
-// The size of a card, as both the server's drawing and the canvas lay it out.
+// The size of a card, as both the server's drawing and the canvas lay it out. A way out is a row of 44 px: its words
+// and, at the card's edge, its handle, a 44 px target that never overlaps the next one.
 export const CARD_W = 240;
 export const CARD_HEAD = 62;
-export const ROW_H = 26;
+export const ROW_H = 44;
+// The baseline of a way out's words in its row; its handle is centred 5 px above it.
+export const ROW_TEXT = 26;
 export const cardHeight = (step) => CARD_HEAD + ROW_H * Math.max(1, outputs(step).length) + 10;
 
 // Every way out of a step: { key, to, button? }. key: next, b1..b3 (a continue button), yes, no, p0..p3.
@@ -277,6 +280,10 @@ export function firstMessage(graph) {
 
 // One message and nothing else, without buttons: what the automation form can still edit by itself.
 export const isSimple = (graph) => graph?.steps.length === 2 && Boolean(firstMessage(graph)) && !firstMessage(graph).buttons.length && !firstMessage(graph).next;
+
+// Steps that were never published with a message: an automation created from its first step, still waiting for its
+// text. It stays switched off until its steps are published.
+export const unwritten = (graph) => firstMessage(graph)?.variants.length === 0;
 
 // A free id for a new step, and a place for it below the lowest card.
 export function newStepId(graph) {

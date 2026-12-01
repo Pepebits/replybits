@@ -174,7 +174,7 @@ test("automations list: runs and click rate of the last 30 days, sorted by plain
   p.app.store.insertRule({ ...DEMO, name: "z-mucha", keywords: ["MUCHO"] }, p.app.clock.t);
   for (let i = 0; i < 3; i++) p.app.processor.ingest(commentPayload({ id: `m${i}`, text: "MUCHO", userId: `1784000000000001${i}` }));
   await p.app.processor.tick();
-  const names = (html) => [...html.matchAll(/<th scope="row" role="rowheader"><a href="\/panel\/automations\/\d+">([^<]+)<\/a>/g)].map((m) => m[1]);
+  const names = (html) => [...html.matchAll(/<th scope="row" role="rowheader"><a href="\/panel\/automations\/\d+(?:\/flow\/edit)?">([^<]+)<\/a>/g)].map((m) => m[1]);
   assert.deepEqual(names((await p.request("/panel/automations")).text), ["a-poca", "z-mucha"]);
   const byRuns = (await p.request("/panel/automations?sort=runs")).text;
   assert.deepEqual(names(byRuns), ["z-mucha", "a-poca"]);

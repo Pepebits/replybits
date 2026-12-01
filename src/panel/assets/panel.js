@@ -19,6 +19,10 @@
     window.scrollBy({ top: el.getBoundingClientRect().bottom - (window.innerHeight - stuck.offsetHeight - 12), behavior });
   };
 
+  // A new automation's first step: with this script the canvas can open next, so "Crear" goes there. Without it the
+  // server sends the steps form instead.
+  for (const then of document.querySelectorAll("input[data-then]")) then.value = "canvas";
+
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 

@@ -781,6 +781,10 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .flow-out { fill: var(--muted); font: 500 12px var(--font-body); }
 .flow-port { fill: var(--text); stroke: var(--card); stroke-width: 2; }
 .flow-port-open { fill: var(--card); stroke: var(--muted); }
+/* On the canvas a way out is a round handle: ink when it goes somewhere, white with a "+" while it goes nowhere. */
+.flow-handle-open .flow-port { fill: var(--card); stroke: var(--text); stroke-width: 2; }
+.flow-port-plus { stroke: var(--text); stroke-width: 2; pointer-events: none; }
+.flow-row-line { stroke: var(--line); stroke-width: 1; }
 .flow-edge { fill: none; stroke: var(--muted); stroke-width: 1.75; }
 .flow-arrow path { fill: var(--muted); }
 .flow-card-bad .flow-card-box { stroke: var(--danger-fg); stroke-width: 2.5; stroke-dasharray: 8 4; }
@@ -836,7 +840,49 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .flow-canvas .flow-card[aria-pressed="true"] .flow-card-head { fill: var(--primary-bg); width: 228px; height: 22px; rx: 8px; transform: translate(6px, 5px); }
 .flow-canvas .flow-card[aria-pressed="true"] .flow-card-title { fill: var(--primary-fg); }
 .flow-port-hit { fill: transparent; cursor: crosshair; }
-.flow-edge-ghost { stroke-dasharray: 6 4; }
+.flow-canvas .flow-handle:hover .flow-port { stroke-width: 3; r: 11px; }
+.flow-edge-ghost { stroke: var(--text); stroke-width: 2.5; stroke-dasharray: 6 4; pointer-events: none; }
+/* Dragging a way out: the cards it may go to show where a line comes in (a round port at their left) and a dashed
+   frame; under the pointer, a solid one. The others fade. */
+.flow-in { fill: var(--card); stroke: var(--text); stroke-width: 2; opacity: 0; pointer-events: none; }
+.flow-connecting .flow-drop-ok .flow-in { opacity: 1; }
+.flow-connecting .flow-drop-ok .flow-card-box { stroke: var(--text); stroke-width: 2; stroke-dasharray: 6 4; }
+.flow-connecting .flow-drop-hot .flow-card-box { stroke-width: 3.5; stroke-dasharray: none; }
+.flow-connecting .flow-drop-hot .flow-in { fill: var(--primary-bg); }
+.flow-connecting .flow-drop-no { opacity: 0.45; }
+.flow-connecting .flow-canvas-svg, .flow-connecting .flow-card { cursor: crosshair; }
+/* A line: a wide unseen stroke picks it. Picked, it is thicker and teal, with a "×" at its middle to cut it and a
+   handle at its end to move it. Its key (for Tab) is unseen until focused. */
+.flow-link-hit { fill: none; stroke: transparent; stroke-width: 18; cursor: pointer; pointer-events: stroke; }
+.flow-link:hover .flow-edge { stroke: var(--text); stroke-width: 2.5; }
+.flow-link-on .flow-edge, .flow-link-on:hover .flow-edge { stroke: var(--chart-sent); stroke-width: 4; }
+.flow-arrow-on path { fill: var(--chart-sent); }
+.flow-keys { pointer-events: none; }
+.flow-link-key { fill: none; stroke: transparent; stroke-width: 6; outline: none; }
+.flow-link-key:focus-visible { stroke: var(--focus); stroke-opacity: 0.55; stroke-width: 10; }
+.flow-link-del, .flow-link-end { pointer-events: all; cursor: pointer; outline: none; }
+.flow-link-del-hit, .flow-link-end-hit { fill: transparent; }
+.flow-link-del-face { fill: var(--card); stroke: var(--chart-sent); stroke-width: 2.5; }
+.flow-link-del-x { stroke: var(--text); stroke-width: 2.5; fill: none; }
+.flow-link-del:hover .flow-link-del-face { fill: var(--danger-bg); stroke: var(--danger-fg); }
+.flow-link-del:focus-visible .flow-link-del-face { stroke: var(--focus); stroke-width: 4; }
+.flow-link-end { cursor: grab; }
+.flow-link-end-face { fill: var(--chart-sent); stroke: var(--card); stroke-width: 2; }
+@media (prefers-reduced-motion: no-preference) { .flow-edge, .flow-port, .flow-link-del-face { transition: stroke-width 120ms, r 120ms; } }
+.flow-hint { font-weight: 500; color: var(--text); }
+.flow-menu-free { position-anchor: none; position-area: none; position-visibility: always; }
+/* The links of an automation, above its canvas: settings, figures, the form. */
+.flow-nav { display: flex; flex-wrap: wrap; gap: 10px; }
+.flow-outs-box { display: grid; gap: 4px; width: 100%; }
+.flow-outs-box > h3 { font-size: 1rem; }
+.flow-out-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* The start card's panel: what the automation is set to, as label and value rows. */
+.flow-start-facts { display: grid; gap: 12px; width: 100%; }
+.flow-facts { margin: 0; display: grid; gap: 0; }
+.flow-facts > div { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.flow-facts dt { font-weight: 600; }
+.flow-facts dd { margin: 0; overflow-wrap: anywhere; }
+.flow-facts-links { display: flex; flex-wrap: wrap; gap: 10px; }
 .flow-panel { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
 .flow-panel-body { display: grid; gap: 16px; justify-items: start; min-width: 0; }
 .flow-panel-body > .field, .flow-panel-body > fieldset { max-width: none; }
@@ -1114,6 +1160,23 @@ details.card > summary { cursor: pointer; font-weight: 600; min-height: 44px; pa
 /* A heading that is not the first thing in its card: a band between two parts, not over the text before it. */
 .card > :not(input[type="hidden"]) ~ h2 { margin-top: 2px; border-top: 1px solid var(--line); }
 
+/* The automation's whole form, in groups that open and close (details). The open ones show first what most edits
+   touch; a group with an error opens by itself. */
+.form-section { justify-self: stretch; border-top: 1px solid var(--line); }
+.form-section:first-of-type { border-top: 0; }
+.form-section > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding-block: 10px; cursor: pointer; font: 700 1.05rem/1.3 var(--font-head); list-style: none; border-radius: var(--radius-sm); }
+.form-section > summary::-webkit-details-marker { display: none; }
+.form-section > summary::before { content: ""; flex: none; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; rotate: -45deg; margin-inline: 4px 2px; }
+.form-section[open] > summary::before { rotate: 45deg; }
+@media (prefers-reduced-motion: no-preference) { .form-section > summary::before { transition: rotate 0.2s; } }
+.form-section-body { display: grid; gap: 20px; justify-items: start; padding: 4px 0 20px; }
+/* A new automation's two steps: where it is (aria-current="step", bold and with a filled number) and what comes next. */
+.progress-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.progress-steps li { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 500; }
+.progress-steps li[aria-current="step"] { color: var(--text); font-weight: 700; }
+.progress-n { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 2px solid currentColor; border-radius: 50%; font: 700 0.85rem/1 var(--font-body); }
+[aria-current="step"] > .progress-n { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-edge); }
+
 /* Windows high contrast: shadows and fills are gone, so borders, outlines and underlines carry the shapes and states. */
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
@@ -1122,6 +1185,12 @@ details.card > summary { cursor: pointer; font-weight: 600; min-height: 44px; pa
   .btn:disabled, .btn[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
   .side nav a[aria-current="page"], :is(.segmented, .tabs) a:is([aria-current="page"], [aria-current="true"]) { border: 2px solid Highlight; text-decoration: underline 3px; }
   .side nav a { border: 1px solid transparent; }
+  .side nav a[aria-current="page"] { border-left: 6px solid Highlight; }
+  .flow-link-on .flow-edge { stroke: Highlight; }
+  .flow-link-del-face, .flow-link-end-face, .flow-in { stroke: CanvasText; fill: Canvas; }
+  .flow-link-key:focus-visible, .flow-link-del:focus-visible .flow-link-del-face { stroke: Highlight; stroke-opacity: 1; }
+  .flow-connecting .flow-drop-ok .flow-card-box { stroke: Highlight; }
+  .progress-steps li[aria-current="step"] { text-decoration: underline 3px; }
   .folded .side-label { border: 2px solid CanvasText; }
   .pager [aria-current="page"] { border-color: Highlight; }
   .btn-icon .btn-label { border: 2px solid CanvasText; }

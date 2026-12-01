@@ -230,7 +230,7 @@ test("over limit: the daily cap, test codes, dry run and switched-off or archive
 test("over limit: the form, the settings and the summary", async (t) => {
   const p = await panel(t, { env: { hourlyBudget: 1 } });
   await p.login();
-  const form = (await p.request("/panel/automations/new")).text;
+  const form = (await p.request("/panel/automations/new?form=full")).text;
   assert.match(form, /name="over_limit" value="1"/);
   assert.match(form, /data-for="comment"[^>]*>\s*<legend>Si se pasa del límite por hora/);
   // The hint names the placeholder as it is typed.

@@ -5,12 +5,12 @@ import { HUMAN_AGENT_MS, RETRY_UNSAFE, WEBHOOK_SEEN, replyTooLong, retryable, ty
 import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, deviceLabel, convoView, messageView, quickRepliesPage, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, deviceLabel, convoView, messageView, quickRepliesPage, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, ruleStartPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
-import { ADDABLE, MAX_STEPS, blankStep, checkPublish, isSimple, normalizeGraph, removeStep } from "../flows.js";
+import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
@@ -345,6 +345,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const FLASH = {
     "rules.saved": () => t.rules.saved,
     "rules.created": () => t.rules.created,
+    "rules.created_steps": () => t.rules.createdSteps,
     "rules.deleted": () => t.rules.deleted,
     "rules.toggled": () => t.rules.toggled,
     "rules.test_code": () => t.rules.test.issued,
@@ -393,7 +394,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
     "tags.no_contact": () => t.contacts.err.no_contact,
     "contacts.note_long": () => fill(t.inbox.panel.noteLong, { n: NOTE_MAX }),
-    "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
+    "rules.not_archived": () => t.rules.deleteFromArchive, "rules.unwritten": () => t.rules.err.unwritten, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -573,6 +574,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     else if (!raw.dm_variants.length) errors.dm = t.rules.err.dm;
     else if (raw.dm_variants.some((v) => v.text.length > 1000)) errors.dm = t.rules.err.dmLong;
     if (!locked && badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
+    if (raw.enabled && notWritten(currentId ?? copyId)) errors.enabled = t.rules.err.unwritten;
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
     if (badWeight(raw.over_limit_variants)) errors.overWeight = t.rules.err.weight;
     if (raw.over_limit_variants.some((v) => v.text.length > 1000)) errors.overText = t.rules.err.dmLong;
@@ -594,11 +596,36 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (copyId !== null) rule.graph = store.flow(copyId).graph;
     return { raw: { ...raw, copy_of: copyId }, rule, errors, locked };
   }
-  // Whether an automation's message is in its steps only: more than one message, buttons, or a draft that is.
+  // The first step of a new automation: its name, what sets it off and, for the triggers that use them, its words and
+  // account. Everything else keeps its default; the message is written on the canvas, and the automation stays off until
+  // its steps are published.
+  function readStart(form) {
+    const typedTrigger = String(form.get("trigger") ?? "");
+    const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
+    const raw = {
+      name: String(form.get("name") ?? "").trim().slice(0, 80),
+      trigger,
+      any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
+      account_id: String(form.get("account_id") ?? "").trim() || null,
+      keywords: trigger === "story_mention" ? [] : lines(form.get("keywords")),
+    };
+    const errors = {};
+    if (!TRIGGERS.includes(typedTrigger)) errors.trigger = t.rules.err.trigger;
+    if (!raw.name) errors.name = t.rules.err.name;
+    else if (store.ruleByName(raw.name)) errors.name = t.rules.err.nameTaken;
+    if (needsKeywords(trigger, raw.any_reply) && !raw.keywords.some((k) => normalize(k))) errors.keywords = trigger === "story_reply" ? t.rules.err.keywordsReply : t.rules.err.keywords;
+    if (raw.account_id && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
+    const rule = { name: raw.name, trigger, firstOnly: false, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: [], mediaMode: "all", nextSince: null, nextKnown: [], dmVariants: [], publicVariants: [], overLimit: false, overLimitVariants: [], cooldownDays: 0, trackClicks: false, enabled: false };
+    return { raw, rule, errors };
+  }
+  // Whether an automation's message is in its steps only: more than one message, buttons, a draft, or steps that were
+  // never published with a message (one created from its first step writes it on the canvas).
   const stepsLocked = (id) => {
     const f = id != null ? store.flow(id) : null;
-    return Boolean(f?.graph) && !(isSimple(f.graph) && (!f.draft || isSimple(f.draft)));
+    return Boolean(f?.graph) && !(isSimple(f.graph) && !f.draft && !unwritten(f.graph));
   };
+  // An automation that cannot be switched on yet: its steps were never published with a message.
+  const notWritten = (id) => id != null && unwritten(store.flow(id)?.graph);
   const stepsOf = (id) => {
     const f = store.flow(id);
     return f?.graph ? { id, count: (f.draft ?? f.graph).steps.length, locked: stepsLocked(id), draft: Boolean(f.draft) } : null;
@@ -662,14 +689,21 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // A graph's errors for the canvas: each with its step and the words to show.
   const errorList = (errors, graph) => errors.map((e) => ({ step: e.step ?? null, field: e.field ?? null, code: e.code, message: flowError(e, graph) }));
   // Publishes a graph that is well formed, when it also has what publishing needs. { ok, version } or { errors }.
+  // An automation created from its first step, never published with a message, is switched on by its first publish:
+  // `on` says so.
   function publish(req, rule, graph, baseRev) {
     const errors = checkPublish(graph);
     if (errors.length) return { errors };
+    const wake = !rule.enabled && !rule.archived_at && notWritten(rule.id);
     const out = store.publishFlow(rule.id, graph, { baseRev, username: req.actor?.username ?? null }, now());
     if (out.conflict) return { conflict: true };
     record(req, "rules.flow_published", { name: rule.name, v: out.version });
     log("panel", { decision: "flow_published", id: rule.id, version: out.version });
-    return out;
+    if (wake) {
+      store.setRuleEnabled(rule.id, true, now());
+      record(req, "rules.resumed", { name: rule.name });
+    }
+    return { ...out, on: wake };
   }
   // What an automation's page shows besides its form: whether clicks can be counted, and (an existing one) its
   // figures for the period in the address.
@@ -799,8 +833,19 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
 
     if (path === "/automations" && get) return showRules(res, session, { flash: flashOf(url), error: errorOf(url), page: url.searchParams.get("page"), sort: url.searchParams.get("sort"), filters: ruleFilters(url.searchParams) });
     if (path === "/automations/new" && get) {
+      // The first step, short: then the canvas. The whole form, for whoever prefers it, with ?form=full.
+      if (url.searchParams.get("form") !== "full") return page(res, 200, ruleStartPage({ ...view(session), rule: { name: "", trigger: "comment", any_reply: false, account_id: null, keywords: [] }, accounts: accountRows() }));
       const blank = { name: "", trigger: "comment", first_only: false, any_reply: false, account_id: null, keywords: [], media_mode: "all", media_ids: [], dm_variants: [], public_variants: [], over_limit: false, over_limit_variants: [], cooldown_days: 0, enabled: true };
       return page(res, 200, ruleFormPage({ ...view(session), ...ruleExtras(), rule: blank, accounts: accountRows(), isNew: true , posts: await postsFor() }));
+    }
+    if (path === "/automations" && form && form.get("quick") === "1") {
+      const { raw, rule, errors } = readStart(form);
+      if (Object.keys(errors).length) return page(res, 422, ruleStartPage({ ...view(session), rule: raw, accounts: accountRows(), errors }));
+      const id = store.insertRule(rule, now());
+      record(req, "rules.created", { name: rule.name });
+      log("panel", { decision: "rule_created", rule: rule.name, id, from: "start" });
+      // With the page's script (it sets `then`), the canvas with the message selected; without it, the steps form.
+      return redirect(res, form.get("then") === "canvas" ? `${BASE}/automations/${id}/flow/edit?m=rules.created_steps&step=s2` : `${BASE}/automations/${id}/flow/form?m=rules.created_steps#step-s2`);
     }
     if (path === "/automations" && form) {
       const { raw, rule, errors } = readRule(form);
@@ -840,15 +885,19 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const action = m[3] ? "delete" : (m[2] ?? "view");
       const base = `${BASE}/automations/${rule.id}/flow`;
       const tags = store.tags();
-      const showForm = (graph, extra = {}, status = 200) => page(res, status, flowFormPage({ ...view(session), rule, graph, rev: store.flow(rule.id).rev, hasDraft: Boolean(store.flow(rule.id).draft), tags, ...extra }));
+      const showForm = (graph, extra = {}, status = 200) => page(res, status, flowFormPage({ ...view(session), rule, graph, rev: store.flow(rule.id).rev, hasDraft: Boolean(store.flow(rule.id).draft), tags, waiting: !rule.enabled && unwritten(store.flow(rule.id).graph), ...extra }));
+      // The canvas: with the card in the address (?step=) selected, and what the start card's panel says about the
+      // automation's settings.
       const showCanvas = (extra = {}, status = 200) => {
         const now_ = store.flow(rule.id);
-        return page(res, status, flowEditorPage({ ...view(session), rule, graph: editing(now_), rev: now_.rev, hasDraft: Boolean(now_.draft), tags, ...extra }));
+        const step = url.searchParams.get("step");
+        return page(res, status, flowEditorPage({ ...view(session), rule, graph: editing(now_), rev: now_.rev, hasDraft: Boolean(now_.draft), tags, accounts: accountRows(), testable: Boolean(testCodes) && !rule.archived_at, waiting: !rule.enabled && unwritten(now_.graph), select: STEP_ID.test(step ?? "") ? step : null, ...extra }));
       };
       if (action === "view" && get) {
         const { f, totals, runs } = flowTotals(rule, parsePeriod(url.searchParams.get("period")));
         const version = store.flowVersions(rule.id).find((v) => v.version === flow.version) ?? null;
-        const flash = url.searchParams.get("m") === "flows.published" ? fill(t.flows.publishedOk, { v: flow.version }) : flashOf(url);
+        const m_ = url.searchParams.get("m");
+        const flash = m_ === "flows.published" ? fill(t.flows.publishedOk, { v: flow.version }) : m_ === "flows.published_on" ? `${fill(t.flows.publishedOk, { v: flow.version })} ${t.flows.publishedOn}` : flashOf(url);
         return page(res, 200, flowViewPage({ ...view(session), rule, flow, figures: f, totals, runs, version, flash, error: errorOf(url) }));
       }
       if (action === "edit" && get) return showCanvas({ flash: flashOf(url) });
@@ -906,7 +955,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         const out = publish(req, rule, graph, rev);
         if (out.conflict) return json(req) ? sendJson(res, 409, { ok: false, conflict: true, message: t.flows.editor.conflict }) : showCanvas({ error: t.flows.err.conflict }, 409);
         if (out.errors) return json(req) ? sendJson(res, 422, { ok: false, errors: errorList(out.errors, graph) }) : showCanvas({ errors: out.errors }, 422);
-        return json(req) ? sendJson(res, 200, { ok: true, version: out.version, url: `${base}?m=flows.published` }) : redirect(res, `${base}?m=flows.published`);
+        const done = `${base}?m=flows.published${out.on ? "_on" : ""}`;
+        return json(req) ? sendJson(res, 200, { ok: true, version: out.version, url: done }) : redirect(res, done);
       }
       // The form: save, publish, or add a step. Whatever it sends is checked as the canvas's is.
       const { graph, errors, typed: partial } = normalizeGraph(graphFromForm(form));
@@ -926,7 +976,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const out = publish(req, rule, next, saved.rev);
       if (out.errors) return showForm(next, { errors: out.errors }, 422);
       if (out.conflict) return showForm(next, { error: t.flows.err.conflict }, 409);
-      return redirect(res, `${base}?m=flows.published`);
+      return redirect(res, `${base}?m=flows.published${out.on ? "_on" : ""}`);
     }
     // A new test code for this automation, replacing the one it had. Shown on its page until it expires.
     if ((m = path.match(/^\/automations\/(\d+)\/test$/)) && form) {
@@ -956,6 +1006,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       if (!current) return notFound(res);
       const action = m[2];
       if (action === "delete" && !current.archived_at) return redirect(res, `${BASE}/automations?e=rules.not_archived`);
+      if (action === "toggle" && !current.enabled && notWritten(current.id)) return redirect(res, `${BASE}/automations?e=rules.unwritten`);
       if (action === "delete") store.deleteRule(current.id);
       else if (action === "archive") store.archiveRule(current.id, now());
       else if (action === "restore") store.restoreRule(current.id, now());
