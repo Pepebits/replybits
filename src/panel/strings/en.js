@@ -986,7 +986,6 @@ export default {
     offAsk: "Turn off two-step verification?",
     offAskBody: "Anyone who gets the password will be able to sign in. Your recovery codes will stop working. Confirm with your password and a code from the app.",
     offSubmit: "Turn off two-step verification",
-    danger: "Danger zone",
     recoveryLeft: "Unused recovery codes: {n} of {total}.",
     recoveryLow: "You are running low on recovery codes. Generate new ones.",
     recoveryTitle: "Recovery codes",
