@@ -1294,14 +1294,20 @@
 
   // The focus after a question closes. Opening a dialog closes every popover, so a question asked from inside the
   // contact's panel ("Detalles" on a laptop or a phone) has its button hidden by then: the dialog would give the focus
-  // back to nothing. In that case it goes to "Detalles", which opens the panel again. Each dialog keeps who opened it.
+  // back to nothing. In that case it goes to "Detalles", which opens the panel again. "Detalles" takes the focus just
+  // before the dialog opens, so the dialog itself gives it back there as it closes; each dialog also keeps who opened
+  // it, and its close event moves the focus there if it still fell on nothing.
   const openers = new WeakMap();
   document.addEventListener(
     "click",
     (e) => {
       const button = e.target instanceof Element ? e.target.closest('button[commandfor][command="show-modal"]') : null;
       const target = button && document.getElementById(button.getAttribute("commandfor"));
-      if (target instanceof HTMLDialogElement) openers.set(target, button);
+      if (!(target instanceof HTMLDialogElement)) return;
+      openers.set(target, button);
+      const panel = button.closest("#contact-panel");
+      const details = document.querySelector(".chat-details");
+      if (panel?.matches(":popover-open") && details?.checkVisibility()) details.focus({ preventScroll: true });
     },
     true,
   );
