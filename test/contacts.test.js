@@ -75,7 +75,7 @@ test("contacts: tags from the contact page and the conversation, with their limi
   assert.match(thread, /<li class="tag-chip"><svg[^>]*>.*?<\/svg><span class="tag-name">pidió precios<\/span><form method="post" action="\/panel\/contacts\/\d+\/tags\/\d+\/remove">/);
   assert.match(thread, /<span class="sr-only">Quitar la etiqueta pidió precios<\/span>/);
   assert.match(thread, /<input type="hidden" name="back" value="\/panel\/inbox\/\d+">/);
-  assert.match(thread, /<a class="btn" href="\/panel\/contacts\/\d+">/);
+  assert.match(thread, /<p class="panel-more"><a href="\/panel\/contacts\/\d+">Ver ficha completa<\/a>/);
   const tag = s.tagByName("pidió precios");
   res = await p.post(`/panel/contacts/${c.id}/tags/${tag.id}/remove`, { back: `/panel/inbox/${c.id}` });
   assert.equal(res.location, `/panel/inbox/${c.id}?m=contacts.untagged`);

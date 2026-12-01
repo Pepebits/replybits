@@ -209,7 +209,7 @@ test("live: the conversation list as JSON, for the inbox and for the list beside
   const page = JSON.parse((await p.request("/panel/inbox/rows")).text);
   assert.equal(page.rows.length, 2);
   assert.equal(page.total, "2 conversaciones");
-  assert.deepEqual(Object.keys(page.rows[0]).sort(), ["closed", "current", "id", "last", "name", "never", "simulated", "unread", "when", "you"]);
+  assert.deepEqual(Object.keys(page.rows[0]).sort(), ["closed", "count", "current", "id", "initials", "last", "name", "never", "simulated", "tint", "unread", "when", "you"]);
   assert.equal(page.rows.find((r) => r.id === a.id).last, "<b>uno</b>");
   const side = JSON.parse((await p.request(`/panel/inbox/rows?side=1&current=${a.id}`)).text);
   assert.equal(side.rows.find((r) => r.id === a.id).current, true);

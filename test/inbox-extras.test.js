@@ -50,7 +50,7 @@ test("human agent: 24 hours is the standard window, then up to 7 days tagged hum
   const { p, c } = await conversation(t, {}, DAY - 30 * MIN);
   // Inside 24 hours: the standard rule, no tag.
   let page = (await p.request(`/panel/inbox/${c.id}`)).text;
-  assert.ok(page.includes("Puedes responder durante 30 min más"));
+  assert.ok(page.includes("Te quedan 30 min para responder."));
   assert.equal(page.includes("Plazo de agente humano"), false);
   await p.post(`/panel/inbox/${c.id}/reply`, { text: "dentro de las 24 h" });
   await p.app.processor.tick();

@@ -297,6 +297,16 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   last_ok_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions (user_id);
+-- Quick replies: texts the business saves to put in the composer with one tap, at most QUICK_MAX of them. Its own
+-- words, not anybody's personal data: stored as they are. position: their order in the bar.
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  title      TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 // Columns added after the first release. An older database gets them on start.
@@ -354,6 +364,9 @@ const ADDED = {
   // The session (its id_hash) that registered the browser, so ending that session, or every other one, takes it along.
   push_subscriptions: { session_hash: "TEXT" },
   events: { user_id: "INTEGER", username: "TEXT" },
+  // An internal note about the person, only for the panel's users: sealed with its own key, as message text is.
+  // note_at and note_by: when and by whom it was last edited (the history keeps the same, never the text).
+  contacts: { note: "TEXT", note_at: "INTEGER", note_by: "TEXT" },
 };
 // The single owner of older versions, kept under these settings until it becomes the first user.
 const OWNER_KEYS = ["panel_pw", "totp_secret", "totp_pending", "totp_last_step"];
@@ -390,6 +403,13 @@ export const RUN_TRIGGERS = TRIGGERS.filter((k) => k !== "inbox");
 export { MAX_TAGS, MAX_CONTACT_TAGS, TAG_MAX, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
 // Instagram's standard messaging window: a reply is possible up to 24 hours after the person's last message.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
+// Quick replies: how many, and how long a title may be. Their text has the reply's own limit (REPLY_MAX_BYTES).
+export const QUICK_MAX = 20;
+export const QUICK_TITLE_MAX = 40;
+// An internal note about a contact: at most this many characters.
+export const NOTE_MAX = 2000;
+// The filters of the inbox's list (see inboxWhere).
+export const INBOX_FILTERS = ["all", "unread", "window", "unanswered", "closed"];
 // The UTC day of a time, as daily_stats keeps it.
 export const dayOf = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
 
@@ -638,11 +658,13 @@ export function openStore(path, { box = PLAIN } = {}) {
   // ---------- inbox ----------
   const texts = box.sealer ? box.sealer("messages") : { seal: (v) => v, tryOpen: (v) => v };
   const messageRow = (m) => (m ? { ...m, text: m.text == null ? null : texts.tryOpen(m.text) } : null);
+  const notes = box.sealer ? box.sealer("notes") : { seal: (v) => v, tryOpen: (v) => v };
   // "all", "unanswered" (their last message is newer than the account's, and it is open) or "closed".
   // "window": unanswered and still inside the 24 hours in which a reply can go (`now` is the time to count from).
   const inboxWhere = ({ q: text = "", filter = "all", now = Date.now() } = {}) => {
     const where = [];
     const args = [];
+    if (filter === "unread") where.push("closed = 0 AND unread > 0");
     if (filter === "unanswered") where.push("closed = 0 AND last_in_at IS NOT NULL AND last_in_at > COALESCE(last_out_at, 0)");
     if (filter === "window") where.push("closed = 0 AND last_in_at > ? AND last_in_at > COALESCE(last_out_at, 0)"), args.push(now - WINDOW_MS);
     if (filter === "closed") where.push("closed = 1");
@@ -973,6 +995,51 @@ export function openStore(path, { box = PLAIN } = {}) {
         return { ok: true, added: true, tag };
       });
     },
+    // ---------- a contact's internal note ----------
+    // { text, at, by }, the text opened; text is "" when there is none (or it was sealed with another key).
+    noteOf(id) {
+      const r = q(`SELECT note, note_at, note_by FROM contacts WHERE id = ?`).get(Number(id));
+      if (!r) return null;
+      return { text: r.note ? (notes.tryOpen(r.note) ?? "") : "", at: r.note_at ?? null, by: r.note_by ?? null };
+    },
+    // An empty text clears it. False when there is no such contact.
+    setNote(id, text, by, now) {
+      const clean = String(text ?? "");
+      const changed = q(`UPDATE contacts SET note = ?, note_at = ?, note_by = ? WHERE id = ?`).run(clean ? notes.seal(clean) : null, now, by ?? null, Number(id)).changes > 0;
+      // secure_delete overwrote the old sealed text in the file; the write-ahead log has it until it is reset.
+      if (changed) checkpoint();
+      return changed;
+    },
+    // How the conversation started: the first message stored of a contact, with who wrote it. null with none.
+    firstMessage: (id) => q(`SELECT direction, source, rule_id, rule, at FROM messages WHERE contact_id = ? ORDER BY at, id LIMIT 1`).get(Number(id)) ?? null,
+    // The automations that reached one contact, with what came of the latest time each did: [{ ruleId, rule, status,
+    // at }], newest first. status: a run's (sending, active, waiting, done, too_late, failed, stopped) or, for an
+    // automation of one message, that message's (queued, sent, dry_run, failed, seen). Test runs are left out.
+    contactAutomations(id) {
+      const by = new Map();
+      const keep = (ruleId, rule, status, at, run) => {
+        const had = by.get(ruleId);
+        if (!had || at > had.at || (at === had.at && run)) by.set(ruleId, { ruleId, rule: rule || had?.rule || "", status, at });
+        else if (!had.rule && rule) had.rule = rule;
+      };
+      for (const m of q(`SELECT rule_id, rule, status, seen_at, at FROM messages WHERE contact_id = ? AND source = 'automation' AND test = 0 AND rule_id > 0`).all(Number(id))) keep(m.rule_id, m.rule, m.seen_at ? "seen" : (m.status ?? "sent"), m.at, false);
+      for (const r of q(`SELECT r.rule_id, COALESCE(u.name, '') AS rule, r.status, r.updated_at FROM runs r LEFT JOIN rules u ON u.id = r.rule_id WHERE r.contact_id = ? AND r.test = 0`).all(Number(id))) keep(r.rule_id, r.rule, r.status, r.updated_at, true);
+      return [...by.values()].sort((a, b) => b.at - a.at || a.rule.localeCompare(b.rule));
+    },
+    // ---------- quick replies ----------
+    quickReplies: () => q(`SELECT id, title, text, position, created_at, updated_at FROM quick_replies ORDER BY position, id`).all(),
+    quickReply: (id) => q(`SELECT id, title, text, position, created_at, updated_at FROM quick_replies WHERE id = ?`).get(Number(id)) ?? null,
+    quickReplyCount: () => q(`SELECT COUNT(*) AS n FROM quick_replies`).get().n,
+    // A new one at the end. null when there are QUICK_MAX already.
+    addQuickReply(title, text, now) {
+      return tx(() => {
+        if (q(`SELECT COUNT(*) AS n FROM quick_replies`).get().n >= QUICK_MAX) return null;
+        const at = q(`SELECT COALESCE(MAX(position), 0) + 1 AS n FROM quick_replies`).get().n;
+        return Number(q(`INSERT INTO quick_replies (title, text, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(String(title), String(text), at, now, now).lastInsertRowid);
+      });
+    },
+    updateQuickReply: (id, title, text, now) => q(`UPDATE quick_replies SET title = ?, text = ?, updated_at = ? WHERE id = ?`).run(String(title), String(text), now, Number(id)).changes > 0,
+    deleteQuickReply: (id) => q(`DELETE FROM quick_replies WHERE id = ?`).run(Number(id)).changes > 0,
     removeContactTag: (contactId, tagId) => q(`DELETE FROM contact_tags WHERE contact_id = ? AND tag_id = ?`).run(Number(contactId), Number(tagId)).changes > 0,
     // A tag, and every contact's copy of it.
     deleteTag: (id) =>

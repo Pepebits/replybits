@@ -33,6 +33,11 @@ const PATHS = {
   contacts: "M3 4h18v16H3zM6 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0M5 17a3 3 0 0 1 6 0M14 9h4M14 13h4",
   tag: "M3 3h8l10 10-8 8L3 11zM7 7h1",
   close: "M6 6l12 12M18 6L6 18",
+  // the inbox: search, the contact's details, and a message's status (sent, seen)
+  search: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6",
+  info: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 11v6M12 7v1",
+  check: "M5 12l5 5 9-10",
+  checks: "M2 12l5 5 9-10M12 16l1 1 9-10",
   download: "M12 3v12M7 10l5 5 5-5M4 21h16",
   // figures: a comparison with the period before, the chart, the service's state, a counted link
   trendUp: "M4 17l6-6 4 4 7-7M15 8h6v6",

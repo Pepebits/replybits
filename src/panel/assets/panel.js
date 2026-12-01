@@ -25,7 +25,18 @@
   // <message-builder>
   // One message of a conversation, built node by node from the fields the server sends (its messageView): the same
   // markup the server writes (a test compares the two). Every field goes in as text, never as markup. `icon(kind)`
-  // gives a copy of the icon for "auto" (an automation's message) or "out" (any other of the account's).
+  // gives a copy of the icon for "auto" (an automation's message), "out" (any other of the account's) or a status's
+  // kind (on, sent, failed, queued, dry_run). A status is its icon and its words (buildStatus, also used while sending).
+  const buildStatus = (doc, s, icon) => {
+    const span = doc.createElement("span");
+    span.className = `msg-status msg-status-${s.kind}`;
+    const mark = icon(s.kind);
+    if (mark) span.append(mark);
+    const words = doc.createElement("span");
+    words.textContent = String(s.label);
+    span.append(words);
+    return span;
+  };
   const buildMessage = (doc, v, icon) => {
     const el = (tag, cls, text) => {
       const n = doc.createElement(tag);
@@ -55,7 +66,7 @@
     time.setAttribute("data-fmt", "time");
     meta.append(time);
     if (v.edited) meta.append(doc.createTextNode(" "), el("span", "msg-edited", v.edited));
-    if (v.status && /^[a-z_]{1,20}$/.test(v.status.kind)) meta.append(doc.createTextNode(" "), el("span", `badge badge-${v.status.kind}`, v.status.label));
+    if (v.status && /^[a-z_]{1,20}$/.test(v.status.kind)) meta.append(doc.createTextNode(" "), buildStatus(doc, v.status, icon));
     if (v.error) meta.append(doc.createTextNode(" "), el("span", "err", v.error));
     if (v.retry) {
       const again = el("button", "btn msg-retry", v.retry);
@@ -74,20 +85,43 @@
   // Dates arrive in UTC: shown in the reader's own time zone, in the page's language. A message's time is the hour
   // alone ("time"); the line between days of a conversation is the day alone ("day").
   const lang = document.documentElement.lang || undefined;
+  const relative = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
   const formats = {
     full: new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short" }),
     time: new Intl.DateTimeFormat(lang, { timeStyle: "short" }),
     day: new Intl.DateTimeFormat(lang, { dateStyle: "long" }),
   };
+  // "when": a conversation's last message in the list, as short as it can be said: the hour today, "yesterday", the
+  // weekday this week, the date before. "ago": how long ago, kept current.
+  const weekday = new Intl.DateTimeFormat(lang, { weekday: "long" });
+  const shortDate = new Intl.DateTimeFormat(lang, { dateStyle: "short" });
+  const daysAgo = (d) => {
+    const today = new Date();
+    return Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000);
+  };
+  const upper = (text) => text.charAt(0).toLocaleUpperCase(lang) + text.slice(1);
+  const agoText = (d) => {
+    const s = Math.round((d.getTime() - Date.now()) / 1000);
+    const a = Math.abs(s);
+    if (a < 3600) return relative.format(a < 60 ? 0 : Math.round(s / 60), "minute");
+    if (a < 86_400) return relative.format(Math.round(s / 3600), "hour");
+    return relative.format(Math.round(s / 86_400), "day");
+  };
   const localTime = (el) => {
     const d = new Date(el.dateTime);
-    if (!Number.isNaN(d.getTime()) && el.dataset.fmt !== "day") el.textContent = (formats[el.dataset.fmt] ?? formats.full).format(d);
+    if (Number.isNaN(d.getTime()) || el.dataset.fmt === "day") return;
+    const fmt = el.dataset.fmt;
+    if (fmt === "when") {
+      const n = daysAgo(d);
+      el.textContent = n <= 0 ? formats.time.format(d) : n === 1 ? upper(relative.format(-1, "day")) : n < 7 ? upper(weekday.format(d)) : shortDate.format(d);
+      el.title = formats.full.format(d);
+    } else if (fmt === "ago") el.textContent = agoText(d);
+    else el.textContent = (formats[fmt] ?? formats.full).format(d);
   };
   // A conversation's days and runs, in the reader's time zone: a line before each day's first message ("Today",
   // "Yesterday" or the date), and a message by the same author within a few minutes of the one before joins its run
   // (its name and initial are then only read out). The server draws the same in UTC; this redraws it.
   const RUN_MS = 10 * 60_000;
-  const relative = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const dayLabel = (d) => {
     const today = new Date();
@@ -133,21 +167,33 @@
     const a = el("a", `convo${v.unread ? " convo-unread" : ""}`);
     a.setAttribute("href", `/panel/inbox/${Number(v.id)}`);
     if (v.current) a.setAttribute("aria-current", "page");
+    const avatar = el("span", `avatar avatar-t${Math.abs(Number(v.tint) || 0) % 6}`, v.initials);
+    avatar.setAttribute("aria-hidden", "true");
     const top = el("span", "convo-top");
     top.append(el("strong", "convo-name", v.name));
-    if (v.unread) top.append(doc.createTextNode(" "), el("span", "badge badge-count", v.unread));
-    if (v.closed) top.append(doc.createTextNode(" "), el("span", "badge badge-off", v.closed));
-    if (v.simulated) top.append(doc.createTextNode(" "), el("span", "badge badge-dry_run", v.simulated));
-    const last = el("span", "convo-last");
-    if (v.you) last.append(el("span", "convo-who", v.you));
-    last.append(doc.createTextNode(String(v.last ?? "")));
+    if (v.closed) top.append(doc.createTextNode(" "), el("span", "pill pill-off", v.closed));
+    if (v.simulated) top.append(doc.createTextNode(" "), el("span", "pill pill-sim", v.simulated));
     const at = el("span", "convo-when");
     if (v.when) {
       const time = el("time", null, v.when.text);
       time.setAttribute("datetime", v.when.iso);
+      time.setAttribute("data-fmt", "when");
       at.append(time);
     } else at.append(doc.createTextNode(String(v.never ?? "")));
-    a.append(top, last, at);
+    top.append(at);
+    const bottom = el("span", "convo-bottom");
+    const last = el("span", "convo-last");
+    if (v.you) last.append(el("span", "convo-who", v.you));
+    last.append(doc.createTextNode(String(v.last ?? "")));
+    bottom.append(last);
+    if (v.unread) {
+      const count = el("span", "convo-count");
+      const shown = el("span", null, v.count);
+      shown.setAttribute("aria-hidden", "true");
+      count.append(shown, el("span", "sr-only", v.unread));
+      bottom.append(count);
+    }
+    a.append(avatar, top, bottom);
     li.append(a);
     return li;
   };
@@ -211,6 +257,7 @@
     const badge = (n) => {
       const label = nav.querySelector('a[href="/panel/inbox"] .side-label');
       if (!label || !Number.isInteger(n) || n < 0) return;
+      if (!n) for (const seg of document.querySelectorAll("[data-unread-segment]")) seg.hidden = true;
       let count = label.querySelector(".nav-count");
       if (!n) return count?.remove();
       if (!count) {
@@ -222,10 +269,17 @@
       words.className = "sr-only";
       words.textContent = ` ${nav.dataset.unreadLabel}`;
       count.replaceChildren(document.createTextNode(new Intl.NumberFormat(document.documentElement.lang || undefined).format(n)), words);
+      // The inbox's "Unread" segment carries the same number.
+      for (const seg of document.querySelectorAll("[data-unread-segment]")) {
+        seg.textContent = n ? new Intl.NumberFormat(document.documentElement.lang || undefined).format(n) : "";
+        seg.hidden = !n;
+      }
     };
+    // The icons in #msg-icons, in the server's order (MSG_ICONS in views.js).
+    const ICON_KINDS = ["auto", "out", "on", "sent", "failed", "queued", "dry_run"];
     const icon = (kind) => {
       const svgs = icons?.content.querySelectorAll("svg");
-      const svg = svgs?.[kind === "auto" ? 0 : 1];
+      const svg = svgs?.[Math.max(0, ICON_KINDS.indexOf(kind))];
       return svg ? svg.cloneNode(true) : null;
     };
     const build = (v) => {
@@ -402,7 +456,7 @@
         const li = buildConvo(document, v);
         for (const time of li.querySelectorAll("time")) localTime(time);
         const old = before.get(String(Number(v.id)));
-        const wasUnread = old?.querySelector(".badge-count")?.textContent ?? "";
+        const wasUnread = old?.querySelector(".convo-count .sr-only")?.textContent ?? "";
         if (v.unread && v.unread !== wasUnread) fresh.push(v.name);
         if (old) {
           // The old node stays (with its focus); only what is inside it changes.
@@ -680,12 +734,9 @@
       const mark = (li, kind, label, error = null) => {
         const meta = li.querySelector(".msg-meta");
         if (!meta) return;
-        meta.querySelector(".badge")?.remove();
+        meta.querySelector(".msg-status")?.remove();
         meta.querySelector(".err")?.remove();
-        const b = document.createElement("span");
-        b.className = `badge badge-${kind}`;
-        b.textContent = label;
-        meta.append(document.createTextNode(" "), b);
+        meta.append(document.createTextNode(" "), buildStatus(document, { kind, label }, icon));
         if (error) {
           const err = document.createElement("span");
           err.className = "err";
@@ -871,6 +922,13 @@
           for (const f of compose?.querySelectorAll("textarea, button[type=submit]") ?? []) f.disabled = true;
         }
         if (noteText.textContent !== text) noteText.textContent = text;
+        // The contact's panel shows the same window as a bar and in words.
+        const open = age < DAY || (note.dataset.human && age < 7 * DAY);
+        const rest = open ? (age < DAY ? DAY : 7 * DAY) - age : 0;
+        const bar = document.querySelector("[data-window-bar]");
+        if (bar) bar.value = Math.max(0, Math.min(Number(bar.max) || DAY, rest));
+        const words = document.querySelector("[data-window-left]");
+        if (words && open) words.textContent = leftText(rest);
       };
       tickWindow();
       every = setInterval(tickWindow, 30_000);
@@ -1101,6 +1159,86 @@
 
   for (const el of document.querySelectorAll("time[datetime]")) localTime(el);
   for (const list of document.querySelectorAll("ol.thread")) regroup(list);
+  // "5 minutes ago" stays true while the page is open.
+  if (document.querySelector('time[data-fmt="ago"], time[data-fmt="when"]')) setInterval(() => {
+    for (const el of document.querySelectorAll('time[data-fmt="ago"], time[data-fmt="when"]')) localTime(el);
+  }, 60_000);
+
+  // Quick replies: without this script each is a link that opens the conversation with its text in the box. Here the
+  // row becomes a toolbar (one stop for the Tab key, arrow keys between its buttons) whose buttons put the text where
+  // the cursor is, replacing what is selected. Nothing is sent: the text can be changed first.
+  const quick = document.querySelector("[data-quick]");
+  const replyBox = document.getElementById("reply-text");
+  const quickList = quick?.querySelector(".quick-list");
+  if (quick && quickList && replyBox) {
+    const bar = document.createElement("div");
+    bar.className = "quick-list";
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-labelledby", "quick-label");
+    bar.setAttribute("aria-controls", "reply-text");
+    bar.setAttribute("focusgroup", "toolbar wrap");
+    const buttons = [...quickList.querySelectorAll("a[data-text]")].map((a) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn";
+      b.textContent = a.textContent;
+      b.dataset.text = a.dataset.text;
+      return b;
+    });
+    bar.append(...buttons);
+    quickList.replaceWith(bar);
+    bar.addEventListener("click", (e) => {
+      const b = e.target instanceof Element ? e.target.closest("button[data-text]") : null;
+      if (!b || replyBox.disabled) return;
+      const start = replyBox.selectionStart ?? replyBox.value.length;
+      const end = replyBox.selectionEnd ?? start;
+      replyBox.setRangeText(b.dataset.text ?? "", start, end, "end");
+      replyBox.dispatchEvent(new Event("input", { bubbles: true }));
+      replyBox.focus();
+    });
+    // Where the browser has no focusgroup: one button in the Tab order, the arrows, Home and End move between them.
+    if (!("focusGroup" in HTMLElement.prototype) && buttons.length) {
+      buttons.forEach((b, i) => (b.tabIndex = i ? -1 : 0));
+      bar.addEventListener("focusin", ({ target }) => {
+        if (buttons.includes(target)) buttons.forEach((b) => (b.tabIndex = b === target ? 0 : -1));
+      });
+      bar.addEventListener("keydown", (e) => {
+        const i = buttons.indexOf(document.activeElement);
+        if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+        const rtl = getComputedStyle(bar).direction === "rtl";
+        const step = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 }[e.key];
+        const to = e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 : step ? (i + step + buttons.length) % buttons.length : -1;
+        if (to < 0) return;
+        e.preventDefault();
+        buttons[to].focus();
+      });
+    }
+  }
+
+  // The contact's panel. On a wide screen it is a column of the page and "Details" hides it or shows it again (for
+  // more room for the conversation); on a narrower one it opens over the page, as a popover, by itself.
+  const details = document.querySelector(".chat-details[popovertarget]");
+  const panel = document.getElementById("contact-panel");
+  const inboxBox = panel?.closest(".inbox");
+  if (details && panel && inboxBox) {
+    // The stylesheet says when the panel is a column of the page (--panel-docks: 1, a container query).
+    const wide = () => !panel.matches(":popover-open") && getComputedStyle(panel).getPropertyValue("--panel-docks").trim() === "1";
+    const sync = () => {
+      if (wide()) details.setAttribute("aria-expanded", String(!inboxBox.classList.contains("panel-hidden")));
+      else {
+        inboxBox.classList.remove("panel-hidden");
+        details.removeAttribute("aria-expanded");
+      }
+    };
+    details.addEventListener("click", (e) => {
+      if (!wide()) return;
+      e.preventDefault();
+      inboxBox.classList.toggle("panel-hidden");
+      sync();
+    });
+    if (typeof ResizeObserver === "function") new ResizeObserver(sync).observe(inboxBox);
+    sync();
+  }
   // Where the stylesheet cannot open a conversation at its newest message, the script does. On a phone the page itself
   // scrolls, and the stylesheet lands that message at the top of the screen: the script puts it at the bottom, just
   // above the composer, with the messages before it in sight. After the days and runs are redrawn, which may change
