@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.1] - 2026-12-01
+## [1.3.0] - 2026-12-01
 
 ### Fixed
 - **A reply's status follows by itself.** Queued, sent, failed and seen changed a message without
@@ -23,6 +23,23 @@ All notable changes to this project are documented here. The format follows
 - An echo stored before the answer to the send is taken out of the open pages, not shown twice.
 
 ### Changed
+- **The inbox has a new, lighter look.** Neutral surfaces, rounded cards and bubbles, soft shadows
+  (1 px edges in the dark theme), built on its own CSS tokens (`body.soft`) so the rest of the panel
+  can move to it later. The account's messages are yellow bubbles at the right, the person's grey at
+  the left; an automation's carry "Automático · its name" above; the time and the status, in words
+  with an icon ("Enviado", "Visto", "En cola", "Fallo"), sit small under the bubble. The unread line
+  is red, the day a quiet pill.
+- **The list of conversations.** Each row has the person's initials in a colour of their own, the name
+  and the last message on one line each (cut with "…"), the time, and the unread count in a red
+  circle. The filters are one segmented control (Todas · Sin leer · Para responder · Cerradas) with
+  the search above the list. On a wide screen the inbox shows the list beside an empty space for the
+  conversation; a conversation shows the list beside it.
+- **The conversation's header** says when the person last wrote and, when an automation started the
+  conversation, which one. Close and reopen are an icon button beside "Detalles".
+- **The composer is compact**: the quick replies, the text box and "Enviar", then one line with the
+  time left to reply and the keys. On a phone, at rest, it is one row; the quick replies show while
+  writing.
+- The number of unread conversations in the menu is a red rounded count.
 - **Sending without leaving the page.** With the page's script a reply is sent in the background: it
   shows at once as "Enviando…", the box empties and keeps the focus, and its status follows live. A
   refusal puts the text back with the reason. When no answer comes, the message says it is not known
@@ -34,6 +51,20 @@ All notable changes to this project are documented here. The format follows
 - A conversation opens with its newest 100 messages (it showed 200 and dropped the rest).
 
 ### Added
+- **The contact beside the conversation ("Detalles").** A third column on a wide screen (hidden and
+  shown again with "Detalles"), over the page on a laptop or a phone: the Instagram profile, first
+  contact, messages in and out, the reply window as a bar with the exact time it ends, tags (add and
+  remove in place), the automations that reached the person with their status, and a link to the
+  full record.
+- **Internal notes** about a person, in that panel: up to 2000 characters, for administrators and
+  editors, sealed in the database with their own key, gone with the contact. The history says a note
+  was edited, never what it says.
+- **Quick replies.** Up to 20 saved texts with a title (Bandeja → the pencil above the text box),
+  each within the 1000-byte limit. A tap puts the text where the cursor is, without sending it; the
+  bar is a toolbar (one Tab stop, arrow keys between its buttons). Without the script each one opens
+  the conversation with its text in the box. Administrators and editors manage them.
+- A "Sin leer" filter: open conversations with something unread.
+- A link before the thread takes the keyboard focus to the "Nuevos" line.
 - "Ver mensajes anteriores" loads the older messages above, 50 at a time, also on reaching the top;
   without the script it opens them as a page.
 - A "Nuevos" line where the unread messages start when a conversation is opened.
@@ -236,7 +267,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
-[1.2.1]: https://github.com/Pepebits/replybits/compare/v1.2.0...v1.2.1
+[1.3.0]: https://github.com/Pepebits/replybits/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Pepebits/replybits/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Pepebits/replybits/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/Pepebits/replybits/compare/v1.1.0...v1.1.1
