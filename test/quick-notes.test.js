@@ -31,7 +31,7 @@ test("quick replies: added, changed and deleted (asked first) from their page un
   const c = contact(p);
   let page = (await p.request("/panel/inbox/replies")).text;
   assert.match(page, /<title>Respuestas rápidas · ReplyBits<\/title>/);
-  assert.match(page, /<body class="soft">/);
+  assert.match(page, /<body>/);
   assert.match(page, /Todavía no hay respuestas rápidas\./);
   // Added: title and text, trimmed; the text keeps its line breaks.
   let res = await p.post("/panel/inbox/replies", { title: "  Precios  ", text: " 24 € el kilo.\r\nMolido gratis. " });

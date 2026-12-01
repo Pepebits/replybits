@@ -111,9 +111,7 @@ const NAV_HREF = { ...Object.fromEntries(NAV.map(([key, path]) => [key, BASE + p
 // `unread`: open conversations with something not read yet, a number next to the inbox in the menu.
 // `actions`: controls for the whole page, in its header row (the period of the figures).
 // `editor`: the automation canvas, the one page that loads flow-editor.js.
-// `look`: "soft", the panel's lighter look (rounded cards, soft shadows, its own tokens in panel.css). Only the inbox
-// has it for now; any page can take it.
-function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false, editor = false, look = null }) {
+function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false, editor = false }) {
   const ctx = requestContext();
   const theme = THEMES.includes(ctx.theme) ? ctx.theme : "auto";
   const menu = Boolean(csrf) && !bare;
@@ -140,7 +138,7 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <script src="${BASE}/assets/panel.js?v=${V}" defer></script>
 ${editor ? html`<script src="${BASE}/assets/flow-editor.js?v=${V}" defer></script>
 ` : ""}</head>
-<body${narrow || look ? raw(` class="${[narrow ? "narrow" : "", look === "soft" ? "soft" : ""].filter(Boolean).join(" ")}"`) : ""}>
+<body${narrow ? raw(' class="narrow"') : ""}>
 <a class="skip" href="#main">${t.skip}</a>
 <div class="shell${folded ? " folded" : ""}">
 <header class="side">
@@ -1674,7 +1672,6 @@ export function inboxPage({ csrf, dryRun, me = null, pushKey = null, pushMine = 
   return page({
     title: i.title,
     nav: "inbox",
-    look: "soft",
     csrf,
     dryRun,
     me,
@@ -1852,7 +1849,6 @@ ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` :
     title: contactName(c),
     subtitle: null,
     nav: "inbox",
-    look: "soft",
     csrf,
     dryRun,
     me,
@@ -1927,7 +1923,6 @@ ${err.text ? html`<span id="err-${id}-text" class="field-error">${err.text}</spa
   return page({
     title: q.title_page,
     nav: "inbox",
-    look: "soft",
     csrf,
     dryRun,
     me,
@@ -2084,7 +2079,7 @@ export function flowSvg(graph, { id = "flow", rule = null, figures = null, bad =
 ${stepSummary(s, graph, rule)
   .slice(0, 1)
   .map((line) => html`<text class="flow-card-text" x="${s.x + 12}" y="${s.y + 50}">${line}</text>`)}
-${figures ? html`<text class="flow-card-fig" x="${s.x + 12}" y="${s.y + CARD_HEAD + 16}">${cut(stepFigure(s, figures.totals, figures.runs), 34)}</text>` : ""}
+${figures ? html`<rect class="flow-card-pill" x="${s.x + 8}" y="${s.y + CARD_HEAD + 1}" width="${CARD_W - 16}" height="22" rx="11"/><text class="flow-card-fig" x="${s.x + 18}" y="${s.y + CARD_HEAD + 16}">${cut(stepFigure(s, figures.totals, figures.runs), 34)}</text>` : ""}
 ${outs.map((o, i) => html`<text class="flow-out" x="${s.x + 12}" y="${rowY(s, i)}">${cut(outLabel(s, o), o.to ? 26 : 19)}${o.to ? "" : html` · ${t.flows.endShort}`}</text><circle class="flow-port${o.to ? "" : " flow-port-open"}" cx="${s.x + CARD_W}" cy="${rowY(s, i) - 5}" r="6"/>`)}
 </g>`;
   };
