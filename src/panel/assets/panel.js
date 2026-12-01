@@ -1292,6 +1292,28 @@
     button.hidden = false;
   }
 
+  // The focus after a question closes. Opening a dialog closes every popover, so a question asked from inside the
+  // contact's panel ("Detalles" on a laptop or a phone) has its button hidden by then: the dialog would give the focus
+  // back to nothing. In that case it goes to "Detalles", which opens the panel again. Each dialog keeps who opened it.
+  const openers = new WeakMap();
+  document.addEventListener(
+    "click",
+    (e) => {
+      const button = e.target instanceof Element ? e.target.closest('button[commandfor][command="show-modal"]') : null;
+      const target = button && document.getElementById(button.getAttribute("commandfor"));
+      if (target instanceof HTMLDialogElement) openers.set(target, button);
+    },
+    true,
+  );
+  for (const dialog of document.querySelectorAll("dialog.ask")) {
+    dialog.addEventListener("close", () => {
+      const opener = openers.get(dialog);
+      if (!opener || opener.checkVisibility() || !opener.closest("#contact-panel")) return;
+      const details = document.querySelector(".chat-details");
+      if (details?.checkVisibility()) details.focus();
+    });
+  }
+
   // <button commandfor="id" command="show-modal"> where the browser does not do it by itself.
   if (!("commandForElement" in HTMLButtonElement.prototype)) {
     document.addEventListener("click", (e) => {
