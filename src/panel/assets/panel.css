@@ -443,134 +443,376 @@ main { flex: 1 0 auto; }
 .chart-data > summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 700; width: fit-content; }
 .chart-data[open] > summary { margin-bottom: 8px; }
 
+/* ---------- the soft look ---------- */
+/* A lighter look on its own tokens: neutral surfaces, rounded cards (16 px) and bubbles, soft shadows, 1 px edges. It
+   is scoped to <body class="soft"> (page({ look: "soft" })), the inbox for now; any page can take it. In the dark the
+   shadows do not show, so the edges carry the shapes there (a light 1 px border, as on the ink sidebar). Every grey
+   that carries text is at least 4.5:1 on the surface it sits on; every edge that tells a control apart, 3:1. */
+.soft {
+  --s-bg: #f6f4f3;
+  --s-surface: #ffffff;
+  --s-sunken: #f1eeed;          /* fields, the segments' track, quiet buttons */
+  --s-hover: #f4f1f0;
+  --s-text: #1c1b1b;
+  --s-muted: #5a5756;           /* 7.1:1 on white, 6.3:1 on the sunken grey */
+  --s-line: #e6e2e0;            /* hairlines between parts of a card */
+  --s-edge: #e0dbd9;            /* a card's edge, under its shadow */
+  --s-field: #858080;           /* the edge of a field or a picked segment: 3.7:1 on white */
+  --s-shadow-1: 0 1px 2px rgb(28 27 27 / 0.06), 0 2px 8px rgb(28 27 27 / 0.05);
+  --s-shadow-2: 0 12px 32px rgb(28 27 27 / 0.16);
+  --s-radius: 12px;
+  --s-radius-card: 16px;
+  --s-radius-bubble: 18px;
+  --s-accent: #fdd400;          /* the account's bubbles and the main button: ink on it, 11.9:1 */
+  --s-accent-fg: #1c1b1b;
+  --s-accent-edge: #d9b600;
+  --s-accent-hover: #ffe14d;
+  --s-bubble-in: #efecea;       /* the person's bubbles */
+  --s-bubble-in-edge: #e3dfdd;
+  --s-selected: #fff4bf;        /* the open conversation: a yellow wash and an ink bar at its edge */
+  --s-selected-edge: #1c1b1b;
+  --s-alert: #bb0018;           /* unread counts and the "new" line: white on it, 6.7:1 */
+  --s-alert-fg: #ffffff;
+  --s-alert-text: #a3001a;      /* red words on white: 7.2:1 */
+  --s-ok: #d9f6f4;  --s-ok-fg: #00534e;
+  --s-warn: #fff1b8; --s-warn-fg: #5c4700;
+  --s-off: #ecebea; --s-off-fg: #474443;
+  --column: 108rem;             /* the inbox uses a wide screen's room (the gutter is worked out again from it) */
+  --gutter: max(var(--pad), calc((100% - var(--column)) / 2));
+  --bg: var(--s-bg);
+}
+.soft .avatar-t0 { --av-bg: #fde3c4; --av-fg: #7a3a00; }
+.soft .avatar-t1 { --av-bg: #d2f1de; --av-fg: #0d5a2c; }
+.soft .avatar-t2 { --av-bg: #ebdcfb; --av-fg: #5a2a8a; }
+.soft .avatar-t3 { --av-bg: #d3eafb; --av-fg: #0b4f7c; }
+.soft .avatar-t4 { --av-bg: #fff0a3; --av-fg: #634b00; }
+.soft .avatar-t5 { --av-bg: #fbdae3; --av-fg: #8a1d3d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .soft {
+    --s-bg: #131212; --s-surface: #1c1b1b; --s-sunken: #262424; --s-hover: #242222; --s-text: #ece8e6; --s-muted: #b3adab;
+    --s-line: #333030; --s-edge: #3d3939; --s-field: #8f8987; --s-shadow-1: none; --s-shadow-2: 0 12px 32px rgb(0 0 0 / 0.6);
+    --s-accent: #e6c21a; --s-accent-fg: #131212; --s-accent-edge: #f5d64a; --s-accent-hover: #f2cf3c;
+    --s-bubble-in: #2a2828; --s-bubble-in-edge: #4a4545; --s-selected: #2e2700; --s-selected-edge: #f2cf3c;
+    --s-alert: #ff8f85; --s-alert-fg: #131212; --s-alert-text: #ffa59c;
+    --s-ok: #0f2e2c; --s-ok-fg: #6fe0d8; --s-warn: #2e2700; --s-warn-fg: #f2cf3c; --s-off: #2c2929; --s-off-fg: #d6d0ce;
+  }
+  :root:not([data-theme="light"]) .soft .avatar-t0 { --av-bg: #4a2c0c; --av-fg: #ffd2a1; }
+  :root:not([data-theme="light"]) .soft .avatar-t1 { --av-bg: #12392a; --av-fg: #a6ebc4; }
+  :root:not([data-theme="light"]) .soft .avatar-t2 { --av-bg: #34204d; --av-fg: #dcc4fa; }
+  :root:not([data-theme="light"]) .soft .avatar-t3 { --av-bg: #0f3049; --av-fg: #aad7f7; }
+  :root:not([data-theme="light"]) .soft .avatar-t4 { --av-bg: #3d3300; --av-fg: #f5de6b; }
+  :root:not([data-theme="light"]) .soft .avatar-t5 { --av-bg: #4a1626; --av-fg: #f9b8ca; }
+}
+:root[data-theme="dark"] .soft {
+  --s-bg: #131212; --s-surface: #1c1b1b; --s-sunken: #262424; --s-hover: #242222; --s-text: #ece8e6; --s-muted: #b3adab;
+  --s-line: #333030; --s-edge: #3d3939; --s-field: #8f8987; --s-shadow-1: none; --s-shadow-2: 0 12px 32px rgb(0 0 0 / 0.6);
+  --s-accent: #e6c21a; --s-accent-fg: #131212; --s-accent-edge: #f5d64a; --s-accent-hover: #f2cf3c;
+  --s-bubble-in: #2a2828; --s-bubble-in-edge: #4a4545; --s-selected: #2e2700; --s-selected-edge: #f2cf3c;
+  --s-alert: #ff8f85; --s-alert-fg: #131212; --s-alert-text: #ffa59c;
+  --s-ok: #0f2e2c; --s-ok-fg: #6fe0d8; --s-warn: #2e2700; --s-warn-fg: #f2cf3c; --s-off: #2c2929; --s-off-fg: #d6d0ce;
+}
+:root[data-theme="dark"] .soft .avatar-t0 { --av-bg: #4a2c0c; --av-fg: #ffd2a1; }
+:root[data-theme="dark"] .soft .avatar-t1 { --av-bg: #12392a; --av-fg: #a6ebc4; }
+:root[data-theme="dark"] .soft .avatar-t2 { --av-bg: #34204d; --av-fg: #dcc4fa; }
+:root[data-theme="dark"] .soft .avatar-t3 { --av-bg: #0f3049; --av-fg: #aad7f7; }
+:root[data-theme="dark"] .soft .avatar-t4 { --av-bg: #3d3300; --av-fg: #f5de6b; }
+:root[data-theme="dark"] .soft .avatar-t5 { --av-bg: #4a1626; --av-fg: #f9b8ca; }
+
+/* The frame of a soft page: a quiet title row and signature, cards, buttons, fields and notices on the tokens. */
+.soft .topbar { background: var(--s-bg); border-bottom: 1px solid var(--s-line); padding-block: 14px; }
+.soft .topbar h1 { font-size: 1.7rem; }
+.soft .foot { background: var(--s-bg); border-top: 1px solid var(--s-line); }
+.soft .content { padding-top: 16px; padding-bottom: 16px; gap: 16px; }
+.soft .card { background: var(--s-surface); border: 1px solid var(--s-edge); border-radius: var(--s-radius-card); box-shadow: var(--s-shadow-1); }
+.soft .card > h2 { background: none; border-bottom: 1px solid var(--s-line); border-radius: var(--s-radius-card) var(--s-radius-card) 0 0; }
+.soft .card-foot { border-top-color: var(--s-line); border-top-width: 1px; background: var(--s-sunken); border-radius: 0 0 calc(var(--s-radius-card) - 1px) calc(var(--s-radius-card) - 1px); }
+.soft .notice { border: 1px solid var(--s-field); border-radius: var(--s-radius); }
+.soft .empty { border: 1px dashed var(--s-field); border-radius: var(--s-radius); }
+.soft .badge { border-width: 1px; border-radius: 999px; padding: 2px 9px; letter-spacing: 0.02em; }
+.soft .btn {
+  border: 1px solid var(--s-field); border-radius: var(--s-radius); box-shadow: var(--s-shadow-1);
+  --btn-bg: var(--s-surface); --btn-fg: var(--s-text); --btn-hover: var(--s-hover);
+}
+.soft .btn-soft { --btn-bg: var(--s-sunken); --btn-hover: var(--s-hover); border-color: transparent; box-shadow: none; outline: 1px solid var(--s-field); outline-offset: -1px; }
+.soft .btn-primary { --btn-bg: var(--s-accent); --btn-fg: var(--s-accent-fg); --btn-hover: var(--s-accent-hover); border-color: var(--s-accent-edge); }
+.soft .btn-danger { --btn-fg: var(--danger-fg); border-color: var(--danger-fg); }
+.soft .btn-danger.btn-solid { --btn-bg: var(--danger-fg); --btn-fg: var(--solid-danger-fg); }
+.soft .btn:disabled { --btn-bg: var(--disabled-bg); --btn-fg: var(--disabled-fg); border-color: var(--disabled-border); box-shadow: none; outline: 0; }
+@media (prefers-reduced-motion: no-preference) { .soft .btn:active { transform: translateY(1px); box-shadow: none; } }
+.soft .btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 7px var(--halo); }
+.soft :is(input:not([type="checkbox"], [type="file"]), select, textarea) { border: 1px solid var(--s-field); border-radius: var(--s-radius); background: var(--s-surface); font-family: var(--font-body); }
+.soft :is(input:not([type="checkbox"], [type="file"]), select, textarea):focus-visible { box-shadow: none; outline: 3px solid var(--focus); outline-offset: 1px; }
+.soft .field-error { border-width: 1px; border-radius: var(--s-radius); }
+.soft .pager .btn { min-width: 44px; }
+
+/* Small rounded labels: a closed conversation, a simulated one, an automation's state. Always words. */
+.pill { display: inline-block; padding: 1px 9px; border: 1px solid var(--s-field); border-radius: 999px; background: var(--s-sunken); color: var(--s-text); font: 600 0.72rem/1.5 var(--font-body); white-space: nowrap; }
+.pill-off, .pill-stopped { background: var(--s-off); color: var(--s-off-fg); }
+.pill-sim, .pill-running { background: var(--s-warn); color: var(--s-warn-fg); border-style: dashed; }
+.pill-done, .pill-sent, .pill-seen { background: var(--s-ok); color: var(--s-ok-fg); }
+.pill-failed { background: var(--s-surface); color: var(--s-alert-text); border: 2px solid var(--s-alert-text); font-weight: 700; }
+
+/* A person's round badge: their initials in their own colour, the same every time (avatar-t0 to t5). */
+.soft .avatar[class*="avatar-t"] { width: 44px; height: 44px; background: var(--av-bg); color: var(--av-fg); font: 800 0.95rem/1 var(--font-head); letter-spacing: 0.02em; }
+.soft .avatar-lg[class*="avatar-t"] { width: 72px; height: 72px; font-size: 1.5rem; }
+
 /* ---------- inbox ---------- */
-/* The number of unread conversations next to the inbox in the menu: a boxed number, not a dot of colour. */
-.nav-count { display: inline-block; min-width: 1.6em; margin-left: 6px; padding: 0 6px; border: 2px solid currentColor; font: 700 0.75rem/1.5 var(--font-mono); text-align: center; }
-.convos { list-style: none; margin: 0; padding: 0; display: grid; border: 2px solid var(--border); background: var(--card); box-shadow: var(--shadow); }
-.convos-live { display: grid; gap: 32px; }   /* the count and the list, redrawn in place by the page's script */
-.convos li + li { border-top: 2px solid var(--line); }
-.convo { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; min-height: 44px; color: var(--text); text-decoration: none; }
-.convo:hover { background: var(--surface); }
-.convo[aria-current="page"] { background: var(--warn-bg); box-shadow: inset 6px 0 0 var(--border); }
-.convo-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.convo-name { overflow-wrap: anywhere; }
-.convo-unread .convo-name { text-decoration: underline 2px; text-underline-offset: 3px; }
-.convo-last { grid-column: 1 / -1; color: var(--muted); font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.convo-when { grid-row: 1; grid-column: 2; color: var(--muted); font: 600 0.78rem/1.4 var(--font-mono); white-space: nowrap; }
-.badge-count { background: var(--primary-bg); color: var(--primary-fg); }
-.inbox-search { grid-template-columns: minmax(0, 1fr); }
-/* Wide: the list beside the open conversation. Narrow: one screen each, with a link back to the list. */
-.inbox-split { display: grid; gap: 24px; align-items: start; }
-.convos-side { display: none; }
-.inbox-thread { display: grid; gap: 24px; min-width: 0; }
-.back-link a, .convos-side > p a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 700; }
-@media (min-width: 1180px) {
-  .inbox-split { grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); }
-  .convos-side { display: grid; gap: 10px; }
-  .back-link { display: none; }
+/* The number of unread conversations next to the inbox in the menu, on every page: a red rounded count with white
+   figures, and the words read out. */
+.nav-count { display: inline-block; min-width: 1.5rem; margin-left: 8px; padding: 0 7px; border: 1px solid var(--nav-count-edge, transparent); border-radius: 999px; background: var(--nav-count-bg, #bb0018); color: var(--nav-count-fg, #ffffff); font: 700 0.75rem/1.4rem var(--font-body); text-align: center; vertical-align: 1px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .nav-count { --nav-count-bg: #ff8f85; --nav-count-fg: #131212; } }
+:root[data-theme="dark"] .nav-count { --nav-count-bg: #ff8f85; --nav-count-fg: #131212; }
+
+/* The inbox: the list, then (with room) the conversation beside it, then (with more room) the contact. The page's
+   content box is the container (.content, "page"). Below 50rem the list and the conversation are pages of their own,
+   and the contact opens over the page from "Details". */
+.inbox { display: grid; gap: 16px; align-items: start; min-width: 0; }
+.inbox > * { min-width: 0; }
+.inbox-list { display: grid; gap: 12px; align-content: start; padding: 14px 12px; background: var(--s-surface); border: 1px solid var(--s-edge); border-radius: var(--s-radius-card); box-shadow: var(--s-shadow-1); }
+.inbox-open > .inbox-list, .inbox-pick { display: none; }
+.inbox-thread { display: grid; gap: 8px; min-width: 0; }
+.list-total { padding-inline: 4px; font-size: 0.85rem; }
+.list-all { padding-inline: 4px; }
+.list-all a, .back-link a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 700; }
+.inbox-pick { place-items: center; min-block-size: 24rem; border: 1px dashed var(--s-field); border-radius: var(--s-radius-card); color: var(--s-muted); text-align: center; }
+.inbox-pick p { display: grid; justify-items: center; gap: 10px; padding: 24px; }
+@container page (min-width: 50rem) {
+  .inbox-home { grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); }
+  .inbox-home > .inbox-pick { display: grid; position: sticky; top: 16px; }
+  .inbox-open { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr); }
+  .inbox-open > .inbox-list { display: grid; }
+  .inbox-open .back-link { display: none; }
 }
-/* A conversation, as a chat: one card with the person's name at the top, the messages in their own scrolling box on
-   a desk, the composer at its foot. The person's messages sit at the left on a plain card colour, with their initial;
-   the account's at the right in an ink bubble with a yellow shadow (an automation's carries its name on a yellow tag),
-   each bubble's square corner on its own side. Who wrote it is always written above it, read out even where a run of messages by one
-   author shows it once. Never colour alone: the side, the words and the corner say it too. */
-.chat { padding: 0; gap: 0; overflow: clip; }
-.chat > .chat-head { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px; background: var(--surface); border-bottom: 2px solid var(--border); font-size: 1.1rem; }
-.chat-title { display: grid; min-width: 0; margin-right: auto; }
-.chat-name { overflow-wrap: anywhere; }
-.chat-sub { color: var(--muted); font: 600 0.75rem/1.4 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; overflow-wrap: anywhere; }
-.chat-scroll {
-  padding: 8px 16px 20px; background-color: var(--bg);
-  background-image: radial-gradient(var(--line) 1px, transparent 1.5px); background-size: 18px 18px;
+@container page (min-width: 70rem) {
+  .inbox-open { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr) minmax(17rem, 21rem); }
+  .inbox-open.panel-hidden { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr); }
 }
+@container page (min-width: 96rem) {
+  .inbox-open { grid-template-columns: minmax(17rem, 25rem) minmax(0, 1fr) minmax(17rem, 23rem); }
+  .inbox-open.panel-hidden { grid-template-columns: minmax(17rem, 25rem) minmax(0, 1fr); }
+}
+
+/* The list's filters: one control of segments, links underneath. The open one is a raised white segment with an
+   edge (3.7:1) and bolder words: never the colour alone. The unread one carries the menu's number. */
+.segmented ul { list-style: none; margin: 0; padding: 4px; display: flex; flex-wrap: wrap; gap: 2px; background: var(--s-sunken); border-radius: var(--s-radius); }
+.segmented li { flex: 1 1 auto; display: flex; }
+.segmented a { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 6px 8px; border: 1px solid transparent; border-radius: 9px; color: var(--s-muted); text-decoration: none; font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
+.segmented a:hover { color: var(--s-text); background: var(--s-hover); }
+.segmented a[aria-current="page"] { background: var(--s-surface); color: var(--s-text); border-color: var(--s-field); box-shadow: var(--s-shadow-1); font-weight: 800; }
+.segment-count { min-width: 1.35rem; padding: 0 6px; border-radius: 999px; background: var(--s-alert); color: var(--s-alert-fg); font: 700 0.72rem/1.35rem var(--font-body); text-align: center; }
+
+/* The search above the list: one rounded field with a magnifier, its button beside it. */
+.list-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.list-search-field { position: relative; flex: 1 1 10rem; min-width: 0; display: flex; }
+.soft .list-search input { padding-right: 48px; background: var(--s-sunken); }
+.list-search-go { position: absolute; right: 2px; top: 50%; translate: 0 -50%; display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--s-text); cursor: pointer; }
+.list-search-go:hover { background: var(--s-hover); }
+.list-search > .btn { flex: none; }
+
+/* A conversation in the list: initials, name and when, the last message, the unread count. Name and message stay on
+   one line with "…" (their full text is still in the link, and the open conversation shows it whole). The open one has
+   a yellow wash and an ink bar at its edge, besides aria-current. */
+.convos { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; align-content: start; }
+.convos-live { display: grid; gap: 8px; }
+.convo {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px;
+  align-items: center; min-height: 64px; padding: 10px 12px; border-radius: var(--s-radius); color: var(--s-text); text-decoration: none;
+}
+.convo > .avatar { grid-row: 1 / span 2; }
+.convo:hover { background: var(--s-hover); }
+.convo:focus-visible { outline-offset: -3px; box-shadow: none; }
+.convo[aria-current="page"] { background: var(--s-selected); box-shadow: inset 4px 0 0 var(--s-selected-edge); }
+.convo-top, .convo-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.convo-name, .convo-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convo-name { flex: 0 1 auto; font-weight: 600; }
+.convo-unread .convo-name { font-weight: 800; }
+.convo-when { flex: none; margin-left: auto; padding-left: 6px; color: var(--s-muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.convo-last { flex: 1; color: var(--s-muted); font-size: 0.875rem; }
+.convo-unread .convo-last { color: var(--s-text); font-weight: 600; }
+.convo-who { font-weight: 600; }
+.convo-count { flex: none; min-width: 1.5rem; padding: 0 7px; border-radius: 999px; background: var(--s-alert); color: var(--s-alert-fg); font: 700 0.75rem/1.5rem var(--font-body); text-align: center; }
+.convo-top .pill { flex: none; }
+
+/* A conversation, as a chat: one card with the person at the top, the messages in their own scrolling box, the
+   composer at its foot. */
+.soft .chat { padding: 0; gap: 0; overflow: clip; display: flex; flex-direction: column; }
+.chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 16px; border-bottom: 1px solid var(--s-line); }
+.chat-title { flex: 1 1 9rem; min-width: 0; display: grid; gap: 2px; }
+.chat-name { font-size: 1.2rem; overflow-wrap: anywhere; }
+.chat-sub { color: var(--s-muted); font-size: 0.85rem; }
+.chat-actions { flex: none; display: flex; gap: 8px; margin-left: auto; }
+.chat-actions form { margin: 0; }
+.skip-new a { display: inline-flex; min-height: 44px; align-items: center; padding: 0 16px; }
+.skip-new:focus-within { position: static; clip-path: none; width: auto; height: auto; margin: 0; overflow: visible; }
+.chat-scroll { padding: 8px 20px 20px; background: var(--s-surface); }
 .chat-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
-.chat-scroll > .empty { margin: 12px 0 0; background: var(--card); }
-/* On a desk the messages scroll inside the card, so the composer stays under them. */
-@media (min-width: 901px) {
-  .chat-scroll { max-block-size: max(16rem, 100dvh - 36rem); overflow-y: auto; overscroll-behavior: contain; }
-}
+.chat-scroll > .empty { margin: 12px 0 0; }
 .thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-/* The line between two days: the date in a box, centred. */
-.thread-day { justify-self: center; margin: 14px 0 2px; }
-.thread-day time { display: inline-block; padding: 3px 12px; border: 2px solid var(--border); background: var(--card); box-shadow: var(--shadow-sm); font: 700 0.72rem/1.4 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
-.msg { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 10px; max-width: min(36rem, 88%); margin-top: 12px; }
-.msg-cont { margin-top: 0; }
-.msg-out { grid-template-columns: minmax(0, 1fr); justify-self: end; }
-.msg-avatar {
-  display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; margin-top: 22px;
-  border: 2px solid var(--border); border-radius: 50%; background: var(--primary-bg); color: var(--primary-fg);
-  box-shadow: var(--shadow-sm); font: 800 1rem/1 var(--font-head);
-}
-.msg-cont .msg-avatar { visibility: hidden; height: 0; margin: 0; border-width: 0; box-shadow: none; }
-.chat-head .msg-avatar { width: 40px; height: 40px; margin: 0; font-size: 1.1rem; }
+/* The line between two days: the day in a quiet pill, centred. */
+.thread-day { justify-self: center; margin: 16px 0 4px; }
+.thread-day time { display: inline-block; padding: 3px 12px; border: 1px solid var(--s-line); border-radius: 999px; background: var(--s-sunken); color: var(--s-muted); font: 600 0.78rem/1.4 var(--font-body); }
+/* A message: the person's at the left on grey, the account's at the right on yellow, each bubble's tighter corner on
+   its own side. Who wrote it above (an automation always), when and what came of it below, small. */
+.msg { display: grid; grid-template-columns: minmax(0, 1fr); max-width: min(38rem, 85%); margin-top: 14px; }
+.msg-cont { margin-top: 2px; }
+.msg-in { justify-self: start; }
+.msg-out { justify-self: end; }
+.msg-avatar { display: none; }
 .msg-body { position: relative; display: grid; gap: 4px; justify-items: start; min-width: 0; }
 .msg-out .msg-body { justify-items: end; }
-.msg-who { display: inline-flex; align-items: center; gap: 6px; margin: 0; font: 700 0.72rem/1.3 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
-/* An automation's message carries its name on a tag. */
-.msg-auto .msg-who { padding: 2px 8px; border: 2px solid var(--border); background: var(--primary-bg); color: var(--primary-fg); box-shadow: var(--shadow-sm); }
-/* Inside a run the name is only read out. */
-.msg-cont .msg-who { position: absolute; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
-/* The text exactly as written: its line breaks and spaces kept, long words wrapped. */
-.msg .bubble { max-width: 100%; margin: 0; padding: 10px 14px; text-align: left; white-space: pre-wrap; overflow-wrap: break-word; }
-.msg-in .bubble { background: var(--card); color: var(--text); border-radius: 0 14px 14px 14px; }
-.msg-out .bubble { background: var(--text); color: var(--bg); border-color: var(--text); border-radius: 14px 0 14px 14px; box-shadow: 3px 3px 0 var(--primary-bg); }
-/* The square corner marks the first message of a run; the rest of the run is round all over. */
-.msg-cont .bubble { border-radius: 14px; }
-.bubble-note { font-style: italic; border-style: dashed; }
-.msg-out .bubble-note { border-color: var(--border); }
-.msg-deleted .bubble { color: var(--muted); }
+.msg-who { display: inline-flex; align-items: center; gap: 5px; margin: 0; color: var(--s-muted); font: 600 0.78rem/1.3 var(--font-body); overflow-wrap: anywhere; }
+.msg-auto .msg-who { color: var(--s-text); }
+.msg-who .icon { flex: none; }
+/* A message that continues a run: its author is only read out. */
+/* The person's name is in the conversation's header: over their bubbles it is only read out. */
+.msg-in .msg-who, .msg-cont .msg-who { position: absolute; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+.msg .bubble { max-width: 100%; margin: 0; padding: 10px 14px; border: 1px solid transparent; border-radius: var(--s-radius-bubble); box-shadow: none; text-align: left; white-space: pre-wrap; overflow-wrap: break-word; font-size: 0.95rem; }
+.msg-in .bubble { background: var(--s-bubble-in); color: var(--s-text); border-color: var(--s-bubble-in-edge); border-end-start-radius: 6px; }
+.msg-out .bubble { background: var(--s-accent); color: var(--s-accent-fg); border-color: var(--s-accent-edge); border-end-end-radius: 6px; }
+.bubble-note { font-style: italic; }
+.msg .bubble-note { border-style: dashed; border-color: var(--s-field); }
+.msg-deleted .bubble { color: var(--s-muted); }
 /* A conversation opens at its newest message, as a chat does. Only the view moves, never the focus. */
 .msg-latest { scroll-initial-target: nearest; scroll-margin-bottom: 1rem; }
-.msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; color: var(--muted); font: 600 0.72rem/1.4 var(--font-mono); }
+.msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; padding-inline: 4px; color: var(--s-muted); font: 500 0.75rem/1.4 var(--font-body); font-variant-numeric: tabular-nums; }
 .msg-out .msg-meta { justify-content: flex-end; }
-.msg-meta .badge { padding: 1px 6px; font-size: 0.66rem; }
-.msg-meta .err { flex-basis: 100%; text-align: inherit; font-family: var(--font-body); font-size: 0.8rem; }
-/* A reaction and an edit are said in words, beside the message they belong to. */
-.msg-reaction { margin: 0; padding: 2px 8px; border: 2px solid var(--border); background: var(--card); color: var(--text); font-size: 0.8rem; box-shadow: var(--shadow-sm); }
+.msg-status { display: inline-flex; align-items: center; gap: 3px; }
+.msg-status::before { content: "·" / ""; margin-right: 3px; }
+.msg-status-failed { color: var(--s-alert-text); font-weight: 700; }
+.msg-status-queued .icon, .msg-status-dry_run .icon { opacity: 0.85; }
+.msg-meta .err { flex-basis: 100%; color: var(--s-alert-text); text-align: inherit; font-size: 0.8rem; }
+.msg-reaction { margin: 0; padding: 2px 10px; border: 1px solid var(--s-line); border-radius: 999px; background: var(--s-surface); color: var(--s-text); font-size: 0.8rem; box-shadow: var(--s-shadow-1); }
 .msg-edited { font-style: italic; }
-/* The composer: its label and the window it can write in on one line, the text and the button side by side. The
-   text grows with what is typed, up to a limit, where the browser can. */
-.chat-compose { display: grid; gap: 8px; padding: 12px 16px 14px; border-top: 2px solid var(--border); background: var(--surface); }
-.compose-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
-.compose-head label { gap: 8px; }
-/* The window it can write in, as a tag beside the label. */
-.compose-window { margin: 0; padding: 3px 10px; min-width: 0; border: 2px solid var(--border); background: var(--card); font-size: 0.82rem; font-weight: 600; }
-.compose-head .notice { flex: 1 1 100%; margin: 0; }
-.compose-window .icon { display: inline-block; margin-right: 6px; vertical-align: -3px; }
-.compose-window .badge { white-space: normal; }
-/* A grid, not a row of flex items: the text grows in height with what is typed, never in width. */
-.compose-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
-.compose-row textarea { inline-size: 100%; min-block-size: calc(2lh + 20px); field-sizing: content; max-block-size: 12lh; overflow-wrap: break-word; }
-.compose-send { min-height: 44px; }
-.compose-foot { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; }
-.compose-foot output { font: 600 0.8rem/1.45 var(--font-mono); white-space: nowrap; }
-.chat-compose textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
-/* On a phone the page scrolls the messages and the composer stays at the bottom of the screen while it can write;
-   the browser keeps a focused field clear of it. */
-@media (max-width: 900px) {
-  .inbox-thread .chat { overflow: visible; }
-  .chat-compose-open { position: sticky; bottom: 0; z-index: 20; padding-bottom: max(14px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -2px 0 var(--border); }
-  .chat-compose-open .compose-foot .hint:not(output) { display: none; }
-  .compose-row textarea { max-block-size: 8lh; }
-  html:has(.chat-compose-open) { scroll-padding-bottom: 12rem; }
-}
-@media (max-width: 34rem) {
-  .msg { max-width: 94%; }
-}
-.live a { margin-left: 4px; }
-/* The live chat (panel.js): where the unread messages start, the way to the older ones, the button that says how many
-   new ones came while the reader was further up (kept above the composer), "send again" on a failed reply, and the
-   note that the live connection is down. Words in each, never colour alone. */
-.thread-new { display: flex; align-items: center; gap: 10px; margin: 14px 0 2px; font: 700 0.72rem/1.4 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
-.thread-new::before, .thread-new::after { content: ""; flex: 1; border-top: 2px dashed var(--border); }
+.msg-pending .bubble { opacity: 0.85; }
+/* Where the unread messages start: a red line with the word in a red pill. */
+.thread-new { display: flex; align-items: center; gap: 10px; margin: 16px 0 4px; color: var(--s-alert-fg); font: 800 0.72rem/1 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; scroll-margin-top: 1rem; }
+.thread-new::before, .thread-new::after { content: ""; flex: 1; border-top: 1px solid var(--s-alert); }
+.thread-new span { padding: 4px 10px; border-radius: 999px; background: var(--s-alert); }
+.thread-new:focus-visible { outline-offset: 4px; box-shadow: none; }
 .thread-older { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 8px 0; }
-.chat-scroll > .chat-new { position: sticky; bottom: calc(var(--compose-h, 0px) + 12px); z-index: 5; display: flex; width: fit-content; margin: 8px auto 0; }
+.chat-scroll > .chat-new { position: sticky; bottom: calc(var(--compose-h, 0px) + 12px); z-index: 5; display: flex; width: fit-content; margin: 8px auto 0; border-radius: 999px; box-shadow: var(--s-shadow-2); }
 .chat-scroll > .chat-new[hidden] { display: none; }
 .msg-meta .msg-retry { min-height: 44px; padding: 4px 12px; font-size: 0.8rem; }
-.chat > .live-down { margin: 0; border-width: 2px 0 0; }
+.chat > .live-down { margin: 0; border-width: 1px 0 0; border-radius: 0; }
+
+/* The composer: the quick replies, the text box and the button, then one line with the window and the keys. */
+.soft .chat-compose { display: grid; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--s-line); background: var(--s-surface); }
+.chat-compose > .notice { margin: 0; }
+.compose-sim { margin: 0; }
+.quick-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.quick-label { flex: none; color: var(--s-muted); font: 700 0.75rem/1.3 var(--font-body); letter-spacing: 0.04em; text-transform: uppercase; }
+.quick-list { list-style: none; margin: 0; padding: 4px; flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain; }
+.quick-list li { flex: none; display: flex; }
+.chip-btn { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 14px; border: 1px solid var(--s-field); border-radius: 999px; background: var(--s-sunken); color: var(--s-text); font: 600 0.875rem/1.2 var(--font-body); text-decoration: none; white-space: nowrap; cursor: pointer; }
+.chip-btn:hover { background: var(--s-hover); }
+.chip-btn:focus-visible { outline-offset: -1px; box-shadow: none; }
+.quick-edit { flex: none; }
+.compose-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.soft .compose-row textarea { inline-size: 100%; min-block-size: 48px; field-sizing: content; max-block-size: 12lh; padding: 12px 14px; background: var(--s-sunken); resize: none; overflow-wrap: break-word; }
+.compose-send { min-height: 48px; padding-inline: 20px; }
+.chat-compose textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
+.compose-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0; color: var(--s-muted); font-size: 0.8rem; max-width: none; }
+.compose-window { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--s-text); font-weight: 600; }
+.compose-window .icon { flex: none; }
+.compose-window .badge { white-space: normal; }
+.compose-foot output { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compose-foot .hint { font-size: inherit; }
+
+/* On a desk the conversation is as tall as the window allows: its messages scroll inside it, the composer stays at
+   its foot, and the list and the contact beside it scroll on their own. */
 @media (min-width: 901px) {
+  .inbox-open { --inbox-h: max(28rem, 100dvh - 9.5rem); }
+  .inbox-open > .inbox-list, .inbox-open .chat { block-size: var(--inbox-h); }
+  .inbox-open > .inbox-list { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .inbox-open > .inbox-list > .convos { overflow-y: auto; overscroll-behavior: contain; margin-inline: -4px; padding-inline: 4px; }
+  .chat-scroll { flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
   .chat-scroll > .chat-new { bottom: 12px; }
 }
+/* On a phone the page scrolls the messages and the composer stays at the bottom of the screen while it can write;
+   the quick replies scroll sideways in one row and the keys hint goes. */
+@media (max-width: 900px) {
+  .soft .chat { overflow: visible; }
+  .soft .chat-compose-open { position: sticky; bottom: 0; z-index: 20; padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -1px 0 var(--s-line), 0 -8px 24px rgb(0 0 0 / 0.06); border-radius: 0 0 var(--s-radius-card) var(--s-radius-card); }
+  .chat-compose-open #reply-keys { display: none; }
+  /* At rest the bar kept at the bottom is one row and the window's line (under 12% of the screen): the quick replies
+     and the count show while the message is being written. Tabbing into the composer shows them too. */
+  .chat-compose-open:not(:focus-within) :is(.quick-bar, #reply-count) { display: none; }
+  .soft .compose-row textarea { max-block-size: 8lh; }
+  html:has(.chat-compose-open) { scroll-padding-bottom: 12rem; }
+  .chat-head { padding: 10px 12px; }
+  .chat-scroll { padding-inline: 12px; }
+}
+@media (max-width: 34rem) {
+  .msg { max-width: 92%; }
+  .chat-actions .btn { padding-inline: 12px; }
+}
+
+/* The contact beside the conversation. A popover: by itself it opens over the page from the right edge; where there is
+   room (a container query) it is the page's third column instead (--panel-docks tells the script so). */
+.contact-panel { --panel-docks: 0; color: var(--s-text); }
+.contact-panel:popover-open {
+  position: fixed; inset: 0 0 0 auto; width: min(25rem, 100vw); height: 100dvh; max-height: none; margin: 0; padding: 16px 16px 24px;
+  border: 0; border-left: 1px solid var(--s-edge); background: var(--s-surface); box-shadow: var(--s-shadow-2); overflow-y: auto; overscroll-behavior: contain;
+  display: grid; align-content: start; gap: 16px;
+}
+.contact-panel::backdrop { background: rgb(19 18 18 / 0.35); }
+@container page (min-width: 70rem) {
+  .contact-panel:not(:popover-open) {
+    --panel-docks: 1; position: static; inset: auto; width: auto; height: auto; margin: 0; padding: 16px;
+    display: grid; align-content: start; gap: 16px; background: var(--s-surface); border: 1px solid var(--s-edge); border-radius: var(--s-radius-card); box-shadow: var(--s-shadow-1);
+  }
+  .contact-panel:not(:popover-open) .panel-close { display: none; }
+  .panel-hidden > .contact-panel:not(:popover-open) { display: none; }
+}
+@media (min-width: 901px) {
+  @container page (min-width: 70rem) {
+    .contact-panel:not(:popover-open) { block-size: var(--inbox-h); overflow-y: auto; overscroll-behavior: contain; }
+  }
+}
+.panel-head { position: relative; display: grid; justify-items: center; gap: 6px; padding-top: 8px; text-align: center; }
+.panel-name { font-size: 1.2rem; overflow-wrap: anywhere; }
+.panel-profile a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+.panel-close { position: absolute; top: 0; right: 0; }
+.panel-facts { display: grid; gap: 8px; margin: 0; }
+.panel-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.panel-facts dt { color: var(--s-muted); font-size: 0.85rem; }
+.panel-facts dd { margin: 0; font-size: 0.9rem; font-weight: 600; text-align: end; }
+.panel-block { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--s-line); min-width: 0; }
+.panel-label { color: var(--s-muted); font: 700 0.75rem/1.3 var(--font-body); letter-spacing: 0.05em; text-transform: uppercase; }
+.panel-window { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0; }
+.panel-window strong { font: 800 1.15rem/1.2 var(--font-head); }
+.panel-window span { color: var(--s-muted); font-size: 0.85rem; }
+.panel-window-shut strong { font: 600 0.9rem/1.4 var(--font-body); }
+/* The window as a bar: the time left in yellow on a grey track, each with an edge for the shape. */
+.window-bar { appearance: none; inline-size: 100%; block-size: 10px; border: 1px solid var(--s-field); border-radius: 999px; background: var(--s-sunken); overflow: clip; }
+.window-bar::-webkit-progress-bar { background: transparent; }
+.window-bar::-webkit-progress-value { background: var(--s-accent); border-radius: 999px; }
+.window-bar::-moz-progress-bar { background: var(--s-accent); border-radius: 999px; }
+.panel-autos { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.panel-autos li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; }
+.panel-autos .icon { color: var(--s-muted); }
+.panel-auto-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.panel-autos .hint { grid-column: 2 / -1; font-size: 0.78rem; }
+.panel-note { display: grid; gap: 6px; margin: 0; }
+.soft .panel-note textarea { background: var(--s-sunken); min-block-size: 6lh; resize: vertical; }
+.panel-note .hint { font-size: 0.8rem; }
+.panel-note-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 0; }
+.panel-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid var(--s-line); }
+.panel-more a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; }
+.panel-danger { margin: 0; }
+/* The tags in the panel and on soft pages: rounded chips, the cross a 44 px target at their end. */
+.soft .tag-editor { gap: 10px; }
+.soft .tag-chip { min-height: 44px; border: 1px solid var(--s-field); border-radius: 999px; background: var(--s-sunken); box-shadow: none; font: 600 0.85rem/1.3 var(--font-body); }
+.soft .tag-remove { border-left: 1px solid var(--s-field); border-radius: 0 999px 999px 0; }
+.soft .tag-remove:hover { background: var(--danger-bg); }
+.contact-panel .tag-editor > .hint:first-child { display: none; }   /* the limits: said again by an error, if reached */
+.contact-panel .tag-add { max-width: none; }
+
+/* Quick replies' own page: a card per reply, then the one to add. */
+.quick-intro { max-width: 60ch; }
+.quick-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); }
+.quick-item, .quick-new { max-width: none; }
+.quick-new { max-width: var(--form-card); }
 
 /* ---------- an automation's steps ---------- */
 /* The drawing: cards with a band for their name, a line from each way out (a circle at the card's right edge) to the
@@ -933,15 +1175,19 @@ details.card > summary { cursor: pointer; font-weight: 700; min-height: 44px; pa
   .chart-axis { fill: CanvasText; }
   .delta { color: CanvasText; }
   .convo[aria-current="page"] { border-left: 6px solid Highlight; }
+  .segmented a[aria-current="page"] { border: 2px solid Highlight; }
+  .convo-count, .segment-count, .pill, .chip-btn, .thread-new span { border: 1px solid CanvasText; }
+  .msg .bubble { border-color: CanvasText; }
+  .window-bar { border-color: CanvasText; }
+  .contact-panel:popover-open { border-left: 2px solid CanvasText; }
   .side-icon { border-color: ButtonText; color: ButtonText; }
   .side-out { border-style: double; border-width: 4px; }
   .whoami[aria-current="page"] { border-color: Highlight; text-decoration: underline 3px; }
   .avatar { border: 2px solid CanvasText; }
-  .nav-count, .badge-count { border-color: CanvasText; }
+  .nav-count { border-color: CanvasText; }
   .tag-chip, .tag-remove { border-color: CanvasText; }
   .msg-out .bubble { border-style: double; border-width: 4px; }
-  .msg-avatar, .thread-day time, .msg-auto .msg-who, .msg-reaction, .compose-window { border-color: CanvasText; }
-  .chat-scroll { background-image: none; }
+  .thread-day time, .msg-reaction { border-color: CanvasText; }
   .flow-card-box, .flow-card-head { fill: Canvas; stroke: CanvasText; }
   .flow-card-title, .flow-card-text, .flow-out, .flow-card-fig { fill: CanvasText; }
   .flow-edge { stroke: CanvasText; }

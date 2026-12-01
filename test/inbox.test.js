@@ -208,7 +208,7 @@ test("inbox: a reply goes through the queue to Meta, and is written to the histo
 test("inbox: the 24-hour window is the server's to decide, at the boundary and again when the message goes out", async (t) => {
   // They wrote 24 hours ago, less a minute. Replies up to 7 days are switched off here (see human-agent tests).
   const { p, c } = await conversation(t, { env: { humanAgent: false } }, DAY - 60_000);
-  assert.ok((await p.request(`/panel/inbox/${c.id}`)).text.includes("Puedes responder durante 1 min más"));
+  assert.ok((await p.request(`/panel/inbox/${c.id}`)).text.includes("Te quedan 1 min para responder."));
   // One millisecond before the end: accepted.
   p.app.clock.t = c.last_in_at + DAY - 1;
   assert.equal((await p.post(`/panel/inbox/${c.id}/reply`, { text: "a tiempo" })).location, `/panel/inbox/${c.id}?m=inbox.sent`);
@@ -256,7 +256,7 @@ test("inbox: replies share the hourly budget with the private replies, and a fai
   await p.login();
   const last = p.app.store.messagesOf(c.id).find((m) => m.text === "en cola");
   assert.equal(last.status, "failed");
-  assert.match((await p.request(`/panel/inbox/${c.id}`)).text, /Fallo<\/span> <span class="err">instagram 400 code 100: The user is not available<\/span>/);
+  assert.match((await p.request(`/panel/inbox/${c.id}`)).text, /Fallo<\/span><\/span> <span class="err">instagram 400 code 100: The user is not available<\/span>/);
 });
 
 // ---------- the pages ----------

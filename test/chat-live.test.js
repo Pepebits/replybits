@@ -306,9 +306,11 @@ test("chat live: a long conversation opens with its newest 100, and the older on
   const shown = [...page.matchAll(/<li class="msg [^"]*" id="msg-(\d+)">/g)].map((m) => Number(m[1]));
   assert.equal(shown.length, 100);
   const first = shown[0];
-  assert.match(page, new RegExp(`<a class="btn" href="/panel/inbox/${c.id}\\?before=${first}" data-older="/panel/inbox/${c.id}/messages" data-failed="[^"]+">Ver mensajes anteriores</a>`));
+  assert.match(page, new RegExp(`<a class="btn btn-soft" href="/panel/inbox/${c.id}\\?before=${first}" data-older="/panel/inbox/${c.id}/messages" data-failed="[^"]+">Ver mensajes anteriores</a>`));
   // The line where the unread start, before the first of the two.
-  assert.match(page, /<li class="thread-new" id="thread-new"><span>Nuevos<\/span><\/li>(<li class="thread-day">[^]*?<\/li>)?<li class="msg msg-in[^"]*" id="msg-\d+">\n<span class="msg-avatar" aria-hidden="true">\?<\/span><div class="msg-body">\n<p class="msg-who">[^]*?<p class="bubble">sin leer uno<\/p>/);
+  assert.match(page, /<li class="thread-new" id="thread-new" tabindex="-1"><span>Nuevos<\/span><\/li>(<li class="thread-day">[^]*?<\/li>)?<li class="msg msg-in[^"]*" id="msg-\d+">\n<span class="msg-avatar" aria-hidden="true">\?<\/span><div class="msg-body">\n<p class="msg-who">[^]*?<p class="bubble">sin leer uno<\/p>/);
+  // A link before the thread takes the focus to that line (the view alone moves to the newest message).
+  assert.match(page, /<p class="sr-only skip-new"><a href="#thread-new">Ir a los mensajes nuevos<\/a><\/p>/);
   // Opened again, nothing is unread: no line.
   assert.doesNotMatch((await p.request(`/panel/inbox/${c.id}`)).text, /thread-new/);
   // The script asks for the older ones: 50 at a time, oldest first, and whether there are more.
@@ -328,9 +330,11 @@ test("chat live: the composer carries what the script needs to keep the window's
   p.app.clock.t += 60 * 60_000;
   await p.login();
   const page = (await p.request(`/panel/inbox/${c.id}`)).text;
-  assert.match(page, /<p id="window-note" class="compose-window" data-age="\d+" data-human="1" data-open="Puedes responder durante \{left\} más[^"]*" data-human-text="[^"]+" data-closed="[^"]+" data-days="\{d\} días y \{h\} h" data-hours="\{h\} h \{m\} min" data-minutes="\{m\} min">/);
-  assert.match(page, /<span data-window-text>Puedes responder durante 2[23] h \d+ min más/);
-  assert.match(page, /<span id="reply-keys" class="hint" hidden>Ctrl \+ Intro/);
+  assert.match(page, /<span id="window-note" class="compose-window" data-age="\d+" data-human="1" data-open="Te quedan \{left\} para responder\." data-human-text="[^"]+" data-closed="[^"]+" data-days="\{d\} días y \{h\} h" data-hours="\{h\} h \{m\} min" data-minutes="\{m\} min">/);
+  assert.match(page, /<span data-window-text>Te quedan 2[23] h \d+ min para responder\./);
+  assert.match(page, /<span id="reply-keys" class="hint" hidden>Ctrl o ⌘ \+ Intro envía/);
+  // The contact's panel shows the same window as a bar, which the script keeps current too.
+  assert.match(page, /<progress class="window-bar" max="86400000" value="\d+" aria-labelledby="h-panel-window" data-window-bar><\/progress>/);
   assert.match(page, /<button type="button" class="btn chat-new" data-one="1 mensaje nuevo" data-many="\{n\} mensajes nuevos" hidden>/);
   assert.match(page, /<p class="notice notice-warn live-down" data-live-down="Reconectando…[^"]*" role="status" hidden><\/p>/);
 });

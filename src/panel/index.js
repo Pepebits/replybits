@@ -5,11 +5,11 @@ import { HUMAN_AGENT_MS, RETRY_UNSAFE, WEBHOOK_SEEN, replyTooLong, retryable, ty
 import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
-import { THEMES, deviceLabel, convoView, messageView, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
+import { THEMES, deviceLabel, convoView, messageView, quickRepliesPage, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
 import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
-import { MAX_CONTACT_TAGS, MAX_TAGS, TAG_MAX, dayOf } from "../store.js";
+import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
 import { ADDABLE, MAX_STEPS, blankStep, checkPublish, isSimple, normalizeGraph, removeStep } from "../flows.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
@@ -64,12 +64,21 @@ export const ACCESS = [
   // retry: a reply of the panel that failed for good, sent again (never one that may have gone out).
   { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen|retry)$/, role: "editor", sample: "/inbox/1/reply" },
   { method: "GET", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
+  // Quick replies: the business's saved texts for the composer. Editors too: they write the same replies by hand, and
+  // a saved text sends nothing by itself. Deleting one is asked first.
+  { method: "GET", path: /^\/inbox\/replies$/, role: "editor", sample: "/inbox/replies" },
+  { method: "POST", path: /^\/inbox\/replies$/, role: "editor", sample: "/inbox/replies" },
+  { method: "POST", path: /^\/inbox\/replies\/\d+$/, role: "editor", sample: "/inbox/replies/1" },
+  { method: "GET", path: /^\/inbox\/replies\/\d+\/delete$/, role: "editor", sample: "/inbox/replies/1/delete" },
+  { method: "POST", path: /^\/inbox\/replies\/\d+\/delete$/, role: "editor", sample: "/inbox/replies/1/delete" },
   { method: "POST", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
   // Contacts: read and tag, editors too. Deleting a person or a tag, and the download of the list, administrators.
   { method: "GET", path: /^\/contacts$/, role: "editor", sample: "/contacts" },
   { method: "GET", path: /^\/contacts\/\d+$/, role: "editor", sample: "/contacts/1" },
   { method: "POST", path: /^\/contacts\/\d+\/tags$/, role: "editor", sample: "/contacts/1/tags" },
   { method: "POST", path: /^\/contacts\/\d+\/tags\/\d+\/remove$/, role: "editor", sample: "/contacts/1/tags/1/remove" },
+  // The internal note about a person: whoever answers them, editors too.
+  { method: "POST", path: /^\/contacts\/\d+\/note$/, role: "editor", sample: "/contacts/1/note" },
   { method: "GET", path: /^\/contacts\/\d+\/delete$/, role: "admin", sample: "/contacts/1/delete" },
   { method: "POST", path: /^\/contacts\/\d+\/delete$/, role: "admin", sample: "/contacts/1/delete" },
   { method: "GET", path: /^\/contacts\/tags\/\d+\/delete$/, role: "admin", sample: "/contacts/tags/1/delete" },
@@ -366,6 +375,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "contacts.tagged": () => t.contacts.tagged,
     "contacts.untagged": () => t.contacts.untagged,
     "contacts.deleted": () => t.contacts.deleted,
+    "contacts.noted": () => t.inbox.panel.noteSaved,
+    "quick.added": () => t.quick.added,
+    "quick.saved": () => t.quick.saved,
+    "quick.deleted": () => t.quick.deleted,
     "tags.deleted": () => t.contacts.tagDeleted,
     "flows.saved": () => t.flows.form.saved,
     "flows.discarded": () => t.flows.discarded,
@@ -377,6 +390,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "tags.contact_full": () => fill(t.contacts.err.contact_full, { n: MAX_CONTACT_TAGS }),
     "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
     "tags.no_contact": () => t.contacts.err.no_contact,
+    "contacts.note_long": () => fill(t.inbox.panel.noteLong, { n: NOTE_MAX }),
     "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
@@ -664,6 +678,20 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   // A conversation opens with its newest THREAD_SIZE messages; the older ones come OLDER_PAGE at a time.
   const THREAD_SIZE = 100;
   const OLDER_PAGE = 50;
+  // The inbox's list filters from the address: anything that is not one of them is no filter.
+  const inboxFilters = (p) => ({ filter: INBOX_FILTERS.includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64), now: now() });
+  // A quick reply's fields from its form: the title and the text, or what is wrong with them.
+  const readQuick = (form) => {
+    const title = String(form.get("title") ?? "").replace(/\s+/g, " ").trim();
+    const text = typedText(form.get("text"));
+    const errors = {};
+    if (!title) errors.title = t.quick.err.title;
+    else if ([...title].length > QUICK_TITLE_MAX) errors.title = fill(t.quick.err.titleLong, { n: QUICK_TITLE_MAX });
+    if (!text) errors.text = t.quick.err.text;
+    else if (replyTooLong(text)) errors.text = t.inbox.err.long;
+    return { title, text, errors };
+  };
+  const showQuick = (res, session, extra = {}, status = 200) => page(res, status, quickRepliesPage({ ...view(session), replies: store.quickReplies(), ...extra }));
   const showThread = (res, session, contact, extra = {}, status = 200) => {
     const list = store.contactsPage({}, 15, 0);
     const state = store.inboxState();
@@ -676,7 +704,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     return page(
       res,
       status,
-      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages, older, earlier: Boolean(before), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), window: inbox.window(contact), humanAgent: Boolean(config.humanAgent), refused: humanAgentRefused(), latest: state.latest, changed: state.changed, ...rest }),
+      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), note: store.noteOf(contact.id), counts: store.contactCounts(contact.id), automations: store.contactAutomations(contact.id), rules: ruleNames(), first: store.firstMessage(contact.id), quick: store.quickReplies(), now: now(), unreadAll: state.unread, messages, older, earlier: Boolean(before), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), window: inbox.window(contact), humanAgent: Boolean(config.humanAgent), refused: humanAgentRefused(), latest: state.latest, changed: state.changed, ...rest }),
     );
   };
   // The latest posts of every connected account, for the form's list. Never makes the page wait more than a moment:
@@ -975,7 +1003,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         const current = idParam(p.get("current"));
         return sendJson(res, 200, { rows: list.map((c) => convoView(c, last.get(c.id), current)) });
       }
-      const filters = { filter: ["all", "window", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64), now: now() };
+      const filters = inboxFilters(p);
       const total = store.contactCount(filters);
       const n = pageNumber(p.get("page"), pageCount(total, INBOX_PER_PAGE));
       const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
@@ -984,14 +1012,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     if (path === "/inbox" && get) {
       const p = url.searchParams;
-      const filters = { filter: ["all", "window", "unanswered", "closed"].includes(p.get("filter")) ? p.get("filter") : "all", q: String(p.get("q") ?? "").trim().slice(0, 64), now: now() };
+      const filters = inboxFilters(p);
       const total = store.contactCount(filters);
       const pages = pageCount(total, INBOX_PER_PAGE);
       const n = pageNumber(p.get("page"), pages);
       const contacts = store.contactsPage(filters, INBOX_PER_PAGE, (n - 1) * INBOX_PER_PAGE);
       // An empty inbox says why it may stay empty: an account not asked for its messages, or nothing ever arrived.
       const setup = total === 0 && filters.filter === "all" && !filters.q ? inboxSetup() : null;
-      return page(res, 200, inboxPage({ ...view(session), pushKey: push?.publicKey ?? null, pushMine: store.pushHashesOf(me.id), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
+      return page(res, 200, inboxPage({ ...view(session), unreadAll: store.inboxState().unread, pushKey: push?.publicKey ?? null, pushMine: store.pushHashesOf(me.id), contacts, setup, last: store.lastMessages(contacts.map((c) => c.id)), filters, page: n, pages, total, per: INBOX_PER_PAGE, latest: store.inboxState().latest, changed: store.inboxState().changed, flash: flashOf(url), error: errorOf(url) }));
     }
     // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
     // (see messageView), never HTML. As /inbox/state, it does not keep the session alive. `read=1`: the conversation is
@@ -1023,6 +1051,34 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       }
       return sendJson(res, 200, out);
     }
+    // ---------- quick replies ----------
+    if (path === "/inbox/replies" && get) return showQuick(res, session, { flash: flashOf(url), error: errorOf(url) });
+    if (path === "/inbox/replies" && form) {
+      const typed = readQuick(form);
+      if (Object.keys(typed.errors).length) return showQuick(res, session, { typed: { new: typed }, errors: { new: typed.errors }, error: t.quick.err.form }, 422);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      if (store.addQuickReply(typed.title, typed.text, now()) == null) return showQuick(res, session, { typed: { new: typed }, error: fill(t.quick.err.full, { n: QUICK_MAX }) }, 422);
+      record(req, "quick.added", { name: typed.title });
+      return redirect(res, `${BASE}/inbox/replies?m=quick.added`);
+    }
+    if ((m = path.match(/^\/inbox\/replies\/(\d+)(\/delete)?$/))) {
+      const reply = store.quickReply(m[1]);
+      if (!reply) return notFound(res);
+      if (m[2]) {
+        if (get) return ask(res, session, asks.deleteQuick(reply));
+        if (!stillAllowed(session, req.method, path)) return forbidden(res);
+        store.deleteQuickReply(reply.id);
+        record(req, "quick.deleted", { name: reply.title });
+        return redirect(res, `${BASE}/inbox/replies?m=quick.deleted`);
+      }
+      if (!form) return notFound(res);
+      const typed = readQuick(form);
+      if (Object.keys(typed.errors).length) return showQuick(res, session, { typed: { [reply.id]: typed }, errors: { [reply.id]: typed.errors }, error: t.quick.err.form }, 422);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      store.updateQuickReply(reply.id, typed.title, typed.text, now());
+      record(req, "quick.changed", { name: typed.title });
+      return redirect(res, `${BASE}/inbox/replies?m=quick.saved#quick-${reply.id}`);
+    }
     if ((m = path.match(/^\/inbox\/(\d+)(?:\/(reply|close|reopen|retry|delete))?$/))) {
       const contact = store.contact(m[1]);
       if (!contact) return notFound(res);
@@ -1041,7 +1097,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         const before = idParam(url.searchParams.get("before"));
         // Back from sending a reply: the composer is ready for the next one.
         const sent = url.searchParams.get("m") === "inbox.sent" || url.searchParams.get("m") === "inbox.retried";
-        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url), error: errorOf(url), fresh: before ? 0 : fresh, before, focus: sent });
+        // A quick reply picked without the page's script: its text in the composer, ready to be changed and sent.
+        const quick = idParam(url.searchParams.get("quick"));
+        const draft = quick ? (store.quickReply(quick)?.text ?? "") : "";
+        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url), error: errorOf(url), fresh: before ? 0 : fresh, before, focus: sent || Boolean(draft), draft });
       }
       if (action === "delete" && get) return ask(res, session, asks.deleteContact(contact));
       if (!form) return notFound(res);
@@ -1130,7 +1189,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       record(req, "tags.deleted", { name: tag.name });
       return redirect(res, `${BASE}/contacts?m=tags.deleted`);
     }
-    if ((m = path.match(/^\/contacts\/(\d+)(?:\/(delete|tags)|\/tags\/(\d+)\/remove)?$/))) {
+    if ((m = path.match(/^\/contacts\/(\d+)(?:\/(delete|tags|note)|\/tags\/(\d+)\/remove)?$/))) {
       const contact = store.contact(m[1]);
       if (!contact) return notFound(res);
       const action = m[3] ? "remove" : (m[2] ?? null);
@@ -1154,6 +1213,15 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       // Back to the page the form was on: the contact or the conversation.
       const back = safeBack(form.get("back")) ?? `${BASE}/contacts/${contact.id}`;
       const join = (key) => `${back}${back.includes("?") ? "&" : "?"}${key}`;
+      // The internal note: sealed in the database, never in the history (only that it changed).
+      if (action === "note") {
+        const text = String(form.get("note") ?? "").replace(/\r\n?/g, "\n").trim();
+        if ([...text].length > NOTE_MAX) return redirect(res, join("e=contacts.note_long"));
+        if (!stillAllowed(session, req.method, path)) return forbidden(res);
+        store.setNote(contact.id, text, me.username, now());
+        record(req, "contacts.note", { n: contact.id });
+        return redirect(res, join("m=contacts.noted"));
+      }
       if (action === "remove") {
         store.removeContactTag(contact.id, m[3]);
         return redirect(res, join("m=contacts.untagged"));

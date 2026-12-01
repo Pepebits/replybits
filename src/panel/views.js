@@ -4,7 +4,7 @@ import { t, fill, requestContext } from "./strings/index.js";
 import { WORDMARK } from "./wordmark.js";
 import { iconSvg } from "./icons.js";
 import { pageWindow } from "./paging.js";
-import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, PEOPLE_DAYS, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
+import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, PEOPLE_DAYS, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS, FIELDS_MESSAGES, retryable } from "../inbox.js";
@@ -111,7 +111,9 @@ const NAV_HREF = { ...Object.fromEntries(NAV.map(([key, path]) => [key, BASE + p
 // `unread`: open conversations with something not read yet, a number next to the inbox in the menu.
 // `actions`: controls for the whole page, in its header row (the period of the figures).
 // `editor`: the automation canvas, the one page that loads flow-editor.js.
-function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false, editor = false }) {
+// `look`: "soft", the panel's lighter look (rounded cards, soft shadows, its own tokens in panel.css). Only the inbox
+// has it for now; any page can take it.
+function page({ title, subtitle = null, body, before = "", actions = "", nav = null, csrf = null, dryRun = false, me = null, unread = 0, flash = null, error = null, narrow = false, bare = false, editor = false, look = null }) {
   const ctx = requestContext();
   const theme = THEMES.includes(ctx.theme) ? ctx.theme : "auto";
   const menu = Boolean(csrf) && !bare;
@@ -138,7 +140,7 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <script src="${BASE}/assets/panel.js?v=${V}" defer></script>
 ${editor ? html`<script src="${BASE}/assets/flow-editor.js?v=${V}" defer></script>
 ` : ""}</head>
-<body${narrow ? raw(' class="narrow"') : ""}>
+<body${narrow || look ? raw(` class="${[narrow ? "narrow" : "", look === "soft" ? "soft" : ""].filter(Boolean).join(" ")}"`) : ""}>
 <a class="skip" href="#main">${t.skip}</a>
 <div class="shell${folded ? " folded" : ""}">
 <header class="side">
@@ -387,6 +389,7 @@ const SECRETS = {
 export const asks = {
   deleteContact: (c) => ({ id: `del-contact-${c.id}`, nav: "inbox", action: `${BASE}/inbox/${c.id}/delete`, back: `${BASE}/inbox/${c.id}`, title: fill(t.inbox.deleteTitle, { name: contactName(c) }), body: t.inbox.deleteBody, confirm: t.inbox.deleteConfirm }),
   // The contacts page's own: deleting a person, a tag, and the download of the list (not destructive: a plain tone).
+  deleteQuick: (r) => ({ id: `del-quick-${r.id}`, nav: "inbox", action: `${BASE}/inbox/replies/${r.id}/delete`, back: `${BASE}/inbox/replies#quick-${r.id}`, title: fill(t.quick.deleteTitle, { name: r.title }), body: t.quick.deleteBody, confirm: t.quick.deleteConfirm }),
   deleteContactRecord: (c) => ({ id: `del-person-${c.id}`, nav: "contacts", action: `${BASE}/contacts/${c.id}/delete`, back: `${BASE}/contacts/${c.id}`, title: fill(t.contacts.deleteTitle, { name: contactName(c) }), body: t.contacts.deleteBody, confirm: t.contacts.deleteConfirm }),
   deleteTag: (tag) => ({ id: `del-tag-${tag.id}`, nav: "contacts", action: `${BASE}/contacts/tags/${tag.id}/delete`, back: `${BASE}/contacts`, title: fill(t.contacts.tagDeleteTitle, { name: tag.name }), body: t.contacts.tagDeleteBody, confirm: t.contacts.tagDeleteConfirm }),
   exportContacts: (filters = {}) => {
@@ -1407,7 +1410,8 @@ const author = (m, c, me) => {
   if (m.source === "instagram") return x.instagram;
   return m.sent_by && m.sent_by !== me?.username ? fill(x.user, { name: m.sent_by }) : x.you;
 };
-// What came of a message the account sent, as a badge's kind and words. null for nothing to say.
+// What came of a message the account sent, as a kind and words. null for nothing to say. The kinds: on (sent),
+// sent (seen), queued, dry_run, failed. Each has its own icon next to the words (see STATUS_ICONS).
 const replyStatus = (m) => {
   const s = t.inbox.status;
   if (m.status === "failed") return { kind: "failed", label: s.failed };
@@ -1416,6 +1420,10 @@ const replyStatus = (m) => {
   if (m.seen_at) return { kind: "sent", label: s.seen };
   return m.status === "sent" ? { kind: "on", label: s.sent } : null;
 };
+// The icons of a message: an automation's, any other of the account's, then one per status. The page's script gets
+// copies of them in this order (#msg-icons) and picks them by the same names.
+const STATUS_ICONS = { on: "check", sent: "checks", failed: "alert", queued: "history", dry_run: "simulator" };
+const MSG_ICONS = ["rules", "send", ...Object.values(STATUS_ICONS)];
 // A reaction in words, with its emoji after them: never the emoji alone.
 const reactionText = (m, c) => {
   if (!m.reaction) return null;
@@ -1430,10 +1438,24 @@ const authorKind = (m, me) => {
   if (m.source === "instagram") return "instagram";
   return m.sent_by && m.sent_by !== me?.username ? "user" : "you";
 };
-// The letter in a person's round badge: the first of their username, or "?" before Instagram tells it.
-const initial = (c) => (c.username ? [...c.username][0].toUpperCase() : "?");
+// The letters in a person's round badge: the first of the first two parts of their username ("lucia.cafe" -> "LC",
+// "nerea" -> "N"), or "?" before Instagram tells it.
+export const initials = (c) => {
+  if (!c.username) return "?";
+  const parts = String(c.username).split(/[._\-]+/).filter(Boolean);
+  return (parts.length > 1 ? [...parts[0]][0] + [...parts[1]][0] : [...(parts[0] ?? c.username)][0]).toLocaleUpperCase(t.lang);
+};
+// One of AVATAR_TINTS colours for a person, the same every time: from their Instagram id, never from the name, so it
+// does not change when the name shows up.
+const AVATAR_TINTS = 6;
+export const tint = (c) => {
+  let h = 0;
+  for (const ch of String(c.user_id ?? c.id ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return h % AVATAR_TINTS;
+};
+const avatar = (c, cls = "") => html`<span class="avatar avatar-t${tint(c)}${cls ? ` ${cls}` : ""}" aria-hidden="true">${initials(c)}</span>`;
 // One message as the thread shows it: what the server's markup and the page's script (live updates) are both built
-// from. The script gets exactly these fields as JSON and puts each one in as text. `avatar`: the person's initial on
+// from. The script gets exactly these fields as JSON and puts each one in as text. `avatar`: the person's initials on
 // their messages, null on the account's.
 export function messageView(m, c, me) {
   const i = t.inbox;
@@ -1443,7 +1465,7 @@ export function messageView(m, c, me) {
     id: m.id,
     side: m.direction === "in" ? "in" : "out",
     by: authorKind(m, me),
-    avatar: m.direction === "in" ? initial(c) : null,
+    avatar: m.direction === "in" ? initials(c) : null,
     who: author(m, c, me),
     body: messageBody(m),
     note: m.kind !== "text" && m.kind !== "postback",
@@ -1457,24 +1479,28 @@ export function messageView(m, c, me) {
     retry: retryable(m) ? i.chat.retry : null,
   };
 }
+// A message's status under its bubble: an icon and the words, never a colour alone.
+const statusItem = (s) => html`<span class="msg-status msg-status-${s.kind}">${icon(STATUS_ICONS[s.kind] ?? "check", 16)}<span>${s.label}</span></span>`;
 // The markup of one message, from its view. The page's script builds the same, node by node (see panel.js).
-// The person's messages sit at the left with their initial, the account's at the right in a filled bubble (an
-// automation's with its name on a tag); who wrote it is always in words, read out even where a run shows it once.
+// The person's messages sit at the left on a grey bubble, the account's at the right on a yellow one (an
+// automation's with "Automatic · its name" above it); who wrote it is always in words, read out even where a run of
+// one author shows it once. Under the bubble, small: the time and what came of it.
 // `cont`: it follows a message by the same author a few minutes before, in the same run.
 export const messageItem = (v, { latest = false, cont = false } = {}) => html`<li class="msg msg-${v.side}${v.by === "automation" ? " msg-auto" : ""}${v.deleted ? " msg-deleted" : ""}${cont ? " msg-cont" : ""}${latest ? " msg-latest" : ""}" id="msg-${v.id}">
 ${v.avatar ? html`<span class="msg-avatar" aria-hidden="true">${v.avatar}</span>` : ""}<div class="msg-body">
 <p class="msg-who">${v.side === "out" ? icon(v.by === "automation" ? "rules" : "send", 16) : ""}<span>${v.who}</span></p>
 <p class="bubble${v.note ? " bubble-note" : ""}">${v.body}</p>
 ${v.reaction ? html`<p class="msg-reaction">${v.reaction}</p>` : ""}
-<p class="msg-meta"><time datetime="${v.time.iso}" data-fmt="time">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}${v.retry ? html` <button class="btn msg-retry" type="submit" form="retry-form" name="message" value="${v.id}">${v.retry}</button>` : ""}</p>
+<p class="msg-meta"><time datetime="${v.time.iso}" data-fmt="time">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` ${statusItem(v.status)}` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}${v.retry ? html` <button class="btn msg-retry" type="submit" form="retry-form" name="message" value="${v.id}">${v.retry}</button>` : ""}</p>
 </div>
 </li>`;
-// Messages further apart than this start a new run, with their author's name and initial again.
+// Messages further apart than this start a new run, with their author's name again.
 const RUN_MS = 10 * 60_000;
 // The line between two days of a conversation. In UTC here; the page's script redraws it in the reader's time zone.
 const dayItem = (iso) => html`<li class="thread-day"><time datetime="${iso.slice(0, 10)}" data-fmt="day">${dayFmt().format(new Date(iso))}</time></li>`;
-// Where a conversation opened with something unread starts: a line before the first message not read yet.
-const unreadItem = () => html`<li class="thread-new" id="thread-new"><span>${t.inbox.chat.unread}</span></li>`;
+// Where a conversation opened with something unread starts: a line before the first message not read yet. It can be
+// reached from the link above the thread (tabindex -1: focus lands there, the Tab order does not change).
+const unreadItem = () => html`<li class="thread-new" id="thread-new" tabindex="-1"><span>${t.inbox.chat.unread}</span></li>`;
 // The first of the last `n` messages the person wrote, among these: where the unread ones start. null when none.
 const firstUnread = (views, n) => {
   if (!(n > 0)) return null;
@@ -1518,9 +1544,18 @@ function windowNote(c, w, { humanAgent, refused }) {
   if (refused) return html`${i.windowClosed} ${raw(fill(esc(i.windowRefused), { when: when(refused.at), error: esc(refused.error) }))}`;
   return humanAgent ? i.windowClosed : `${i.windowClosed} ${i.windowOff}`;
 }
+// "5 min ago", "yesterday": in the page's language. The page's script keeps it current (data-fmt="ago").
+const ago = (ms, now) => {
+  const s = Math.round((Number(ms) - now) / 1000);
+  const rtf = format("rel", (lang) => new Intl.RelativeTimeFormat(lang, { numeric: "auto" }));
+  const a = Math.abs(s);
+  const [n, unit] = a < 60 ? [0, "minute"] : a < 3600 ? [Math.round(s / 60), "minute"] : a < 86_400 ? [Math.round(s / 3600), "hour"] : [Math.round(s / 86_400), "day"];
+  return html`<time datetime="${new Date(Number(ms)).toISOString()}" data-fmt="ago">${rtf.format(n, unit)}</time>`;
+};
 
 // One conversation of the list as the list shows it: what the server's markup and the page's script (live updates)
-// are both built from, as conversation() and buildConvo() in panel.js. Every field is text.
+// are both built from, as conversation() and buildConvo() in panel.js. Every field is text. `unread`: the count in
+// words, read out; `count`: the same number, shown.
 export function convoView(c, m, current = null) {
   const unread = c.unread > 0 && !c.closed;
   const at = c.last_at ? new Date(Number(c.last_at)) : null;
@@ -1528,7 +1563,10 @@ export function convoView(c, m, current = null) {
     id: c.id,
     current: c.id === current,
     name: contactName(c),
+    initials: initials(c),
+    tint: tint(c),
     unread: unread ? fill(t.inbox.unreadCount, { n: num(c.unread) }) : null,
+    count: unread ? String(num(c.unread)) : null,
     closed: c.closed ? t.inbox.closedBadge : null,
     simulated: c.simulated ? t.inbox.simulatedBadge : null,
     you: m && m.direction === "out" ? `${t.inbox.who.youShort} ` : null,
@@ -1538,10 +1576,13 @@ export function convoView(c, m, current = null) {
   };
 }
 // The markup of one conversation of the list, from its view. The page's script builds the same, node by node.
+// The person's initials in their colour, the name and when on the first line, the last message on the second (both
+// cut with "…" on one line, the full text still there), and the unread count in a circle: the number shown, the words
+// read out. Unread is also the name in bold: never the colour alone.
 export const convoItem = (v) => html`<li data-convo="${v.id}"><a class="convo${v.unread ? " convo-unread" : ""}" href="${BASE}/inbox/${v.id}"${v.current ? raw(' aria-current="page"') : ""}>
-<span class="convo-top"><strong class="convo-name">${v.name}</strong>${v.unread ? html` <span class="badge badge-count">${v.unread}</span>` : ""}${v.closed ? html` <span class="badge badge-off">${v.closed}</span>` : ""}${v.simulated ? html` <span class="badge badge-dry_run">${v.simulated}</span>` : ""}</span>
-<span class="convo-last">${v.you ? html`<span class="convo-who">${v.you}</span>` : ""}${v.last}</span>
-<span class="convo-when">${v.when ? html`<time datetime="${v.when.iso}">${v.when.text}</time>` : v.never}</span>
+<span class="avatar avatar-t${v.tint}" aria-hidden="true">${v.initials}</span>
+<span class="convo-top"><strong class="convo-name">${v.name}</strong>${v.closed ? html` <span class="pill pill-off">${v.closed}</span>` : ""}${v.simulated ? html` <span class="pill pill-sim">${v.simulated}</span>` : ""}<span class="convo-when">${v.when ? html`<time datetime="${v.when.iso}" data-fmt="when">${v.when.text}</time>` : v.never}</span></span>
+<span class="convo-bottom"><span class="convo-last">${v.you ? html`<span class="convo-who">${v.you}</span>` : ""}${v.last}</span>${v.unread ? html`<span class="convo-count"><span aria-hidden="true">${v.count}</span><span class="sr-only">${v.unread}</span></span>` : ""}</span>
 </a></li>`;
 // The list of conversations. `current`: the one open beside it.
 function conversationList(contacts, last, current = null) {
@@ -1583,19 +1624,43 @@ const rowsHref = (f, n) => {
   const s = u.toString();
   return `${BASE}/inbox/rows${s ? `?${s}` : ""}`;
 };
-export function inboxPage({ csrf, dryRun, me = null, pushKey = null, pushMine = [], unread = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
+const inboxHref = (f, k = 1) => {
+  const u = new URLSearchParams();
+  if (f.filter && f.filter !== "all") u.set("filter", f.filter);
+  if (f.q) u.set("q", f.q);
+  if (k > 1) u.set("page", k);
+  const s = u.toString();
+  return `${BASE}/inbox${s ? `?${s}` : ""}`;
+};
+// The segments of the list: links, the open one aria-current="page", drawn as one control. "Unread" carries the number
+// the menu shows (kept current by the page's script, data-unread-segment).
+const SEGMENTS = ["all", "unread", "window", "closed"];
+function segments(filters, unreadAll) {
   const i = t.inbox;
-  const href = (k, f = filters) => {
-    const u = new URLSearchParams();
-    if (f.filter && f.filter !== "all") u.set("filter", f.filter);
-    if (f.q) u.set("q", f.q);
-    if (k > 1) u.set("page", k);
-    const s = u.toString();
-    return `${BASE}/inbox${s ? `?${s}` : ""}`;
-  };
+  return html`<nav class="segmented" aria-label="${i.filtersLabel}"><ul>${SEGMENTS.map(
+    (f) =>
+      html`<li><a href="${inboxHref({ ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}><span class="segment-label">${i.segments[f]}</span>${
+        f === "unread" ? html`<span class="segment-count" data-unread-segment${attr("hidden", !(unreadAll > 0))}>${unreadAll > 0 ? num(unreadAll) : ""}</span>` : ""
+      }</a></li>`,
+  )}</ul></nav>`;
+}
+// The search above the list: by username, with the filter kept. Its label is read out; the magnifier and the button
+// say it on screen.
+const inboxSearch = (filters) => html`<search>
+<form method="get" action="${BASE}/inbox" class="list-search">
+${filters.filter !== "all" ? html`<input type="hidden" name="filter" value="${filters.filter}">` : ""}
+<label for="inbox-q" class="sr-only">${t.inbox.search}</label>
+<span class="list-search-field"><input type="search" id="inbox-q" name="q" value="${filters.q}" maxlength="64" placeholder="${t.inbox.searchPlaceholder}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"><button type="submit" class="list-search-go">${icon("search", 20)}<span class="sr-only">${t.inbox.searchSubmit}</span></button></span>
+${filters.q ? html`<a class="btn btn-soft" href="${inboxHref({ ...filters, q: "" })}">${t.log.clear}</a>` : ""}
+</form>
+</search>`;
+
+export function inboxPage({ csrf, dryRun, me = null, pushKey = null, pushMine = [], unread = 0, unreadAll = 0, contacts, last, filters, setup = null, page: n = 1, pages = 1, total = 0, per = 25, latest = 0, changed = 0, flash = null, error = null }) {
+  const i = t.inbox;
   return page({
     title: i.title,
     nav: "inbox",
+    look: "soft",
     csrf,
     dryRun,
     me,
@@ -1609,70 +1674,169 @@ ${pushKey ? html`<div class="notice push-offer" data-push data-offer data-key="$
 <p class="push-actions"><button type="button" class="btn btn-primary" data-push-on>${btnContent(t.push.offerYes, "bell")}</button><button type="button" class="btn" data-push-later>${t.push.offerNo}</button><a class="btn" href="${BASE}/account#notifications">${t.push.offerMore}</a></p>
 <p class="push-state" role="status" data-push-status></p>
 </div>` : ""}
-<nav class="tabs" aria-label="${i.filtersLabel}"><ul>${["all", "window", "unanswered", "closed"].map(
-      (f) => html`<li><a href="${href(1, { ...filters, filter: f })}"${filters.filter === f ? raw(' aria-current="page"') : ""}>${i.filters[f]}</a></li>`,
-    )}</ul></nav>
-${setup ? "" : html`<search>
-<form method="get" action="${BASE}/inbox" class="filters inbox-search" aria-label="${i.search}">
-${filters.filter !== "all" ? html`<input type="hidden" name="filter" value="${filters.filter}">` : ""}
-<div class="field"><label for="inbox-q">${i.search}</label>
-<input type="search" id="inbox-q" name="q" value="${filters.q}" maxlength="64" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
-${foot(html`${filters.q ? html`<a class="btn" href="${href(1, { ...filters, q: "" })}">${t.log.clear}</a>` : ""}<button type="submit" class="btn btn-primary">${i.searchSubmit}</button>`)}
-</form>
-</search>`}
 ${
   setup
     ? inboxEmpty(setup, me?.role === "admin")
-    : html`<div class="convos-live" data-rows="${rowsHref(filters, n)}">
-<p class="muted" data-total>${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
+    : html`<div class="inbox inbox-home">
+<section class="inbox-list" aria-labelledby="h-list">
+<h2 id="h-list" class="sr-only">${i.listLabel}</h2>
+${segments(filters, unreadAll)}
+${inboxSearch(filters)}
+<div class="convos-live" data-rows="${rowsHref(filters, n)}">
+<p class="muted list-total" data-total>${fill(total === 1 ? i.totalOne : i.total, { n: num(total) })}</p>
 ${contacts.length ? conversationList(contacts, last) : html`<p class="empty">${i.none} <a href="${BASE}/inbox">${i.noneClear}</a></p>`}
 </div>
+${pager({ label: i.pages, page: n, pages, total, per, href: (k) => inboxHref(filters, k) })}
 <p id="inbox-announce" class="sr-only" aria-live="polite" data-one="${i.live.announceList}" data-many="${i.live.announceListMany}"></p>
-${pager({ label: i.pages, page: n, pages, total, per, href })}`
+</section>
+<div class="inbox-pick" aria-hidden="true"><p>${icon("inbox", 32)}<span>${i.pick}</span></p></div>
+</div>`
 }`,
   });
 }
 
+// The status of an automation that reached a person, in words, with a kind for its shape (see contactAutomations).
+const AUTO_STATUS = { sending: "running", active: "running", waiting: "running", queued: "running", done: "done", sent: "sent", seen: "seen", dry_run: "sim", too_late: "failed", failed: "failed", stopped: "stopped" };
+const autoStatus = (s) => {
+  const kind = AUTO_STATUS[s] ?? "sent";
+  return html`<span class="pill pill-${kind}">${t.inbox.panel.status[kind]}</span>`;
+};
+// The window to reply as a bar and in words: how much is left and when it ends, exactly. null when it is shut.
+function windowBlock(w, now) {
+  const p = t.inbox.panel;
+  const open = w.kind === "standard" || w.kind === "human_agent";
+  const total = w.kind === "human_agent" ? 7 * 24 * 60 * 60_000 : 24 * 60 * 60_000;
+  const leftMs = Math.max(0, Number(w.left) || 0);
+  return html`<section class="panel-block" aria-labelledby="h-panel-window">
+<h3 id="h-panel-window" class="panel-label">${p.window}</h3>
+${
+  open
+    ? html`<p class="panel-window"><strong data-window-left>${left(leftMs)}</strong><span>${w.kind === "human_agent" ? p.windowHuman : p.windowStandard}</span></p>
+<progress class="window-bar" max="${total}" value="${Math.min(total, leftMs)}" aria-labelledby="h-panel-window" data-window-bar></progress>
+<p class="hint">${p.windowUntil} ${when(now + leftMs)}</p>`
+    : html`<p class="panel-window panel-window-shut"><strong>${p.windowShut}</strong></p>`
+}
+</section>`;
+}
+// What the header says under the name: when the person last wrote and how the conversation started, only when an
+// automation started it.
+function chatSub(c, first, now) {
+  const p = t.inbox.panel;
+  const wrote = c.last_in_at ? html`${p.wrote} ${ago(c.last_in_at, now)}` : p.neverWrote;
+  const by = first && first.direction === "out" && first.source === "automation" && first.rule ? html` · ${fill(p.arrivedBy, { rule: first.rule })}` : "";
+  return html`${wrote}${by}`;
+}
+// Instagram's page of a person, when their username is one Instagram allows.
+const profileUrl = (c) => (c.username && /^[A-Za-z0-9._]{1,30}$/.test(c.username) ? `https://www.instagram.com/${c.username}/` : null);
+
+// The contact beside the conversation: who they are, the window to reply, tags, automations that reached them and the
+// internal note. A popover: on a wide screen it stays in the page as a third column; on a narrower one it opens over
+// the page from "Details" and closes with Escape, a click outside or its own button. Plain forms, so it works without
+// the page's script; a browser without popovers shows it below the conversation.
+function contactPanel({ c, csrf, me, account, counts, automations, rules, tags, allTags, note, w, now }) {
+  const p = t.inbox.panel;
+  const k = t.contacts;
+  const url = profileUrl(c);
+  const back = `${BASE}/inbox/${c.id}`;
+  return html`<aside id="contact-panel" class="contact-panel" popover aria-labelledby="h-panel">
+<div class="panel-head">
+${avatar(c, "avatar-lg")}
+<h2 id="h-panel" class="panel-name">${contactName(c)}</h2>
+${url ? html`<p class="panel-profile"><a href="${url}" rel="external noopener noreferrer">${p.profile}<span class="sr-only"> (${contactName(c)})</span></a></p>` : ""}
+<button type="button" class="btn btn-soft panel-close" popovertarget="contact-panel" popovertargetaction="hide">${btnContent(p.close, "close")}</button>
+</div>
+<dl class="panel-facts">
+<div><dt>${p.firstContact}</dt><dd>${when(c.first_at)}</dd></div>
+<div><dt>${p.messages}</dt><dd>${fill(p.counts, { in: num(counts.in), out: num(counts.out) })}</dd></div>
+<div><dt>${t.inbox.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
+</dl>
+${windowBlock(w, now)}
+<section class="panel-block" aria-labelledby="h-thread-tags">
+<h3 id="h-thread-tags" class="panel-label">${k.tags}</h3>
+${tagEditor({ contact: c, tags, allTags, csrf, back, headingId: "h-thread-tags" })}
+</section>
+<section class="panel-block" aria-labelledby="h-panel-autos">
+<h3 id="h-panel-autos" class="panel-label">${p.automations}</h3>
+${
+  automations.length
+    ? html`<ul class="panel-autos">${automations.map(
+        (a) => html`<li>${icon("rules", 18)}<span class="panel-auto-name">${rules.has(a.ruleId) ? html`<a href="${BASE}/automations/${a.ruleId}">${rules.get(a.ruleId)}</a>` : fill(k.goneRule, { name: a.rule })}</span>${autoStatus(a.status)}<span class="hint">${when(a.at)}</span></li>`,
+      )}</ul>`
+    : html`<p class="muted">${k.noAutomations}</p>`
+}
+</section>
+<section class="panel-block" aria-labelledby="h-panel-note">
+<h3 id="h-panel-note" class="panel-label">${p.note}</h3>
+<form method="post" action="${BASE}/contacts/${c.id}/note" class="panel-note">
+${csrfField(csrf)}<input type="hidden" name="back" value="${back}">
+<label for="note-text" class="sr-only">${p.note}</label>
+<textarea id="note-text" name="note" rows="4" maxlength="${NOTE_MAX}" data-count="note-count" aria-describedby="note-hint">${note?.text ?? ""}</textarea>
+<p class="hint" id="note-hint">${fill(p.noteHint, { n: num(NOTE_MAX) })}${note?.at ? html` ${fill(p.noteEdited, { who: note.by ?? "—" })} ${when(note.at)}.` : ""}</p>
+<p class="panel-note-foot"><output id="note-count" for="note-text" class="hint"></output><button type="submit" class="btn btn-soft">${p.noteSave}</button></p>
+</form>
+</section>
+<p class="panel-more"><a href="${BASE}/contacts/${c.id}">${p.full}</a>${icon("sidebarOpen", 18)}</p>
+${me?.role === "admin" ? html`<p class="panel-danger">${askTrigger(asks.deleteContact(c), { label: t.inbox.delete, iconName: "trash" })}</p>` : ""}
+</aside>`;
+}
+
+// The bar of quick replies above the text box. Without the page's script each is a link that opens the conversation
+// with its text in the box; the script turns the row into a toolbar of buttons that put it where the cursor is.
+function quickBar(c, quick) {
+  const q = t.quick;
+  return html`<div class="quick-bar" data-quick data-label="${q.bar}">
+<span class="quick-label sr-only" id="quick-label">${q.bar}</span>
+${
+  quick.length
+    ? html`<ul class="quick-list" aria-labelledby="quick-label">${quick.map((r) => html`<li><a class="chip-btn" href="${BASE}/inbox/${c.id}?quick=${r.id}#reply-text" data-text="${r.text}">${r.title}</a></li>`)}</ul>`
+    : html`<span class="hint">${q.none}</span>`
+}
+<a class="btn btn-soft btn-icon quick-edit" href="${BASE}/inbox/replies">${btnContent(quick.length ? q.edit : q.add, quick.length ? "edit" : "plus")}</a>
+</div>`;
+}
+
 // `older`: there are messages before these. `earlier`: these are the older part of the thread (a page without the
 // script), not its newest. `fresh`: how many messages were unread when it was opened. `focus`: back from sending.
-export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, older = false, earlier = false, fresh = 0, focus = false, account, list = [], last = new Map(), window: w = { kind: "never", left: 0 }, humanAgent = false, refused = null, draft = "", errors = {}, latest = 0, changed = 0, tags = [], allTags = [], flash = null, error = null }) {
+// `note`: the internal note ({ text, at, by }). `first`: the conversation's first message. `quick`: the quick replies.
+export function threadPage({ csrf, dryRun, me = null, unread = 0, unreadAll = 0, contact: c, messages, older = false, earlier = false, fresh = 0, focus = false, account, list = [], last = new Map(), window: w = { kind: "never", left: 0 }, humanAgent = false, refused = null, draft = "", errors = {}, latest = 0, changed = 0, tags = [], allTags = [], note = null, counts = { in: 0, out: 0 }, automations = [], rules = new Map(), first = null, quick = [], now = Date.now(), flash = null, error = null }) {
   const i = t.inbox;
   const admin = me?.role === "admin";
   const del = asks.deleteContact(c);
   const open = w.kind === "standard" || w.kind === "human_agent";
   const toggle = c.closed
-    ? html`<form method="post" action="${BASE}/inbox/${c.id}/reopen">${csrfField(csrf)}<button type="submit" class="btn">${i.reopen}</button></form>`
-    : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn">${i.close}</button></form>`;
+    ? html`<form method="post" action="${BASE}/inbox/${c.id}/reopen">${csrfField(csrf)}<button type="submit" class="btn btn-soft btn-icon">${btnContent(i.reopen, "restore")}</button></form>`
+    : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn btn-soft btn-icon">${btnContent(i.close, "archive")}</button></form>`;
   // The page opens at the newest message (after a reply too), unless it has an error to say at the top.
   const newest = !error || errors.text ? messages.at(-1)?.id : null;
   const lastId = messages.reduce((n, m) => Math.max(n, m.id), 0);
   const views = messages.map((m) => messageView(m, c, me));
+  const freshId = earlier ? null : firstUnread(views, fresh);
   // What the page's script needs to keep the composer's window current as time passes: how long ago the person wrote,
   // whether the 7 days apply, and the words.
   const windowData = open
     ? html` data-age="${Math.max(0, Number(w.age) || 0)}" data-human="${humanAgent ? "1" : ""}" data-open="${i.windowOpen}" data-human-text="${i.windowHuman}" data-closed="${humanAgent ? i.windowClosed7 : `${i.windowClosed} ${i.windowOff}`}" data-days="${i.days}" data-hours="${i.hours}" data-minutes="${i.minutes}"`
     : "";
-  // The composer, at the foot of the conversation: the window it can write in beside its label, the text, the button.
-  // Line breaks and spaces are kept as typed. On a phone it stays in sight at the bottom while the window is open.
-  // With the script it is sent in the background (data-chat: the words it shows while doing it).
+  // The composer, kept at the foot of the conversation: the quick replies, the text and the button, then one line with
+  // the window and the keys. Line breaks and spaces are kept as typed. With the script it is sent in the background
+  // (data-chat: the words it shows while doing it).
   const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="chat-compose${open ? " chat-compose-open" : ""}" aria-labelledby="h-reply" data-chat data-you="${i.who.you}" data-sending="${i.chat.sending}" data-unknown="${i.chat.unknown}" data-failed="${i.chat.failed}" data-announce-sent="${i.chat.announceSent}" data-announce-failed="${i.chat.announceFailed}">
 ${csrfField(csrf)}
-<div class="compose-head">
-<label for="reply-text" id="h-reply" class="with-icon">${titled("edit", i.reply)}</label>
-<p id="window-note" class="${open ? "compose-window" : "notice notice-warn"}"${windowData}>${open ? icon("history", 16) : ""}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
-</div>
-${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
+${open ? "" : html`<p id="window-note" class="notice notice-warn">${windowNote(c, w, { humanAgent, refused })}</p>`}
+${dryRun || c.simulated ? html`<p class="hint compose-sim">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
+${open ? quickBar(c, quick) : ""}
 <div class="compose-row">
-<textarea id="reply-text" name="text" rows="3" maxlength="1000" required data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
+<label for="reply-text" id="h-reply" class="sr-only">${i.reply}</label>
+<textarea id="reply-text" name="text" rows="1" maxlength="1000" required placeholder="${i.placeholder}" data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
 <button type="submit" class="btn btn-primary compose-send"${attr("disabled", !open)}>${btnContent(i.send, "send")}</button>
 </div>
-<p class="compose-foot"><output id="reply-count" for="reply-text" class="hint"></output> <span id="reply-hint" class="hint">${i.textHint}</span> <span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
+<p class="compose-foot">${open ? html`<span id="window-note" class="compose-window"${windowData}>${icon("history", 16)}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</span>` : ""}<output id="reply-count" for="reply-text" class="hint"></output><span id="reply-hint" class="sr-only">${i.textHint}</span><span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
 ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` : ""}
 </form>`;
   return page({
     title: contactName(c),
     subtitle: null,
     nav: "inbox",
+    look: "soft",
     csrf,
     dryRun,
     me,
@@ -1680,43 +1844,107 @@ ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` :
     flash,
     error,
     body: html`${liveNotice(latest, changed)}
-<div class="inbox-split">
-<nav class="convos-side" aria-label="${i.listLabel}" data-rows="${BASE}/inbox/rows?side=1&amp;current=${c.id}">${conversationList(list, last, c.id)}<p><a href="${BASE}/inbox">${i.all}</a></p></nav>
+<div class="inbox inbox-open">
+<section class="inbox-list convos-side" aria-labelledby="h-side" data-rows="${BASE}/inbox/rows?side=1&amp;current=${c.id}">
+<h2 id="h-side" class="sr-only">${i.listLabel}</h2>
+${segments({ filter: "all", q: "" }, unreadAll)}
+${inboxSearch({ filter: "all", q: "" })}
+${conversationList(list, last, c.id)}
+<p class="list-all"><a href="${BASE}/inbox">${i.all}</a></p>
+</section>
 <div class="inbox-thread">
 <p class="back-link"><a href="${BASE}/inbox">${icon("sidebarFold", 18)}<span>${i.back}</span></a></p>
 <section class="card chat" aria-labelledby="h-thread">
-<h2 id="h-thread" class="chat-head"><span class="msg-avatar" aria-hidden="true">${initial(c)}</span><span class="chat-title"><span class="chat-name">${contactName(c)}</span><span class="chat-sub">${i.account}: ${account ? accountName(account) : c.account_id}</span></span>${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}</h2>
+<div class="chat-head">
+${avatar(c)}
+<div class="chat-title"><h2 id="h-thread" class="chat-name">${contactName(c)}</h2><p class="chat-sub">${chatSub(c, first, now)}</p></div>
+${c.closed ? badge("off", i.closedBadge) : ""}${c.simulated ? badge("dry_run", i.simulatedBadge) : ""}
+<div class="chat-actions"><button type="button" class="btn btn-soft chat-details" popovertarget="contact-panel">${btnContent(i.panel.details, "info")}</button>${toggle}</div>
+</div>
+${freshId ? html`<p class="sr-only skip-new"><a href="#thread-new">${i.chat.toUnread}</a></p>` : ""}
 <div class="chat-scroll" tabindex="0" role="region" aria-label="${i.messages}">
-${older ? html`<p class="thread-older"><a class="btn" href="${BASE}/inbox/${c.id}?before=${messages[0].id}" data-older="${BASE}/inbox/${c.id}/messages" data-failed="${i.chat.olderFailed}">${i.chat.older}</a></p>` : ""}
+${older ? html`<p class="thread-older"><a class="btn btn-soft" href="${BASE}/inbox/${c.id}?before=${messages[0].id}" data-older="${BASE}/inbox/${c.id}/messages" data-failed="${i.chat.olderFailed}">${i.chat.older}</a></p>` : ""}
 <p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
 ${
   earlier
     ? html`<ol class="thread" data-convo="${c.id}">${threadItems(views, newest)}</ol>
-<p class="thread-older"><a class="btn" href="${BASE}/inbox/${c.id}">${i.chat.newest}</a></p>`
-    : html`<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-changed="${changed}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(views, newest, firstUnread(views, fresh))}</ol>
+<p class="thread-older"><a class="btn btn-soft" href="${BASE}/inbox/${c.id}">${i.chat.newest}</a></p>`
+    : html`<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-changed="${changed}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(views, newest, freshId)}</ol>
 <button type="button" class="btn chat-new" data-one="${i.chat.newOne}" data-many="${i.chat.newMany}" hidden><span></span> <span aria-hidden="true">↓</span></button>`
 }
 </div>
-<template id="msg-icons">${icon("rules", 16)}${icon("send", 16)}</template>
+<template id="msg-icons">${MSG_ICONS.map((n) => icon(n, 16))}</template>
 <p id="thread-announce" class="sr-only" aria-live="polite"></p>
 <p class="notice notice-warn live-down" data-live-down="${i.chat.reconnecting}" role="status" hidden></p>
 <form id="retry-form" method="post" action="${BASE}/inbox/${c.id}/retry" hidden>${csrfField(csrf)}</form>
 ${composer}
 </section>
-<section class="card" aria-labelledby="h-contact">
-<h2 id="h-contact" class="with-icon">${titled("contacts", t.contacts.card)}</h2>
-<dl class="facts">
-<div><dt>${i.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
-<div><dt>${i.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
-<div><dt>${i.lastIn}</dt><dd>${c.last_in_at ? when(c.last_in_at) : t.time.never}</dd></div>
-</dl>
-<h3 class="with-icon tag-heading" id="h-thread-tags">${titled("tag", t.contacts.tags)}</h3>
-${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/inbox/${c.id}`, headingId: "h-thread-tags" })}
-${foot(html`${admin ? askTrigger(del, { label: i.delete, iconName: "trash" }) : ""}<a class="btn" href="${BASE}/contacts/${c.id}">${btnContent(t.contacts.card, "contacts")}</a>${toggle}`)}
-${admin ? askDialog(del, csrf) : ""}
-</section>
 </div>
-</div>`,
+${contactPanel({ c, csrf, me, account, counts, automations, rules, tags, allTags, note, w, now })}
+</div>
+${admin ? askDialog(del, csrf) : ""}`,
+  });
+}
+
+// ---------- quick replies ----------
+
+// The business's saved replies, each a form of its own (title and text, Save, Delete asked first), and one to add
+// another while there are fewer than QUICK_MAX. `typed`/`errors`: by id, or "new", what a refused form sent and why.
+export function quickRepliesPage({ csrf, dryRun, me = null, replies, typed = {}, errors = {}, flash = null, error = null }) {
+  const q = t.quick;
+  const fields = (key, r, err = {}) => {
+    const v = typed[key] ?? r ?? { title: "", text: "" };
+    const id = `quick-${key}`;
+    return html`<div class="field">
+<label for="${id}-title">${q.title}</label>
+<input type="text" id="${id}-title" name="title" value="${v.title}" maxlength="${QUICK_TITLE_MAX}" required autocomplete="off" aria-describedby="${id}-title-hint${err.title ? ` err-${id}-title` : ""}"${err.title ? raw(' aria-invalid="true"') : ""}>
+<span id="${id}-title-hint" class="hint">${fill(q.titleHint, { n: QUICK_TITLE_MAX })}</span>
+${err.title ? html`<span id="err-${id}-title" class="field-error">${err.title}</span>` : ""}
+</div>
+<div class="field">
+<label for="${id}-text">${q.text}</label>
+<textarea id="${id}-text" name="text" rows="3" maxlength="1000" required data-count="${id}-count" data-bytes="1000" data-unit="${t.inbox.bytes}" aria-describedby="${id}-text-hint${err.text ? ` err-${id}-text` : ""}"${err.text ? raw(' aria-invalid="true"') : ""}>${v.text}</textarea>
+<span id="${id}-text-hint" class="hint">${q.textHint} <output id="${id}-count" for="${id}-text"></output></span>
+${err.text ? html`<span id="err-${id}-text" class="field-error">${err.text}</span>` : ""}
+</div>`;
+  };
+  return page({
+    title: q.title_page,
+    nav: "inbox",
+    look: "soft",
+    csrf,
+    dryRun,
+    me,
+    flash,
+    error,
+    body: html`<p class="back-link back-always"><a href="${BASE}/inbox">${icon("sidebarFold", 18)}<span>${t.inbox.back}</span></a></p>
+<p class="hint quick-intro">${fill(q.intro, { n: QUICK_MAX })}</p>
+${
+  replies.length
+    ? html`<ul class="quick-items" aria-label="${q.listLabel}">${replies.map(
+        (r) => html`<li class="card quick-item" id="quick-${r.id}">
+<form method="post" action="${BASE}/inbox/replies/${r.id}" class="form" aria-label="${fill(q.editLabel, { name: r.title })}">
+${csrfField(csrf)}
+${fields(r.id, r, errors[r.id])}
+${foot(html`${askTrigger(asks.deleteQuick(r), { label: q.delete, iconName: "trash", row: r.title })}<button type="submit" class="btn btn-primary">${btnContent(q.save, null, r.title)}</button>`)}
+</form>
+${askDialog(asks.deleteQuick(r), csrf)}
+</li>`,
+      )}</ul>`
+    : html`<p class="empty">${q.empty}</p>`
+}
+${
+  replies.length < QUICK_MAX
+    ? html`<section class="card quick-new" aria-labelledby="h-quick-new">
+<h2 id="h-quick-new" class="with-icon">${titled("plus", q.new)}</h2>
+<form method="post" action="${BASE}/inbox/replies" class="form">
+${csrfField(csrf)}
+${fields("new", null, errors.new)}
+${foot(html`<button type="submit" class="btn btn-primary">${btnContent(q.addSubmit, "plus")}</button>`)}
+</form>
+</section>`
+    : html`<p class="notice notice-warn">${fill(q.err.full, { n: QUICK_MAX })}</p>`
+}`,
   });
 }
 
