@@ -207,14 +207,18 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .brand-name { font: 800 1.3rem/1 var(--font-head); display: block; letter-spacing: -0.02em; }
 .brand-name::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.12em; border-radius: 50%; background: var(--live); }
 .brand-tag { display: block; margin-top: 4px; font: 600 0.72rem/1.3 var(--font-body); color: var(--sidebar-muted); letter-spacing: 0.02em; }
-.side ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-/* A menu item: rounded, the open one on a lighter ink with a yellow bar at its edge and bolder words (the bar is a
-   shape, so the state is never the colour alone). */
-.side nav a { position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 12px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border-radius: var(--radius); overflow-wrap: normal; }
+.side ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+/* A menu item: a square row from edge to edge of the menu, no rounded shape. The open one is a lighter ink with its
+   icon and words in yellow, bolder words and a 3 px square yellow bar at the left edge (weight and bar say it without
+   the colour). Under the pointer: the same row, a subtler ink. The ring of the focus sits inside the row. */
+.side nav { margin-inline: -14px; }
+.side nav a { position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 26px; color: var(--sidebar-fg); text-decoration: none; font-weight: 600; border-radius: 0; overflow-wrap: normal; }
 .side nav a:hover { background: var(--sidebar-hover); }
-.side nav a[aria-current="page"] { background: var(--sidebar-current); font-weight: 700; box-shadow: inset 4px 0 0 var(--primary-bg); }
+.side nav a[aria-current="page"] { background: var(--sidebar-current); color: var(--primary-bg); font-weight: 700; box-shadow: inset 3px 0 0 var(--primary-bg); }
 .side nav a .icon { color: var(--sidebar-muted); }
 .side nav a[aria-current="page"] .icon { color: var(--primary-bg); }
+.side nav a:focus-visible { outline-offset: -3px; box-shadow: none; }
+.side nav a[aria-current="page"]:focus-visible { box-shadow: inset 3px 0 0 var(--primary-bg); }
 .side { --focus: var(--sidebar-fg); --halo: var(--sidebar-bg); }   /* bone on ink: 16.4:1 */
 .side :focus-visible { outline-offset: 1px; }
 /* The number of unread conversations next to the inbox in the menu, on every page: a red rounded count with white
@@ -241,7 +245,7 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 /* The foot of the menu, one row: who is signed in (a link to Mi cuenta) and the way out. */
 .side-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--sidebar-line); display: flex; align-items: center; gap: 8px; }
 .side-foot form { margin: 0; }
-.whoami { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px 4px 4px; color: var(--sidebar-fg); text-decoration: none; border-radius: var(--radius); }
+.whoami { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px 4px 4px; color: var(--sidebar-fg); text-decoration: none; border-radius: 0; }
 .whoami:hover { background: var(--sidebar-hover); }
 /* On Mi cuenta: the same lighter ink as an open menu item, and a yellow ring round the initial (a shape). */
 .whoami[aria-current="page"] { background: var(--sidebar-current); }
@@ -257,6 +261,7 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
   .shell.folded { grid-template-columns: 80px minmax(0, 1fr); }
   .folded .side { overflow: visible; padding-inline: 16px; z-index: 40; }   /* tooltips over the page and its foot */
   .folded .side :is(nav a, .whoami, .brand) { position: relative; justify-content: center; padding-inline: 0; }
+  .folded .side nav { margin-inline: -16px; }   /* the square rows stay edge to edge, round the icon */
   .folded .side-foot { flex-direction: column; }
   .folded .whoami { flex: none; width: 44px; padding: 2px 0; }
   .folded .whoami[aria-current="page"] { background: none; }
@@ -321,10 +326,10 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
   .side { position: static; height: auto; overflow: visible; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px 14px; }
   .side-top { border: 0; padding: 0; }
   .brand { padding: 0; }
-  .side nav { order: 3; flex-basis: 100%; }
+  .side nav { order: 3; flex-basis: 100%; margin-inline: 0; }
   .side ul { display: flex; flex-wrap: wrap; gap: 4px; }
   .side nav a { padding: 8px 10px; font-size: 0.875rem; white-space: nowrap; }
-  .side nav a[aria-current="page"] { box-shadow: inset 0 -3px 0 var(--primary-bg); }
+  .side nav a[aria-current="page"], .side nav a[aria-current="page"]:focus-visible { box-shadow: inset 0 -3px 0 var(--primary-bg); }
   .side nav .icon { display: none; }   /* on a phone the words alone keep the menu to two rows */
   .side-foot { margin: 0 0 0 auto; padding: 0; border: 0; gap: 8px; }
   .fold { display: none; }   /* the menu does not fold on a phone */
