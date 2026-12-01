@@ -26,9 +26,18 @@ All notable changes to this project are documented here. The format follows
 - An echo stored before the answer to the send is taken out of the open pages, not shown twice.
 
 ### Changed
+- **The whole panel has the new, lighter look**, so every page matches the inbox: neutral surfaces,
+  rounded cards with a soft shadow and 1 px edges instead of 2 px ink borders and hard offset
+  shadows, in light and dark. Buttons (yellow main, white secondary, red for what deletes), fields,
+  badges, notices, tables (head row kept in sight while a long table scrolls on a desk, a card per
+  row on a phone), dialogs and the pager share it. The period of the figures, the tabs of Ajustes and
+  the automations' list and order are the inbox's segmented control. The summary's figures are
+  rounded tiles with the comparison at their foot, the chart draws received messages over a yellow
+  wash, and the canvas has rounded cards on a dotted ground with each step's figures in a pill. The
+  menu stays ink with its red handle; the open item is rounded with a yellow bar. Monospace is left
+  for codes and identifiers.
 - **The inbox has a new, lighter look.** Neutral surfaces, rounded cards and bubbles, soft shadows
-  (1 px edges in the dark theme), built on its own CSS tokens (`body.soft`) so the rest of the panel
-  can move to it later. The account's messages are yellow bubbles at the right, the person's grey at
+  (1 px edges in the dark theme). The account's messages are yellow bubbles at the right, the person's grey at
   the left; an automation's carry "Automático · its name" above; the time and the status, in words
   with an icon ("Enviado", "Visto", "En cola", "Fallo"), sit small under the bubble. The unread line
   is red, the day a quiet pill.
