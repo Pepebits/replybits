@@ -22,6 +22,27 @@
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
+  // <duration>
+  // How long is left, in words: "menos de 1 min", "59 min", "1 h", "23 h 59 min", "1 día", "1 día y 1 h", "7 días".
+  // Whole minutes, rounded down; a part that is zero is left out. The server writes the same (duration in views.js;
+  // a test compares the two). `words`: t.inbox.duration of the page's language.
+  const duration = (ms, words, lang) => {
+    const put = (s, o) => String(s ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in o ? String(o[k]) : m));
+    const minutes = Math.floor(Math.max(0, Number(ms) || 0) / 60_000);
+    if (minutes < 1) return String(words.lessThanMinute);
+    if (minutes < 60) return put(words.minutes, { m: minutes });
+    if (minutes < 24 * 60) {
+      const h = Math.floor(minutes / 60);
+      const m = minutes % 60;
+      return m ? put(words.hours, { h, m }) : put(words.hour, { h });
+    }
+    const d = Math.floor(minutes / (24 * 60));
+    const h = Math.floor((minutes % (24 * 60)) / 60);
+    const days = put(words.day[new Intl.PluralRules(lang).select(d)] ?? words.day.other, { n: d });
+    return h ? put(words.dayHours, { days, h }) : days;
+  };
+  // </duration>
+
   // <message-builder>
   // One message of a conversation, built node by node from the fields the server sends (its messageView): the same
   // markup the server writes (a test compares the two). Every field goes in as text, never as markup. `icon(kind)`
@@ -905,11 +926,13 @@
       // How long ago the person wrote, as the server counted it when it wrote the page, and the time since then.
       const loaded = Date.now();
       const put = (s, o) => String(s ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in o ? String(o[k]) : m));
-      const leftText = (ms) => {
-        const minutes = Math.max(1, Math.ceil(ms / 60_000));
-        if (minutes >= 24 * 60) return put(note.dataset.days, { d: Math.floor(minutes / (24 * 60)), h: Math.floor((minutes % (24 * 60)) / 60) });
-        return minutes >= 60 ? put(note.dataset.hours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : put(note.dataset.minutes, { m: minutes });
-      };
+      let words = {};
+      try {
+        words = JSON.parse(note.dataset.duration ?? "{}");
+      } catch {
+        // the words stay the server's until the page is loaded again
+      }
+      const leftText = (ms) => (words.day ? duration(ms, words, document.documentElement.lang || undefined) : noteText.textContent);
       let every = null;
       const tickWindow = () => {
         const age = Number(note.dataset.age) + (Date.now() - loaded);
@@ -1157,11 +1180,18 @@
     });
   }
 
+  // The conversation's subtitle is cut to one line: its title says it whole, as it reads now.
+  const subTitle = () => {
+    const sub = document.querySelector(".chat-sub");
+    if (sub) sub.title = sub.textContent.trim();
+  };
   for (const el of document.querySelectorAll("time[datetime]")) localTime(el);
+  subTitle();
   for (const list of document.querySelectorAll("ol.thread")) regroup(list);
   // "5 minutes ago" stays true while the page is open.
   if (document.querySelector('time[data-fmt="ago"], time[data-fmt="when"]')) setInterval(() => {
     for (const el of document.querySelectorAll('time[data-fmt="ago"], time[data-fmt="when"]')) localTime(el);
+    subTitle();
   }, 60_000);
 
   // Quick replies: without this script each is a link that opens the conversation with its text in the box. Here the

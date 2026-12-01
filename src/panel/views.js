@@ -1528,11 +1528,25 @@ function threadItems(views, latestId, freshId = null) {
   }
   return out;
 }
-const left = (ms) => {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  if (minutes >= 24 * 60) return fill(t.inbox.days, { d: Math.floor(minutes / (24 * 60)), h: Math.floor((minutes % (24 * 60)) / 60) });
-  return minutes >= 60 ? fill(t.inbox.hours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.inbox.minutes, { m: minutes });
+// How long is left, in words: "menos de 1 min", "59 min", "1 h", "23 h 59 min", "1 día", "1 día y 1 h", "7 días".
+// Whole minutes, rounded down; a part that is zero is left out; days take the language's plural. The page's script
+// has the same function (duration in panel.js, which a test compares with this one) to keep it current.
+export const duration = (ms, words, lang) => {
+  const put = (s, o) => String(s ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in o ? String(o[k]) : m));
+  const minutes = Math.floor(Math.max(0, Number(ms) || 0) / 60_000);
+  if (minutes < 1) return String(words.lessThanMinute);
+  if (minutes < 60) return put(words.minutes, { m: minutes });
+  if (minutes < 24 * 60) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return m ? put(words.hours, { h, m }) : put(words.hour, { h });
+  }
+  const d = Math.floor(minutes / (24 * 60));
+  const h = Math.floor((minutes % (24 * 60)) / 60);
+  const days = put(words.day[new Intl.PluralRules(lang).select(d)] ?? words.day.other, { n: d });
+  return h ? put(words.dayHours, { days, h }) : days;
 };
+const left = (ms) => duration(ms, t.inbox.duration, t.lang);
 // What the composer says about the window: which rule lets the reply go now and for how long, or why it cannot.
 // `refused`: when and why Meta refused the 7-day replies, when it did.
 function windowNote(c, w, { humanAgent, refused }) {
@@ -1726,6 +1740,8 @@ function chatSub(c, first, now) {
   const by = first && first.direction === "out" && first.source === "automation" && first.rule ? html` · ${fill(p.arrivedBy, { rule: first.rule })}` : "";
   return html`${wrote}${by}`;
 }
+// The same in plain text, for the subtitle's title: it is cut to one line on screen.
+const subText = (c, first, now) => chatSub(c, first, now).toString().replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 // Instagram's page of a person, when their username is one Instagram allows.
 const profileUrl = (c) => (c.username && /^[A-Za-z0-9._]{1,30}$/.test(c.username) ? `https://www.instagram.com/${c.username}/` : null);
 
@@ -1814,7 +1830,7 @@ export function threadPage({ csrf, dryRun, me = null, unread = 0, unreadAll = 0,
   // What the page's script needs to keep the composer's window current as time passes: how long ago the person wrote,
   // whether the 7 days apply, and the words.
   const windowData = open
-    ? html` data-age="${Math.max(0, Number(w.age) || 0)}" data-human="${humanAgent ? "1" : ""}" data-open="${i.windowOpen}" data-human-text="${i.windowHuman}" data-closed="${humanAgent ? i.windowClosed7 : `${i.windowClosed} ${i.windowOff}`}" data-days="${i.days}" data-hours="${i.hours}" data-minutes="${i.minutes}"`
+    ? html` data-age="${Math.max(0, Number(w.age) || 0)}" data-human="${humanAgent ? "1" : ""}" data-open="${i.windowOpen}" data-human-text="${i.windowHuman}" data-closed="${humanAgent ? i.windowClosed7 : `${i.windowClosed} ${i.windowOff}`}" data-duration="${JSON.stringify(i.duration)}"`
     : "";
   // The composer, kept at the foot of the conversation: the quick replies, the text and the button, then one line with
   // the window and the keys. Line breaks and spaces are kept as typed. With the script it is sent in the background
@@ -1857,7 +1873,7 @@ ${conversationList(list, last, c.id)}
 <section class="card chat" aria-labelledby="h-thread">
 <div class="chat-head">
 ${avatar(c)}
-<div class="chat-title"><h2 id="h-thread" class="chat-name">${contactName(c)}</h2><p class="chat-sub">${chatSub(c, first, now)}</p></div>
+<div class="chat-title"><h2 id="h-thread" class="chat-name">${contactName(c)}</h2><p class="chat-sub" title="${subText(c, first, now)}">${chatSub(c, first, now)}</p></div>
 ${c.closed ? badge("off", i.closedBadge) : ""}${c.simulated ? badge("dry_run", i.simulatedBadge) : ""}
 <div class="chat-actions"><button type="button" class="btn btn-soft chat-details" popovertarget="contact-panel">${btnContent(i.panel.details, "info")}</button>${toggle}</div>
 </div>
