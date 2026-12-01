@@ -457,6 +457,8 @@ export function openStore(path, { box = PLAIN } = {}) {
   // An automation for one post, from before posts were a list: that post is its list.
   db.exec("UPDATE rules SET media_mode = 'these', media_ids = json_array(media_id) WHERE media_id IS NOT NULL AND media_id != '' AND media_mode = 'all' AND media_ids = '[]'");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)");
+  // The live check reads the last change every second, and the messages changed since then.
+  db.exec("CREATE INDEX IF NOT EXISTS messages_changed ON messages (changed_at)");
 
   // Several writes that stand or fall together. Inside another transaction it simply joins it.
   let depth = 0;
@@ -728,6 +730,20 @@ export function openStore(path, { box = PLAIN } = {}) {
       writeVersion(r.id, graphFromVariants(list.length ? list : [{ text: r.dm_text, weight: 1 }]), null, Date.now());
     }
   });
+  // A message's mark of change (changed_at): a reaction, an edit, an unsend, its status (queued, sent, failed, seen),
+  // its author found. Always above the last one given, whatever clock the change came with (Meta's timestamps may be
+  // older than the last change here), so the live check, which asks for what changed after the last mark it saw, never
+  // misses one.
+  let lastChange = Number(q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0);
+  const stamp = (at = Date.now()) => (lastChange = Math.max(Number(at) || Date.now(), lastChange + 1));
+  // Messages that went away while a page may show them (an echo that turned out to be a reply sent from here): their
+  // ids and their conversation, for the open pages to take out. Kept in memory, the last few hundred: a page loaded
+  // after a restart has never seen them.
+  const gone = [];
+  const forget = (id, contactId) => {
+    gone.push({ id: Number(id), contact: Number(contactId), mark: stamp() });
+    if (gone.length > 500) gone.splice(0, gone.length - 500);
+  };
   const runRow = (r) => (r ? { ...r, taps: JSON.parse(r.taps ?? "[]"), sent_steps: JSON.parse(r.sent_steps ?? "[]") } : null);
 
   return {
@@ -780,7 +796,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Only their own message: the sender must be the person of that conversation on that account.
     unsendMessage: (accountId, userId, mid, at = Date.now()) => {
       const gone =
-        q(`UPDATE messages SET kind = 'deleted', text = NULL, edited_at = NULL, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(at, String(accountId), String(mid), String(accountId), String(userId)).changes > 0;
+        q(`UPDATE messages SET kind = 'deleted', text = NULL, edited_at = NULL, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(stamp(at), String(accountId), String(mid), String(accountId), String(userId)).changes > 0;
       // secure_delete has zeroed the old text; the write-ahead log still has it until it is reset.
       if (gone) checkpoint();
       return gone;
@@ -791,7 +807,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       const done = q(`UPDATE messages SET text = ?, edited_at = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'in' AND kind != 'deleted' AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
         texts.seal(text),
         at,
-        at,
+        stamp(at),
         String(accountId),
         String(mid),
         String(accountId),
@@ -807,7 +823,7 @@ export function openStore(path, { box = PLAIN } = {}) {
       q(`UPDATE messages SET reaction = ?, reaction_emoji = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND contact_id = (SELECT id FROM contacts WHERE account_id = ? AND user_id = ?)`).run(
         reaction,
         reaction ? emoji : null,
-        at,
+        stamp(at),
         String(accountId),
         String(mid),
         String(accountId),
@@ -819,7 +835,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         const c = q(`SELECT id FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
         if (!c) return 0;
         const upTo = mid ? q(`SELECT at FROM messages WHERE account_id = ? AND mid = ?`).get(String(accountId), String(mid))?.at : null;
-        const marked = q(`UPDATE messages SET seen_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source, test`).all(at, c.id, upTo ?? at);
+        const marked = q(`UPDATE messages SET seen_at = ?, changed_at = ? WHERE contact_id = ? AND direction = 'out' AND seen_at IS NULL AND status = 'sent' AND at <= ? RETURNING rule_id, rule, source, test`).all(at, stamp(at), c.id, upTo ?? at);
         for (const m of marked) {
           if (m.test) continue;
           bump(at, { account_id: accountId, rule_id: m.rule_id, rule: m.rule }, "opened", 1, outTrigger(m.source));
@@ -846,6 +862,20 @@ export function openStore(path, { box = PLAIN } = {}) {
     },
     // The newest `limit` messages of a contact, oldest first.
     messagesOf: (contactId, limit = 200) => q(`SELECT * FROM (SELECT * FROM messages WHERE contact_id = ? ORDER BY at DESC, id DESC LIMIT ?) ORDER BY at, id`).all(Number(contactId), limit).map(messageRow),
+    // The `limit` messages of a contact just before the message `id` (in the thread's order), oldest first: the
+    // thread's older part, asked for a page at a time. Empty when `id` is not one of theirs.
+    messagesBefore(contactId, id, limit = 50) {
+      const at = q(`SELECT at FROM messages WHERE id = ? AND contact_id = ?`).get(Number(id), Number(contactId))?.at;
+      if (at == null) return [];
+      return q(`SELECT * FROM (SELECT * FROM messages WHERE contact_id = ? AND (at < ? OR (at = ? AND id < ?)) ORDER BY at DESC, id DESC LIMIT ?) ORDER BY at, id`).all(Number(contactId), at, at, Number(id), limit).map(messageRow);
+    },
+    // How many messages a contact has.
+    messageCount: (contactId) => q(`SELECT COUNT(*) AS n FROM messages WHERE contact_id = ?`).get(Number(contactId)).n,
+    // A contact's messages changed after the mark `since` (see stamp), up to the message `upTo`, oldest first.
+    messagesChanged: (contactId, since, upTo, limit = 50) =>
+      q(`SELECT * FROM messages WHERE contact_id = ? AND changed_at > ? AND id <= ? ORDER BY id LIMIT ?`).all(Number(contactId), Number(since), Number(upTo), limit).map(messageRow),
+    // Messages of a contact that went away after the mark `since`: their ids.
+    goneSince: (contactId, since) => gone.filter((g) => g.contact === Number(contactId) && g.mark > Number(since)).map((g) => g.id),
     message: (id) => messageRow(q(`SELECT * FROM messages WHERE id = ?`).get(Number(id))),
     markRead: (id) => q(`UPDATE contacts SET unread = 0 WHERE id = ? AND unread > 0`).run(Number(id)).changes > 0,
     setClosed: (id, closed) => q(`UPDATE contacts SET closed = ? WHERE id = ?`).run(closed ? 1 : 0, Number(id)).changes > 0,
@@ -854,7 +884,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     // Whether Meta has ever brought a message here: one from a person, or the account's own from the Instagram app.
     // Messages the service wrote itself (automations, replies, the simulator) do not count.
     messageArrived: () => Boolean(q(`SELECT 1 FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE c.simulated = 0 AND (m.direction = 'in' OR m.source = 'instagram') LIMIT 1`).get()),
-    inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n, changed: q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0 }),
+    inboxState: () => ({ latest: q(`SELECT MAX(id) AS n FROM messages`).get().n ?? 0, unread: q(`SELECT COUNT(*) AS n FROM contacts WHERE unread > 0 AND closed = 0`).get().n, changed: Math.max(lastChange, q(`SELECT MAX(changed_at) AS n FROM messages`).get().n ?? 0) }),
     // What the live updates compare from one check to the next (see live.js). It moves with anything the list of
     // conversations shows: a new one, one gone, a last message, an unread count, a closed mark, a name found.
     inboxMark: () => {
@@ -971,8 +1001,11 @@ export function openStore(path, { box = PLAIN } = {}) {
         const before = q(`SELECT * FROM messages WHERE id = ?`).get(Number(id));
         if (!before || before.status !== "queued") return false;
         const echo = mid ? q(`SELECT id FROM messages WHERE account_id = ? AND mid = ? AND id != ?`).get(before.account_id, String(mid), Number(id)) : null;
-        if (echo) q(`DELETE FROM messages WHERE id = ?`).run(echo.id);
-        q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ?, claimed_at = NULL WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, Number(id));
+        if (echo) {
+          q(`DELETE FROM messages WHERE id = ?`).run(echo.id);
+          forget(echo.id, before.contact_id);
+        }
+        q(`UPDATE messages SET status = ?, mid = COALESCE(?, mid), error = ?, retry_at = NULL, sent_at = ?, claimed_at = NULL, changed_at = ? WHERE id = ?`).run(status, mid, error, status === "sent" ? at : null, stamp(), Number(id));
         // A simulated reply is counted apart from the real ones, as simulated private replies are.
         if (status === "sent" && !echo) bump(before.at, { account_id: before.account_id }, "dm_out", 1, "inbox");
         if (status === "dry_run") bump(before.at, { account_id: before.account_id }, "dry_run", 1, "inbox");
@@ -982,13 +1015,18 @@ export function openStore(path, { box = PLAIN } = {}) {
     // An automated private reply whose echo arrived first: the echo row becomes the automation's message.
     claimEcho: (accountId, mid, { ruleId = 0, rule = "" } = {}) =>
       tx(() => {
-        const row = q(`UPDATE messages SET source = 'automation', rule_id = ?, rule = ? WHERE account_id = ? AND mid = ? AND direction = 'out' RETURNING at, contact_id`).get(ruleId, rule, String(accountId), String(mid));
+        const row = q(`UPDATE messages SET source = 'automation', rule_id = ?, rule = ?, changed_at = ? WHERE account_id = ? AND mid = ? AND direction = 'out' RETURNING at, contact_id`).get(ruleId, rule, stamp(), String(accountId), String(mid));
         if (!row) return false;
         const c = q(`SELECT user_id FROM contacts WHERE id = ?`).get(row.contact_id);
         if (c) seen(row.at, { account_id: accountId, rule_id: ruleId, rule }, c.user_id, "reached");
         return true;
       }),
-    replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ?, claimed_at = NULL WHERE id = ?`).run(attempts, retryAt, error, Number(id)),
+    replyRetry: (id, attempts, retryAt, error) => q(`UPDATE messages SET attempts = ?, retry_at = ?, error = ?, claimed_at = NULL, changed_at = ? WHERE id = ?`).run(attempts, retryAt, error, stamp(), Number(id)),
+    // A reply typed here that failed for good, sent again by its user: the same message back in the queue, as if just
+    // typed. Never one that may have gone out (`unsafe`, the errors that say so), never one that is not a failed reply
+    // typed in the panel. False when it is not one it can send again.
+    requeueReply: (id, now, unsafe = []) =>
+      q(`UPDATE messages SET status = 'queued', error = NULL, attempts = 0, retry_at = ?, claimed_at = NULL, changed_at = ? WHERE id = ? AND direction = 'out' AND source = 'manual' AND status = 'failed' AND claimed_at IS NULL AND COALESCE(error, '') NOT IN (${unsafe.map(() => "?").join(",") || "''"})`).run(now, stamp(now), Number(id), ...unsafe).changes > 0,
     queuedReplies: (accountId = null) =>
       accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
     // The webhook fields an account is subscribed to, or why it could not be.
@@ -1572,7 +1610,7 @@ export function openStore(path, { box = PLAIN } = {}) {
         // Its echo came in first: that row is this message.
         else if (contact && m.mid) {
           this.claimEcho(contact.account_id, m.mid, { ruleId: run.rule_id, rule: m.rule });
-          q(`UPDATE messages SET run_id = ?, sent_at = ?, status = 'sent' WHERE account_id = ? AND mid = ?`).run(run.id, now, contact.account_id, String(m.mid));
+          q(`UPDATE messages SET run_id = ?, sent_at = ?, status = 'sent', changed_at = ? WHERE account_id = ? AND mid = ?`).run(run.id, now, stamp(now), contact.account_id, String(m.mid));
         }
         // The run as it was when the message was taken. A tap moved it on in between: the tap's way stands, and only
         // the message is added to what the run has sent.

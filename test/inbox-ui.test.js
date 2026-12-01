@@ -107,8 +107,9 @@ test("the thread reads as a chat: sides, initials, runs, days, an automation's n
   p.app.store.setContactUsername(c.id, "ana", at);
   p.app.inbox.recordAutomationDm({ account_id: ACCOUNT, user_id: PERSON, rule_id: 0, rule: "demo", comment_id: "c1" }, { recipientId: PERSON, messageId: "auto-1" }, "Tu demo");
   const page = (await p.request(`/panel/inbox/${c.id}`)).text;
-  // One day line, then the person's two messages (the second in their run), then the automation's.
-  assert.match(page, /<ol class="thread"[^>]*><li class="thread-day"><time datetime="2026-11-29" data-fmt="day">[^<]+<\/time><\/li><li class="msg msg-in" id="msg-\d+">/);
+  // Where the unread ones start (both are), one day line, then the person's two messages (the second in their run),
+  // then the automation's.
+  assert.match(page, /<ol class="thread"[^>]*><li class="thread-new" id="thread-new"><span>Nuevos<\/span><\/li><li class="thread-day"><time datetime="2026-11-29" data-fmt="day">[^<]+<\/time><\/li><li class="msg msg-in" id="msg-\d+">/);
   assert.match(page, /<li class="msg msg-in msg-cont" id="msg-\d+">\n<span class="msg-avatar" aria-hidden="true">A<\/span>/);
   assert.match(page, /<li class="msg msg-out msg-auto msg-latest" id="msg-\d+">/);
   // Who wrote each one is in words, also inside a run.
@@ -117,7 +118,7 @@ test("the thread reads as a chat: sides, initials, runs, days, an automation's n
   // The composer is the last thing in the conversation's card, with the window beside its label.
   const chat = page.slice(page.indexOf('<section class="card chat"'), page.indexOf('<section class="card" aria-labelledby="h-contact"'));
   assert.match(chat, /<form method="post" action="\/panel\/inbox\/\d+\/reply" class="chat-compose chat-compose-open"[\s\S]*<\/form>\n<\/section>\n$/);
-  assert.match(chat, /<div class="compose-head">\n<label for="reply-text" id="h-reply"[\s\S]*<p id="window-note" class="compose-window">/);
+  assert.match(chat, /<div class="compose-head">\n<label for="reply-text" id="h-reply"[\s\S]*<p id="window-note" class="compose-window" data-age="\d+"/);
   // Its scrolling box can be reached by keyboard, with a name of its own.
   assert.match(chat, /<div class="chat-scroll" tabindex="0" role="region" aria-label="Mensajes">/);
 });

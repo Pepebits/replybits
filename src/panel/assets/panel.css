@@ -558,6 +558,19 @@ main { flex: 1 0 auto; }
   .msg { max-width: 94%; }
 }
 .live a { margin-left: 4px; }
+/* The live chat (panel.js): where the unread messages start, the way to the older ones, the button that says how many
+   new ones came while the reader was further up (kept above the composer), "send again" on a failed reply, and the
+   note that the live connection is down. Words in each, never colour alone. */
+.thread-new { display: flex; align-items: center; gap: 10px; margin: 14px 0 2px; font: 700 0.72rem/1.4 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.thread-new::before, .thread-new::after { content: ""; flex: 1; border-top: 2px dashed var(--border); }
+.thread-older { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 8px 0; }
+.chat-scroll > .chat-new { position: sticky; bottom: calc(var(--compose-h, 0px) + 12px); z-index: 5; display: flex; width: fit-content; margin: 8px auto 0; }
+.chat-scroll > .chat-new[hidden] { display: none; }
+.msg-meta .msg-retry { min-height: 44px; padding: 4px 12px; font-size: 0.8rem; }
+.chat > .live-down { margin: 0; border-width: 2px 0 0; }
+@media (min-width: 901px) {
+  .chat-scroll > .chat-new { bottom: 12px; }
+}
 
 /* ---------- an automation's steps ---------- */
 /* The drawing: cards with a band for their name, a line from each way out (a circle at the card's right edge) to the

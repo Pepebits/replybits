@@ -12,9 +12,12 @@
   const to = MOVED[location.pathname]?.[location.hash.slice(1)];
   if (to) location.replace(to);
 
-  // Where the stylesheet cannot open a conversation at its newest message, the script does.
-  const latestMessage = document.querySelector(".msg-latest");
-  if (latestMessage && !CSS.supports("scroll-initial-target", "nearest") && !location.hash) latestMessage.scrollIntoView({ behavior: "instant", block: "nearest" });
+  // `pageEnd(el)`: the page scrolled so that `el` ends just above the composer kept at the bottom of the screen.
+  const pageEnd = (el, behavior = "instant") => {
+    const stuck = document.querySelector(".chat-compose-open");
+    if (!stuck || typeof getComputedStyle !== "function" || getComputedStyle(stuck).position !== "sticky") return el.scrollIntoView({ behavior, block: "end" });
+    window.scrollBy({ top: el.getBoundingClientRect().bottom - (window.innerHeight - stuck.offsetHeight - 12), behavior });
+  };
 
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -54,6 +57,14 @@
     if (v.edited) meta.append(doc.createTextNode(" "), el("span", "msg-edited", v.edited));
     if (v.status && /^[a-z_]{1,20}$/.test(v.status.kind)) meta.append(doc.createTextNode(" "), el("span", `badge badge-${v.status.kind}`, v.status.label));
     if (v.error) meta.append(doc.createTextNode(" "), el("span", "err", v.error));
+    if (v.retry) {
+      const again = el("button", "btn msg-retry", v.retry);
+      again.setAttribute("type", "submit");
+      again.setAttribute("form", "retry-form");
+      again.setAttribute("name", "message");
+      again.setAttribute("value", String(Number(v.id)));
+      meta.append(doc.createTextNode(" "), again);
+    }
     body.append(meta);
     li.append(body);
     return li;
@@ -142,13 +153,29 @@
   };
   // </convo-builder>
 
+  // <live-watch>
+  // Whether a live stream can be trusted, from when it was opened and what it brought: "waiting" for its first event,
+  // "ok", or "stale". A stream must bring its "ready" event within READY_MS of being opened, and after that something
+  // (an event or a ping) at least every two heartbeats. A proxy that holds the stream back (one that keeps the whole
+  // response, or compresses it and waits for more) opens it and then brings nothing: that is "stale", never an error
+  // the browser would see. `now`, `openedAt`, `lastAt`: milliseconds; `heartbeat`: the server's, from "ready".
+  const READY_MS = 10_000;
+  const liveWatch = ({ now, openedAt, lastAt = 0, ready = false, heartbeat = 15_000 }) => {
+    if (!ready) return now - openedAt > READY_MS ? "stale" : "waiting";
+    return now - Math.max(lastAt, openedAt) > 2 * Math.max(1000, heartbeat) ? "stale" : "ok";
+  };
+  // </live-watch>
+
   // Live updates, on every page of the panel. While the tab is in sight it listens to the server's stream
   // (/panel/events): ids and counts only, never content. The menu's unread number follows on any page, leaving out the
   // conversation open and in sight here. In an open conversation its new messages are added at the end and a changed
-  // one is redrawn, both built from the JSON the page asks for, and said once to screen readers; the page keeps its
-  // place unless the reader was already at the bottom. A list of conversations is redrawn in place. A hidden tab
-  // listens to nothing. Where the stream is not available, or keeps failing, the inbox pages ask every 20 seconds as
-  // before; without this script every page is still a page, current when it is loaded.
+  // one is redrawn (a status, a reaction, an edit), both built from the JSON the page asks for; new ones are said once
+  // to screen readers. The view follows the newest message while the reader is at the bottom; one who scrolled up stays
+  // where they are, with a button that says how many came. A list of conversations is redrawn in place. A hidden tab
+  // listens to nothing.
+  // A stream that never opens, keeps failing, or opens and then brings nothing (see liveWatch) gives way to asking
+  // every few seconds, and is tried again later. A note says "Reconnecting" only while neither works. Without this
+  // script every page is still a page, current when it is loaded.
   const nav = document.getElementById("side-nav");
   if (nav?.dataset.events) {
     const live = document.querySelector("[data-live]");
@@ -158,8 +185,12 @@
     const announce = document.getElementById("thread-announce");
     const listAnnounce = document.getElementById("inbox-announce");
     const icons = document.getElementById("msg-icons");
+    const down = document.querySelector("[data-live-down]");
+    const pill = document.querySelector(".chat-new");
+    const compose = document.querySelector("form[data-chat]");
     let latest = live ? Number(live.dataset.latest) || 0 : 0;
-    let changed = live ? Number(live.dataset.changed) || 0 : 0;
+    let changed = Number(thread?.dataset.changed ?? live?.dataset.changed) || 0;
+    let listMark = null;
     let after = thread ? Number(thread.dataset.after) || 0 : 0;
     const ask = (url) => fetch(url, { credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
     const show = (text) => {
@@ -169,6 +200,12 @@
       again.textContent = live.dataset.reload;
       live.replaceChildren(document.createTextNode(`${text} `), again);
       live.hidden = false;
+    };
+    // Said once to screen readers: the region is emptied first, so the same words said again are heard again.
+    const say = (region, text) => {
+      if (!region) return;
+      region.textContent = "";
+      setTimeout(() => (region.textContent = text), 60);
     };
     // The number next to the inbox in the menu.
     const badge = (n) => {
@@ -191,43 +228,152 @@
       const svg = svgs?.[kind === "auto" ? 0 : 1];
       return svg ? svg.cloneNode(true) : null;
     };
-    // The conversation scrolls in its own box on a desk, with the page on a phone.
-    const scroller = thread?.closest(".chat-scroll");
-    const atBottom = () =>
-      scroller && scroller.scrollHeight > scroller.clientHeight + 1
-        ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 120
-        : window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
-    // The open conversation's messages after `from`: the new ones at the end, the ones already here redrawn. Asked for
-    // as read: the conversation is in sight. false when they could not all be shown here.
-    const sync = async (from) => {
-      const res = await ask(`${thread.dataset.thread}?after=${from}${document.hidden ? "" : "&read=1"}`);
-      if (!res.ok) return false;
-      const body = await res.json();
-      const list = Array.isArray(body.messages) ? body.messages : [];
-      const bottom = atBottom();
-      let added = 0;
-      for (const v of list) {
-        const id = Number(v.id);
-        const li = buildMessage(document, v, icon);
-        localTime(li.querySelector("time"));
-        const old = document.getElementById(`msg-${id}`);
-        if (old) {
-          li.className = old.className;
-          li.classList.toggle("msg-deleted", Boolean(v.deleted));
-          old.replaceWith(li);
-        } else if (id > after) {
-          thread.append(li);
-          after = id;
-          added++;
+    const build = (v) => {
+      const li = buildMessage(document, v, icon);
+      const time = li.querySelector("time");
+      if (time) localTime(time);
+      return li;
+    };
+
+    // ---- where the reader is ----
+    // On a desk the conversation scrolls in its own box; on a phone the page scrolls, with the composer kept at the
+    // bottom of the screen. "At the bottom": the newest message is in sight, or nearly.
+    const scroller = thread?.closest(".chat-scroll") ?? null;
+    const NEAR = 96;
+    const inBox = () => Boolean(scroller) && typeof getComputedStyle === "function" && getComputedStyle(scroller).overflowY !== "visible";
+    const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const atBottom = () => {
+      if (!thread) return false;
+      if (inBox()) return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < NEAR;
+      const last = thread.lastElementChild;
+      if (!last || thread.hidden) return true;
+      const bottom = last.getBoundingClientRect().bottom;
+      const limit = compose && !compose.hidden ? Math.min(window.innerHeight, compose.getBoundingClientRect().top) : window.innerHeight;
+      return bottom > 0 && bottom - limit < NEAR;
+    };
+    const toBottom = (smooth = false) => {
+      if (!thread) return;
+      const behavior = smooth && !reduced() ? "smooth" : "instant";
+      if (inBox()) scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+      else if (thread.lastElementChild) pageEnd(thread.lastElementChild, behavior);
+    };
+    // A change to the thread that keeps the reader where they are: at the bottom they stay at the bottom; elsewhere
+    // the first message in sight stays where it was on the screen (older messages added above, one redrawn taller).
+    const keep = (change, { follow = null } = {}) => {
+      const stick = follow ?? atBottom();
+      let anchor = null;
+      if (!stick && thread) {
+        const top = inBox() ? scroller.getBoundingClientRect().top : 0;
+        for (const li of thread.querySelectorAll(":scope > .msg")) {
+          const r = li.getBoundingClientRect();
+          if (r.bottom > top) {
+            anchor = { li, top: r.top };
+            break;
+          }
         }
       }
-      if (added) {
-        regroup(thread);
-        thread.hidden = false;
-        const empty = thread.previousElementSibling;
-        if (empty?.matches(".empty")) empty.hidden = true;
-        if (bottom) thread.lastElementChild.scrollIntoView({ block: "nearest" });
-        if (announce) announce.textContent = added === 1 ? thread.dataset.one : thread.dataset.many.replace("{n}", String(added));
+      const out = change();
+      if (stick) toBottom();
+      else if (anchor?.li.isConnected) {
+        const delta = anchor.li.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(delta) >= 1) {
+          if (inBox()) scroller.scrollTop += delta;
+          else window.scrollBy({ top: delta, behavior: "instant" });
+        }
+      }
+      return out;
+    };
+    // The button that says how many new messages came while the reader was further up, and takes them down.
+    let unseen = 0;
+    const drawPill = () => {
+      if (!pill) return;
+      pill.hidden = unseen === 0;
+      const words = pill.firstElementChild;
+      if (words) words.textContent = unseen === 1 ? pill.dataset.one : (pill.dataset.many ?? "").replace("{n}", String(unseen));
+    };
+    const seenAll = () => {
+      if (!unseen) return;
+      unseen = 0;
+      drawPill();
+    };
+    // On a phone the composer stays at the bottom of the screen: the new-messages button sits just above it.
+    if (thread && compose && typeof ResizeObserver === "function") new ResizeObserver(() => document.documentElement.style.setProperty("--compose-h", `${compose.offsetHeight}px`)).observe(compose);
+    if (thread) {
+      const onScroll = () => {
+        if (atBottom()) seenAll();
+      };
+      // The box changes from page to window at the desk's width: listen to both.
+      if (scroller) scroller.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("scroll", onScroll, { passive: true });
+      pill?.addEventListener("click", () => {
+        toBottom(true);
+        seenAll();
+        scroller?.focus({ preventScroll: true });
+      });
+    }
+
+    // ---- the open conversation ----
+    // The messages this page sent, and what was said about each: "sent" and "failed" are said once.
+    const mine = new Map();
+    const told = (v) => {
+      const id = Number(v.id);
+      if (!mine.has(id) || !compose) return;
+      const kind = v.status?.kind;
+      const was = mine.get(id);
+      if (kind === was) return;
+      mine.set(id, kind);
+      if (kind === "on" || (kind === "sent" && was !== "on")) say(announce, compose.dataset.announceSent);
+      else if (kind === "failed") say(announce, compose.dataset.announceFailed);
+    };
+    const showThread = () => {
+      if (!thread.hidden) return;
+      thread.hidden = false;
+      const empty = scroller?.querySelector(":scope > .empty");
+      if (empty) empty.hidden = true;
+    };
+    // The open conversation's new messages (after the last one here) and its changed ones (since the last mark),
+    // asked for as read when the tab is in sight. false when they could not all be shown here.
+    const sync = async () => {
+      const res = await ask(`${thread.dataset.thread}?after=${after}&since=${changed}${document.hidden ? "" : "&read=1"}`);
+      if (!res.ok) return true;
+      const body = await res.json();
+      const fresh = Array.isArray(body.messages) ? body.messages : [];
+      const redrawn = Array.isArray(body.changed) ? body.changed : [];
+      const gone = Array.isArray(body.gone) ? body.gone : [];
+      const follow = atBottom();
+      let added = 0;
+      let theirs = 0;
+      keep(
+        () => {
+          for (const id of gone) document.getElementById(`msg-${Number(id)}`)?.remove();
+          for (const v of [...redrawn, ...fresh]) {
+            const id = Number(v.id);
+            if (!Number.isInteger(id)) continue;
+            const li = build(v);
+            const old = document.getElementById(`msg-${id}`);
+            if (old) {
+              li.classList.toggle("msg-latest", old.classList.contains("msg-latest"));
+              old.replaceWith(li);
+            } else if (id > after && fresh.includes(v)) {
+              thread.append(li);
+              added++;
+              if (!mine.has(id)) theirs++;
+            }
+            if (id > after && fresh.includes(v)) after = id;
+            told(v);
+          }
+          if (added || gone.length || redrawn.length) regroup(thread);
+          if (added) showThread();
+        },
+        { follow },
+      );
+      if (Number(body.mark) > changed) changed = Number(body.mark);
+      if (theirs) {
+        if (!follow) {
+          unseen += theirs;
+          drawPill();
+        }
+        say(announce, theirs === 1 ? thread.dataset.one : thread.dataset.many.replace("{n}", String(theirs)));
       }
       return !body.more;
     };
@@ -272,11 +418,11 @@
       });
       for (const li of before.values()) li.remove();
       if (focused instanceof HTMLElement && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
-      if (listAnnounce && fresh.length) listAnnounce.textContent = fresh.length === 1 ? listAnnounce.dataset.one.replace("{name}", fresh[0]) : listAnnounce.dataset.many.replace("{n}", String(fresh.length));
+      if (listAnnounce && fresh.length) say(listAnnounce, fresh.length === 1 ? listAnnounce.dataset.one.replace("{name}", fresh[0]) : listAnnounce.dataset.many.replace("{n}", String(fresh.length)));
     };
 
     // What has to be done, gathered from the events of a moment and done once.
-    const want = { append: false, list: false, ids: new Set() };
+    const want = { sync: false, list: false };
     let running = false;
     let again = false;
     const run = async () => {
@@ -285,18 +431,12 @@
       try {
         do {
           again = false;
-          const { append, list, ids } = { append: want.append, list: want.list, ids: [...want.ids] };
-          want.append = false;
+          const { sync: s, list } = want;
+          want.sync = false;
           want.list = false;
-          want.ids.clear();
-          if (thread && ids.length) {
-            const first = Math.min(...ids);
-            if (!(await sync(first - 1))) show(live?.dataset.text ?? "");
-          } else if (thread && append) {
-            if (!(await sync(after))) show(live?.dataset.text ?? "");
-          }
+          if (thread && s && !(await sync())) show(live?.dataset.text ?? "");
           if (list) for (const box of lists) await redraw(box);
-        } while (again);
+        } while (again || want.sync || want.list);
       } catch {
         // offline for a moment: the next event tries again
       } finally {
@@ -315,40 +455,75 @@
         return {};
       }
     };
-    // A catch-up: where the page is against the server's newest message and last change.
+    // A catch-up: where the page is against the server's newest message, last change and list.
     const caught = (state) => {
       if (Number.isInteger(state.unread)) badge(state.unread);
       if (Number(state.latest) > latest) {
         latest = Number(state.latest);
-        want.append = true;
+        want.sync = true;
         want.list = true;
-        later();
       }
       if (Number(state.changed) > changed) {
-        changed = Number(state.changed);
-        if (thread) show(live?.dataset.changedText ?? "");
+        if (!thread) changed = Number(state.changed);
+        want.sync = true;
         want.list = true;
-        later();
       }
+      if (typeof state.list === "string") {
+        if (listMark !== null && state.list !== listMark) want.list = true;
+        listMark = state.list;
+      }
+      if (want.sync || want.list) later();
     };
 
-    // The stream, while the tab is in sight. Three failures in a row without it opening, or a refusal, and the inbox
-    // pages go back to asking now and then.
+    // ---- the connection ----
+    // "Reconnecting" shows only when neither the stream nor the asking has worked for a few seconds.
+    let downTimer = null;
+    const health = (ok) => {
+      if (!down) return;
+      if (ok) {
+        clearTimeout(downTimer);
+        downTimer = null;
+        if (!down.hidden) {
+          down.hidden = true;
+          down.textContent = "";
+        }
+        return;
+      }
+      if (downTimer || !down.hidden) return;
+      downTimer = setTimeout(() => {
+        downTimer = null;
+        down.textContent = down.dataset.liveDown;
+        down.hidden = false;
+      }, 6000);
+    };
+    const POLL_MS = 5000;
+    const SSE_AGAIN_MS = 60_000;
     let source = null;
+    let watch = null;
     let failures = 0;
     let polling = false;
     let timer = null;
+    let retryTimer = null;
+    let backoff = SSE_AGAIN_MS;
+    const stream = { openedAt: 0, lastAt: 0, ready: false, heartbeat: 15_000 };
     const disconnect = () => {
       source?.close();
       source = null;
+      clearInterval(watch);
+      watch = null;
     };
     const check = async () => {
       try {
         const res = await ask(`${live.dataset.live}${openId ? `?open=${openId}` : ""}`);
-        if (!res.ok) return stopPolling();
+        if (!res.ok) {
+          // Signed out (a redirect) or refused: asking again will not help.
+          if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) stopPolling();
+          return health(false);
+        }
+        health(true);
         caught(await res.json());
       } catch {
-        // offline for a moment: the next turn tries again
+        health(false); // offline for a moment: the next turn tries again
       }
     };
     const stopPolling = () => {
@@ -357,50 +532,95 @@
     };
     const startPolling = () => {
       if (!live || timer) return;
-      timer = setInterval(check, 20_000);
+      timer = setInterval(check, POLL_MS);
     };
-    const fallBack = () => {
+    // The stream gave up: ask now and then, and try the stream again later, waiting longer each time.
+    const fallBack = (retry = true) => {
       disconnect();
       polling = true;
       if (!document.hidden) {
         check();
         startPolling();
       }
+      clearTimeout(retryTimer);
+      if (!retry) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!document.hidden) connect(true);
+      }, backoff);
+      backoff = Math.min(backoff * 2, 10 * 60_000);
     };
-    const connect = () => {
-      if (source || polling || document.hidden) return;
-      if (typeof EventSource !== "function") return fallBack();
+    // `trying`: a stream tried again while the page keeps asking; the asking stops once it proves itself.
+    const connect = (trying = false) => {
+      if (source || document.hidden || (polling && !trying)) return;
+      if (typeof EventSource !== "function") return fallBack(false);
       source = new EventSource(`${nav.dataset.events}${openId ? `?open=${openId}` : ""}`);
-      source.addEventListener("open", () => (failures = 0));
+      Object.assign(stream, { openedAt: Date.now(), lastAt: 0, ready: false });
+      const alive = () => {
+        stream.lastAt = Date.now();
+        if (!stream.ready) {
+          stream.ready = true;
+          failures = 0;
+          backoff = SSE_AGAIN_MS;
+          if (polling) {
+            polling = false;
+            stopPolling();
+          }
+        }
+        health(true);
+      };
+      watch = setInterval(() => {
+        if (liveWatch({ now: Date.now(), ...stream }) === "stale") fallBack();
+      }, 2000);
       source.addEventListener("error", () => {
-        if (source?.readyState === EventSource.CLOSED || ++failures >= 3) fallBack();
+        stream.ready = false;
+        stream.openedAt = Date.now();
+        health(false);
+        if (source?.readyState === EventSource.CLOSED || ++failures >= 3) fallBack(source?.readyState !== EventSource.CLOSED);
       });
-      source.addEventListener("state", (e) => caught(data(e)));
-      source.addEventListener("unread", (e) => badge(data(e).count));
+      source.addEventListener("ready", (e) => {
+        const beat = Number(data(e).heartbeat);
+        if (beat > 0) stream.heartbeat = beat;
+        alive();
+      });
+      source.addEventListener("ping", alive);
+      source.addEventListener("state", (e) => {
+        alive();
+        caught(data(e));
+      });
+      source.addEventListener("unread", (e) => {
+        alive();
+        badge(data(e).count);
+      });
       source.addEventListener("conversations", () => {
+        alive();
         if (!lists.length) return;
         want.list = true;
         later();
       });
       source.addEventListener("message", (e) => {
+        alive();
         const m = data(e);
         const id = Number(m.id);
         if (!Number.isInteger(id)) return;
         latest = Math.max(latest, id);
         if (!thread || Number(m.conversation) !== openId) return;
-        if (id > after) want.append = true;
-        else if (document.getElementById(`msg-${id}`)) want.ids.add(id);
+        want.sync = true;
         later();
       });
+    };
+    const resume = () => {
+      if (polling) {
+        check();
+        startPolling();
+        if (!retryTimer) connect(true);
+      } else connect();
     };
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         disconnect();
         stopPolling();
-      } else if (polling) {
-        check();
-        startPolling();
-      } else connect();
+      } else resume();
     });
     // A page kept for the Back button closes its stream, and opens it again when it is shown.
     window.addEventListener("pagehide", () => {
@@ -408,13 +628,253 @@
       stopPolling();
     });
     window.addEventListener("pageshow", (e) => {
-      if (!e.persisted) return;
-      if (polling) {
-        check();
-        startPolling();
-      } else connect();
+      if (e.persisted) resume();
+    });
+    window.addEventListener("offline", () => health(false));
+    window.addEventListener("online", () => {
+      if (polling) check();
+      else if (!source) connect();
     });
     connect();
+
+    // ---- sending from the composer ----
+    // With this script a reply is sent in the background: it shows at once at the end of the thread as "Sending",
+    // the text box empties and keeps the focus, and its status follows by itself (queued, sent, seen, or failed with
+    // why). A refusal (an empty text, too long, the window closed) puts the text back with the reason, as the page
+    // without the script does; nothing was queued then. When the answer never comes, nobody knows whether it was
+    // queued: the message says so and offers no "send again". Ctrl+Enter (Cmd+Enter) sends; Enter is a new line.
+    const area = compose?.querySelector("textarea");
+    if (thread && compose && area) {
+      let pendingN = 0;
+      const keys = document.getElementById("reply-keys");
+      if (keys) {
+        keys.hidden = false;
+        area.setAttribute("aria-describedby", `${area.getAttribute("aria-describedby") ?? ""} reply-keys`.trim());
+      }
+      area.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+          e.preventDefault();
+          compose.requestSubmit();
+        }
+      });
+      const fieldError = (text) => {
+        let p = document.getElementById("err-reply");
+        if (!text) {
+          p?.remove();
+          area.removeAttribute("aria-invalid");
+          area.setAttribute("aria-describedby", (area.getAttribute("aria-describedby") ?? "").replace(/\s*\berr-reply\b/g, ""));
+          return;
+        }
+        if (!p) {
+          p = document.createElement("p");
+          p.id = "err-reply";
+          p.className = "field-error";
+          p.setAttribute("role", "alert");
+          compose.append(p);
+        }
+        p.textContent = text;
+        area.setAttribute("aria-invalid", "true");
+        if (!/\berr-reply\b/.test(area.getAttribute("aria-describedby") ?? "")) area.setAttribute("aria-describedby", `${area.getAttribute("aria-describedby") ?? ""} err-reply`.trim());
+      };
+      // The pending message's status, in place: "Sending", or the words of a failure.
+      const mark = (li, kind, label, error = null) => {
+        const meta = li.querySelector(".msg-meta");
+        if (!meta) return;
+        meta.querySelector(".badge")?.remove();
+        meta.querySelector(".err")?.remove();
+        const b = document.createElement("span");
+        b.className = `badge badge-${kind}`;
+        b.textContent = label;
+        meta.append(document.createTextNode(" "), b);
+        if (error) {
+          const err = document.createElement("span");
+          err.className = "err";
+          err.textContent = error;
+          meta.append(document.createTextNode(" "), err);
+        }
+      };
+      compose.addEventListener("submit", async (e) => {
+        if (e.submitter?.formMethod === "dialog") return;
+        e.preventDefault();
+        const text = area.value;
+        const typed = text.replace(/\r\n?/g, "\n").trim();
+        const body = new URLSearchParams({ csrf: compose.elements.csrf?.value ?? "", text });
+        fieldError(null);
+        const v = { id: 0, side: "out", by: "you", avatar: null, who: compose.dataset.you, body: typed, note: false, deleted: false, edited: null, reaction: null, time: { iso: new Date().toISOString(), text: "" }, status: { kind: "queued", label: compose.dataset.sending }, error: null, retry: null };
+        const li = build(v);
+        li.id = `msg-pending-${++pendingN}`;
+        li.classList.add("msg-pending");
+        // After sending, the view always goes down to it.
+        keep(() => {
+          thread.append(li);
+          showThread();
+          regroup(thread);
+        }, { follow: true });
+        seenAll();
+        // Emptied as a new form is (reset): an emptied box that is required would otherwise be shown as invalid.
+        compose.reset();
+        area.value = "";
+        area.dispatchEvent(new Event("input"));
+        area.focus({ preventScroll: true });
+        let res = null;
+        let answer = null;
+        try {
+          res = await fetch(compose.action, { method: "POST", body, credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+          answer = await res.json().catch(() => null);
+        } catch {
+          res = null;
+        } finally {
+          delete compose.dataset.sent;
+        }
+        if (res?.ok && answer?.ok === true && answer.message) {
+          const id = Number(answer.message.id);
+          mine.set(id, answer.message.status?.kind);
+          const real = build(answer.message);
+          keep(() => {
+            // The live update may have brought it first.
+            if (document.getElementById(`msg-${id}`)) li.remove();
+            else li.replaceWith(real);
+            regroup(thread);
+          });
+          return;
+        }
+        if (res && res.status >= 400 && res.status < 500 && answer?.ok === false) {
+          // Refused: nothing was queued. The text comes back to be fixed, with why.
+          keep(() => {
+            li.remove();
+            regroup(thread);
+          });
+          if (!area.value) {
+            area.value = text;
+            area.dispatchEvent(new Event("input"));
+          }
+          fieldError(typeof answer.error === "string" ? answer.error : compose.dataset.announceFailed);
+          area.focus();
+          return;
+        }
+        // No answer, or one that says nothing: it may have been queued. Never offered to be sent again from here.
+        mark(li, "failed", compose.dataset.announceFailed, compose.dataset.unknown);
+        say(announce, compose.dataset.unknown);
+        want.sync = true;
+        later();
+      });
+
+      // "Send again" on a reply that failed for good: the same message back in the queue (the server checks that
+      // nothing says it may have gone out).
+      const retryForm = document.getElementById("retry-form");
+      thread.addEventListener("click", async (e) => {
+        const button = e.target instanceof Element ? e.target.closest("button.msg-retry") : null;
+        if (!button || !retryForm) return;
+        e.preventDefault();
+        button.disabled = true;
+        try {
+          const res = await fetch(retryForm.action, { method: "POST", body: new URLSearchParams({ csrf: retryForm.elements.csrf?.value ?? "", message: button.value }), credentials: "same-origin", redirect: "manual", cache: "no-store", headers: { Accept: "application/json" } });
+          const answer = await res.json().catch(() => null);
+          const li = button.closest(".msg");
+          if (res.ok && answer?.ok === true && answer.message && li) {
+            mine.set(Number(answer.message.id), answer.message.status?.kind);
+            keep(() => li.replaceWith(build(answer.message)));
+            area.focus({ preventScroll: true });
+            return;
+          }
+          const err = document.createElement("span");
+          err.className = "err";
+          err.setAttribute("role", "status");
+          err.textContent = typeof answer?.error === "string" ? answer.error : compose.dataset.announceFailed;
+          button.replaceWith(err);
+        } catch {
+          button.disabled = false;
+        }
+      });
+    }
+
+    // ---- older messages ----
+    // "Show earlier messages" adds them above, a page at a time, without moving what is in sight; so does reaching
+    // the top of the thread after scrolling. Without this script the link opens a page of the older ones.
+    const olderLink = document.querySelector("a[data-older]");
+    if (thread && olderLink) {
+      let loading = false;
+      let scrolled = false;
+      const loadOlder = async () => {
+        const first = thread.querySelector(":scope > .msg");
+        const firstId = Number(first?.id.replace("msg-", ""));
+        if (loading || !Number.isInteger(firstId)) return;
+        loading = true;
+        olderLink.setAttribute("aria-busy", "true");
+        olderLink.parentElement?.querySelector(".err")?.remove();
+        try {
+          const res = await ask(`${olderLink.dataset.older}?before=${firstId}`);
+          if (!res.ok) throw new Error("older");
+          const body = await res.json();
+          const list = Array.isArray(body.messages) ? body.messages : [];
+          keep(
+            () => {
+              const nodes = list.filter((v) => !document.getElementById(`msg-${Number(v.id)}`)).map(build);
+              thread.prepend(...nodes);
+              regroup(thread);
+            },
+            { follow: false },
+          );
+          if (!body.older || !list.length) {
+            const box = olderLink.closest("p");
+            if (document.activeElement === olderLink) scroller?.focus({ preventScroll: true });
+            box?.remove();
+          } else olderLink.href = `${location.pathname}?before=${Number(list[0].id)}`;
+        } catch {
+          const err = document.createElement("span");
+          err.className = "err";
+          err.setAttribute("role", "status");
+          err.textContent = olderLink.dataset.failed;
+          olderLink.after(document.createTextNode(" "), err);
+        } finally {
+          loading = false;
+          olderLink.removeAttribute("aria-busy");
+        }
+      };
+      olderLink.addEventListener("click", (e) => {
+        e.preventDefault();
+        loadOlder();
+      });
+      if (typeof IntersectionObserver === "function") {
+        (inBox() ? scroller : window).addEventListener("scroll", () => (scrolled = true), { once: true, passive: true });
+        new IntersectionObserver((entries) => {
+          if (scrolled && entries.some((x) => x.isIntersecting)) loadOlder();
+        }, { root: inBox() ? scroller : null, rootMargin: "200px 0px 0px 0px" }).observe(olderLink);
+      }
+    }
+
+    // ---- the window to reply, kept current ----
+    // "You can reply for 3 h 12 min more" counts down as time passes; once the window closes the composer says so
+    // and its text box and button are switched off, as the server would refuse the reply. The server's clock counts:
+    // the page knows how far the browser's is from it.
+    const note = document.getElementById("window-note");
+    const noteText = note?.querySelector("[data-window-text]");
+    if (note && noteText && note.dataset.age) {
+      const DAY = 86_400_000;
+      // How long ago the person wrote, as the server counted it when it wrote the page, and the time since then.
+      const loaded = Date.now();
+      const put = (s, o) => String(s ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in o ? String(o[k]) : m));
+      const leftText = (ms) => {
+        const minutes = Math.max(1, Math.ceil(ms / 60_000));
+        if (minutes >= 24 * 60) return put(note.dataset.days, { d: Math.floor(minutes / (24 * 60)), h: Math.floor((minutes % (24 * 60)) / 60) });
+        return minutes >= 60 ? put(note.dataset.hours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : put(note.dataset.minutes, { m: minutes });
+      };
+      let every = null;
+      const tickWindow = () => {
+        const age = Number(note.dataset.age) + (Date.now() - loaded);
+        let text;
+        if (age < DAY) text = put(note.dataset.open, { left: leftText(DAY - age) });
+        else if (note.dataset.human && age < 7 * DAY) text = put(note.dataset.humanText, { left: leftText(7 * DAY - age) });
+        else {
+          text = note.dataset.closed;
+          clearInterval(every);
+          for (const f of compose?.querySelectorAll("textarea, button[type=submit]") ?? []) f.disabled = true;
+        }
+        if (noteText.textContent !== text) noteText.textContent = text;
+      };
+      tickWindow();
+      every = setInterval(tickWindow, 30_000);
+    }
   }
 
   // Browser notifications: Mi cuenta's switch for this browser, and the inbox's offer. The browser is asked for its
@@ -641,6 +1101,21 @@
 
   for (const el of document.querySelectorAll("time[datetime]")) localTime(el);
   for (const list of document.querySelectorAll("ol.thread")) regroup(list);
+  // Where the stylesheet cannot open a conversation at its newest message, the script does. On a phone the page itself
+  // scrolls, and the stylesheet lands that message at the top of the screen: the script puts it at the bottom, just
+  // above the composer, with the messages before it in sight. After the days and runs are redrawn, which may change
+  // the thread's height.
+  // Once more when the page has loaded (its fonts change the messages' height), unless the reader moved it meanwhile.
+  const latestMessage = document.querySelector(".msg-latest");
+  if (latestMessage && !location.hash) {
+    const box = latestMessage.closest(".chat-scroll");
+    const pageScrolls = !box || (typeof getComputedStyle === "function" && getComputedStyle(box).overflowY === "visible");
+    if (pageScrolls) {
+      pageEnd(latestMessage);
+      const landed = window.scrollY;
+      if (document.readyState !== "complete") window.addEventListener("load", () => window.scrollY === landed && pageEnd(latestMessage), { once: true });
+    } else if (!CSS.supports("scroll-initial-target", "nearest")) latestMessage.scrollIntoView({ behavior: "instant", block: "nearest" });
+  }
 
   // A destructive action asks in a dialog: the link to the page that asks the same gives way to the button that opens it.
   for (const button of document.querySelectorAll("button[data-ask][hidden]")) {

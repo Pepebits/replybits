@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } from "./strings/index.js";
-import { HUMAN_AGENT_MS, WEBHOOK_SEEN, replyTooLong, typedText } from "../inbox.js";
+import { HUMAN_AGENT_MS, RETRY_UNSAFE, WEBHOOK_SEEN, replyTooLong, retryable, typedText } from "../inbox.js";
 import { PENDING_ID } from "../accounts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
@@ -61,7 +61,8 @@ export const ACCESS = [
   { method: "GET", path: /^\/inbox\/\d+$/, role: "editor", sample: "/inbox/1" },
   // The open conversation's script asks for what came in since: editors read the inbox too.
   { method: "GET", path: /^\/inbox\/\d+\/messages$/, role: "editor", sample: "/inbox/1/messages" },
-  { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen)$/, role: "editor", sample: "/inbox/1/reply" },
+  // retry: a reply of the panel that failed for good, sent again (never one that may have gone out).
+  { method: "POST", path: /^\/inbox\/\d+\/(reply|close|reopen|retry)$/, role: "editor", sample: "/inbox/1/reply" },
   { method: "GET", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
   { method: "POST", path: /^\/inbox\/\d+\/delete$/, role: "admin", sample: "/inbox/1/delete" },
   // Contacts: read and tag, editors too. Deleting a person or a tag, and the download of the list, administrators.
@@ -357,6 +358,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "users.saved": () => t.users.saved,
     "users.deleted": () => t.users.deleted,
     "inbox.sent": () => t.inbox.queued,
+    "inbox.retried": () => t.inbox.chat.retried,
     "inbox.closed": () => t.inbox.closedOk,
     "inbox.reopened": () => t.inbox.reopenedOk,
     "inbox.deleted": () => t.inbox.deleted,
@@ -375,7 +377,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "tags.contact_full": () => fill(t.contacts.err.contact_full, { n: MAX_CONTACT_TAGS }),
     "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
     "tags.no_contact": () => t.contacts.err.no_contact,
-    "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad };
+    "rules.not_archived": () => t.rules.deleteFromArchive, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -659,14 +661,22 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const INBOX_PER_PAGE = 25;
   // Messages one live check appends at most; past it the page offers to reload.
   const LIVE_MAX = 50;
+  // A conversation opens with its newest THREAD_SIZE messages; the older ones come OLDER_PAGE at a time.
+  const THREAD_SIZE = 100;
+  const OLDER_PAGE = 50;
   const showThread = (res, session, contact, extra = {}, status = 200) => {
     const list = store.contactsPage({}, 15, 0);
     const state = store.inboxState();
     const a = accounts.get(contact.account_id);
+    const { before = null, ...rest } = extra;
+    // The older part of the thread (`before`), or its newest part.
+    const rows = before ? store.messagesBefore(contact.id, before, THREAD_SIZE + 1) : store.messagesOf(contact.id, THREAD_SIZE + 1);
+    const older = rows.length > THREAD_SIZE;
+    const messages = older ? rows.slice(1) : rows;
     return page(
       res,
       status,
-      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages: store.messagesOf(contact.id), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), window: inbox.window(contact), humanAgent: Boolean(config.humanAgent), refused: humanAgentRefused(), latest: state.latest, changed: state.changed, ...extra }),
+      threadPage({ ...view(session), contact, tags: store.tagsOf([contact.id]).get(contact.id), allTags: store.tags(), messages, older, earlier: Boolean(before), account: a ? { id: a.id, username: a.username } : null, list, last: store.lastMessages(list.map((c) => c.id)), window: inbox.window(contact), humanAgent: Boolean(config.humanAgent), refused: humanAgentRefused(), latest: state.latest, changed: state.changed, ...rest }),
     );
   };
   // The latest posts of every connected account, for the form's list. Never makes the page wait more than a moment:
@@ -694,12 +704,15 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       form = await readForm(req);
       if (!auth.sameOrigin(req) || !auth.validCsrf(session, form.get("csrf"))) {
         log("panel", { level: "warn", decision: "reject", reason: "bad_csrf", path: url.pathname });
+        // A page's script that sends a form in the background reads why in JSON.
+        if (json(req)) return sendJson(res, 403, { ok: false, error: t.errors.csrf });
         return page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.csrf, isError: true, link: { href: BASE, label: t.nav.home } }));
       }
     } else if (!get) return page(res, 405, messagePage({ title: t.errors.notFoundTitle, message: t.errors.notFound, isError: true }), { Allow: "GET, POST" });
     // The role, read from the database with the session on this very request, against the line in ACCESS.
     if (!(RANK[session.user.role] >= RANK[needs(req.method, path)])) {
       log("panel", { level: "warn", decision: "reject", reason: "role", path: url.pathname });
+      if (json(req)) return sendJson(res, 403, { ok: false, error: t.errors.role });
       return page(res, 403, messagePage({ title: t.errors.forbiddenTitle, message: t.errors.role, isError: true, link: { href: BASE, label: t.nav.home } }));
     }
     const me = session.user;
@@ -942,7 +955,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const state = store.inboxState();
       const open = idParam(url.searchParams.get("open"));
       if (open && store.countsUnread(open)) state.unread = Math.max(0, state.unread - 1);
-      return sendJson(res, 200, state);
+      // `list`: a mark that moves with anything the list of conversations shows (counts, never names).
+      return sendJson(res, 200, { ...state, list: store.inboxMark() });
     }
     // The live stream of this tab (see live.js): ids and counts only.
     if (path === "/events" && get) {
@@ -982,15 +996,34 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // The open conversation's script: the messages after the last one it has, as the fields the page builds them from
     // (see messageView), never HTML. As /inbox/state, it does not keep the session alive. `read=1`: the conversation is
     // in sight, so what came in is read, as when the page is opened (from the panel itself, never from another site).
+    // `since`: the page's mark of the last change it has (see store.stamp); `changed` then has its messages changed after
+    // it (a status, a reaction, an edit), `gone` the ids of those that went away, and `mark` the mark to send next time.
+    // `before`: the messages just before that one instead, a page at a time, for the older part of the thread.
     if ((m = path.match(/^\/inbox\/(\d+)\/messages$/)) && get) {
       const contact = store.contact(m[1]);
       if (!contact) return sendJson(res, 404, { messages: [], more: false });
+      const num = (k) => (/^\d{1,15}$/.test(url.searchParams.get(k) ?? "") ? Number(url.searchParams.get(k)) : null);
+      const before = idParam(url.searchParams.get("before"));
+      if (before) {
+        const rows = store.messagesBefore(contact.id, before, OLDER_PAGE + 1);
+        return sendJson(res, 200, { messages: rows.slice(-OLDER_PAGE).map((r) => messageView(r, contact, me)), older: rows.length > OLDER_PAGE });
+      }
       if (url.searchParams.get("read") === "1" && !crossSite(req)) store.markRead(contact.id);
-      const after = /^\d{1,15}$/.test(url.searchParams.get("after") ?? "") ? Number(url.searchParams.get("after")) : 0;
+      const after = num("after") ?? 0;
+      const since = num("since");
+      // The mark first: a change after it comes again next time, never goes missing.
+      const mark = store.inboxState().changed;
       const rows = store.messagesAfter(contact.id, after, LIVE_MAX + 1);
-      return sendJson(res, 200, { messages: rows.slice(0, LIVE_MAX).map((r) => messageView(r, contact, me)), more: rows.length > LIVE_MAX });
+      const out = { messages: rows.slice(0, LIVE_MAX).map((r) => messageView(r, contact, me)), more: rows.length > LIVE_MAX, mark };
+      if (since !== null) {
+        const changed = store.messagesChanged(contact.id, since, after, LIVE_MAX + 1);
+        out.changed = changed.slice(0, LIVE_MAX).map((r) => messageView(r, contact, me));
+        out.gone = store.goneSince(contact.id, since);
+        if (changed.length > LIVE_MAX) out.more = true;
+      }
+      return sendJson(res, 200, out);
     }
-    if ((m = path.match(/^\/inbox\/(\d+)(?:\/(reply|close|reopen|delete))?$/))) {
+    if ((m = path.match(/^\/inbox\/(\d+)(?:\/(reply|close|reopen|retry|delete))?$/))) {
       const contact = store.contact(m[1]);
       if (!contact) return notFound(res);
       const action = m[2] ?? null;
@@ -1000,12 +1033,31 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         if (!get) return notFound(res);
         // Opening the conversation is reading it, when it was opened from the panel itself (or typed in): a link on
         // another site must not mark anything read.
+        // What was unread when it was opened: the thread marks where it starts.
+        const fresh = contact.closed ? 0 : contact.unread;
         if (!crossSite(req)) store.markRead(contact.id);
         requestContext().unread = store.inboxState().unread;
-        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url), error: errorOf(url) });
+        // `before`: the older part of the thread, for a browser without the page's script.
+        const before = idParam(url.searchParams.get("before"));
+        // Back from sending a reply: the composer is ready for the next one.
+        const sent = url.searchParams.get("m") === "inbox.sent" || url.searchParams.get("m") === "inbox.retried";
+        return showThread(res, session, store.contact(contact.id), { flash: flashOf(url), error: errorOf(url), fresh: before ? 0 : fresh, before, focus: sent });
       }
       if (action === "delete" && get) return ask(res, session, asks.deleteContact(contact));
       if (!form) return notFound(res);
+      // A reply of the panel that failed for good, sent again: the same message back in the queue. Only when nothing
+      // says it may have gone out, and while the window is open.
+      if (action === "retry") {
+        const id = idParam(form.get("message"));
+        const row = id ? store.message(id) : null;
+        const w = inbox.window(contact);
+        const ok = Boolean(row && row.contact_id === contact.id && retryable(row) && (w.kind === "standard" || w.kind === "human_agent") && stillAllowed(session, req.method, path) && store.requeueReply(id, now(), RETRY_UNSAFE));
+        if (!ok) return json(req) ? sendJson(res, 422, { ok: false, error: t.inbox.chat.retryRefused }) : redirect(res, `${BASE}/inbox/${contact.id}?e=inbox.retry`);
+        record(req, "inbox.reply", { n });
+        log("panel", { decision: "reply_requeued", account_id: contact.account_id });
+        setImmediate(() => processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) })));
+        return json(req) ? sendJson(res, 200, { ok: true, message: messageView(store.message(id), contact, me) }) : redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.retried`);
+      }
       if (action === "close" || action === "reopen") {
         store.setClosed(contact.id, action === "close");
         record(req, action === "close" ? "inbox.closed" : "inbox.reopened", { n });
@@ -1027,12 +1079,15 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       else if (w.kind === "closed") problem = w.age >= HUMAN_AGENT_MS ? t.inbox.windowClosed7 : t.inbox.windowClosed;
       else if (!text) problem = t.inbox.err.empty;
       else if (replyTooLong(text)) problem = t.inbox.err.long;
-      if (problem) return showThread(res, session, contact, { draft: text, errors: { text: problem }, error: problem }, 422);
-      if (!stillAllowed(session, req.method, path)) return forbidden(res);
-      inbox.queueReply(contact, text, me.username);
+      // The page's script sends it in the background (Accept: application/json) and reads the answer: the message as
+      // the thread shows it, or why it was refused. Nothing is queued then.
+      if (problem) return json(req) ? sendJson(res, 422, { ok: false, error: problem }) : showThread(res, session, contact, { draft: text, errors: { text: problem }, error: problem }, 422);
+      if (!stillAllowed(session, req.method, path)) return json(req) ? sendJson(res, 403, { ok: false, error: t.errors.role }) : forbidden(res);
+      const id = inbox.queueReply(contact, text, me.username);
       record(req, "inbox.reply", { n });
       log("panel", { decision: "reply_queued", account_id: contact.account_id });
       setImmediate(() => processor.tick().catch((e) => log("tick_error", { level: "error", error: String(e.message ?? e) })));
+      if (json(req)) return sendJson(res, 200, { ok: true, message: messageView(store.message(id), store.contact(contact.id), me) });
       return redirect(res, `${BASE}/inbox/${contact.id}?m=inbox.sent`);
     }
 
