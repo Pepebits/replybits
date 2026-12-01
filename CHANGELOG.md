@@ -24,8 +24,27 @@ All notable changes to this project are documented here. The format follows
   English too), never "1 días y 0 h": days take their plural, a part that is zero is left out, and
   the page's script counts down with the same words.
 - An echo stored before the answer to the send is taken out of the open pages, not shown twice.
+- **The focus comes back after a question asked from "Detalles".** On a laptop or a phone, opening
+  "Borrar" from the contact's panel closes the panel, so cancelling the question left the focus on
+  nothing. It now goes to "Detalles", which opens the panel again.
+- **The inbox's four filters fit beside a conversation.** In the narrow list next to an open
+  conversation "Cerradas" was cut at the card's edge at 1440 px. The segments are tighter and fit at
+  every width from 1280 px; with a very large unread count a label takes two lines instead of being cut.
 
 ### Changed
+- **Shorter copy.** Each thing is said once: no line over the figures repeating what every tile
+  says, no "Activo:" or "Desactivado:" beside a badge that already says it, no help that narrates the
+  layout. Some figure names are shorter ("Alcance", "Abrieron un enlace") so the numbers in a row line
+  up. The chart's arrow-key help is in its description for screen readers. No semicolons in the copy.
+  The English panel says "direct message" everywhere, not "private message".
+- **Fewer decorative icons.** Card titles show their words alone. The warning sign stays on what
+  deletes or switches off for good (a contact, a user, the second step); the fixed "Zona peligrosa"
+  badge is gone. No icon on the empty conversation column, before each automation in the contact's
+  panel, before the time left to reply or after "Ver ficha completa".
+- **Lighter type.** Hanken Grotesk now ships in 600 and 700 as well as 800 (latin subset, SIL OFL
+  1.1). Titles and figures are 700, smaller headings 600, the wordmark keeps 800. Names in the list of
+  conversations are 500 and unread ones 700, so unread is still bolder. A table row under the pointer
+  is a band without a bar at its edge, and a few paddings and gaps move onto the spacing scale.
 - **The whole panel has the new, lighter look**, so every page matches the inbox: neutral surfaces,
   rounded cards with a soft shadow and 1 px edges instead of 2 px ink borders and hard offset
   shadows, in light and dark. Buttons (yellow main, white secondary, red for what deletes), fields,
