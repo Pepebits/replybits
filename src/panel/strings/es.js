@@ -986,7 +986,6 @@ export default {
     offAsk: "¿Desactivar la verificación en dos pasos?",
     offAskBody: "Quien consiga la contraseña podrá entrar al panel. Los códigos de recuperación dejarán de valer. Confirma con tu contraseña y un código de la app.",
     offSubmit: "Desactivar la verificación en dos pasos",
-    danger: "Zona peligrosa",
     recoveryLeft: "Códigos de recuperación sin usar: {n} de {total}.",
     recoveryLow: "Te quedan pocos códigos de recuperación. Genera unos nuevos.",
     recoveryTitle: "Códigos de recuperación",

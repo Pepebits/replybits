@@ -390,11 +390,10 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
    strip; both run edge to edge, the body between them. */
 .card { background: var(--card); border: 1px solid var(--edge); border-radius: var(--radius-card); box-shadow: var(--shadow-1); padding: var(--card-pad); display: grid; gap: 14px; align-content: start; min-width: 0; }
 .card-measure { width: 100%; max-width: var(--form-card); }
-.card > h2, .card > h3.with-icon { margin: calc(-1 * var(--card-pad)) calc(-1 * var(--card-pad)) 2px; padding: 16px var(--card-pad) 14px; border-bottom: 1px solid var(--line); }
+.card > h2, .card > h3:is(.with-icon, .card-title) { margin: calc(-1 * var(--card-pad)) calc(-1 * var(--card-pad)) 2px; padding: 16px var(--card-pad) 14px; border-bottom: 1px solid var(--line); }
 .card > h2 { font-size: 1.15rem; }
 /* A heading the script gives the focus to (the canvas's panel): the ring inside it, so its card never clips it. */
 .card > h2[tabindex="-1"]:focus-visible { outline-offset: -3px; box-shadow: none; border-radius: var(--radius-card) var(--radius-card) 0 0; }
-.card > h2 .icon, .card > h3.with-icon .icon { color: var(--muted); }
 /* States are a soft fill with words: never colour alone. */
 .notice { padding: 12px 16px; border: 1px solid var(--warn-edge); border-radius: var(--radius); background: var(--warn-bg); color: var(--text); font-weight: 500; max-width: none; }
 .notice-ok { background: var(--ok-bg); border-color: var(--ok-edge); }
@@ -519,7 +518,7 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .list-all { padding-inline: 4px; }
 .list-all a, .back-link a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 700; }
 .inbox-pick { place-items: center; min-block-size: 24rem; border: 1px dashed var(--field); border-radius: var(--radius-card); color: var(--muted); text-align: center; }
-.inbox-pick p { display: grid; justify-items: center; gap: 10px; padding: 24px; }
+.inbox-pick p { padding: 24px; }
 @container page (min-width: 50rem) {
   .inbox-home { grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); }
   .inbox-home > .inbox-pick { display: grid; position: sticky; top: 16px; }
@@ -655,7 +654,6 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .chat-compose textarea:disabled { background: var(--disabled-bg); color: var(--disabled-fg); cursor: not-allowed; }
 .compose-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0; color: var(--muted); font-size: 0.8rem; max-width: none; }
 .compose-window { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--text); font-weight: 600; }
-.compose-window .icon { flex: none; }
 .compose-window .badge { white-space: normal; }
 .compose-foot output { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .compose-foot .hint { font-size: inherit; }
@@ -731,15 +729,14 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .window-bar::-webkit-progress-value { background: var(--primary-bg); border-radius: 999px; }
 .window-bar::-moz-progress-bar { background: var(--primary-bg); border-radius: 999px; }
 .panel-autos { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.panel-autos li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; }
-.panel-autos .icon { color: var(--muted); }
+.panel-autos li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; }
 .panel-auto-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-.panel-autos .hint { grid-column: 2 / -1; font-size: 0.78rem; }
+.panel-autos .hint { grid-column: 1 / -1; font-size: 0.78rem; }
 .panel-note { display: grid; gap: 6px; margin: 0; }
 .panel-note textarea { background: var(--sunken); min-block-size: 6lh; resize: vertical; }
 .panel-note .hint { font-size: 0.8rem; }
 .panel-note-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 0; }
-.panel-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.panel-more { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .panel-more a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; }
 .panel-danger { margin: 0; }
 
@@ -1066,7 +1063,7 @@ input.code { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 
 .codes { list-style: none; margin: 0; padding: 14px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 8px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunken); font-size: 1rem; user-select: all; }
 .way-out { margin-top: 4px; }
 details.card > summary { cursor: pointer; font-weight: 600; min-height: 44px; padding-block: 10px; margin-block: -10px; border-radius: var(--radius-sm); }
-.card > h3:not(.with-icon), .form > h3 { margin: 6px 0 0; }
+.card > h3:not(.with-icon, .card-title), .form > h3 { margin: 6px 0 0; }
 
 /* A card's footer: a strip edge to edge at the bottom, on the sunken grey, holding the card's actions. They sit at the
    right with the main one last; a note, if any, takes the left. A form inside it only groups, it does not box. */
@@ -1084,7 +1081,7 @@ details.card > summary { cursor: pointer; font-weight: 600; min-height: 44px; pa
 /* On a phone the buttons grow to fill their row and wrap whole, one per row when they do not fit side by side. */
 @media (max-width: 34rem) { .card-foot > :is(.btn, form > .btn) { flex: 1 1 auto; } }
 
-/* Section headings carry an icon, so blocks that look alike are told apart at a glance. */
+/* Only the headings of what deletes or switches off for good carry an icon: the warning sign, with the red. */
 .icon { display: block; flex: none; }
 .with-icon { display: flex; align-items: center; gap: 10px; }
 .with-icon > span { min-width: 0; }
@@ -1096,7 +1093,7 @@ details.card > summary { cursor: pointer; font-weight: 600; min-height: 44px; pa
 .group-grid > .card { display: flex; flex-direction: column; }
 .group-grid > .card > form { flex: 1 0 auto; display: flex; flex-direction: column; }
 .group-grid .card-foot { margin-top: auto; }
-/* The danger zone: a red edge, its title in red, the words "Zona peligrosa". */
+/* The danger zone: a red edge, its title in red after the warning sign. */
 .card-danger { border-color: var(--danger-edge); }
 .card.card-danger > :is(h2, h3) { color: var(--error-text); background: var(--danger-bg); border-bottom-color: var(--danger-edge); border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0; }
 .card.card-danger > :is(h2, h3) .icon { color: var(--danger-fg); }

@@ -53,8 +53,10 @@ const csrfField = (csrf) => html`<input type="hidden" name="csrf" value="${csrf}
 const icon = (name, size) => raw(iconSvg(name, size));
 // A card's footer strip: its actions at the right, the main one last; `note` sits at the left.
 const foot = (actions, note = "") => html`<div class="card-foot">${note ? html`<p class="foot-note">${note}</p>` : ""}${actions}</div>`;
-// A heading with its section's icon in front.
-const titled = (name, text, after = "") => html`${icon(name, 24)}<span>${text}${after}</span>`;
+// A card's heading: its words, and a badge after them when there is one.
+const titled = (text, after = "") => html`<span>${text}${after}</span>`;
+// What deletes or switches off for good keeps the warning sign in front, so the danger is not told by colour alone.
+const dangerTitled = (text, after = "") => html`${icon("danger", 24)}<span>${text}${after}</span>`;
 
 // A User-Agent as a person reads it: "Mozilla/5.0 (iPhone; …) … Safari/604.1" -> "Safari · iPhone". One that says
 // nothing known comes back cut to 40 characters.
@@ -734,7 +736,7 @@ ${labelAt.map((i) => html`<text class="chart-axis" x="${x(i)}" y="${H - 8}" text
     rows: [...list].reverse().map((b) => [cell(longDay(b.from), "nowrap", true), ...series.map((k) => cell(num(b[k])))]),
   });
   return html`<section class="card chart-card" aria-labelledby="${id}-h">
-<h2 id="${id}-h" class="with-icon">${titled("chart", title)}</h2>
+<h2 id="${id}-h">${titled(title)}</h2>
 <p class="hint">${s.chart.note}</p>
 <figure class="chart">
 <div class="chart-box">${svg}</div>
@@ -761,7 +763,7 @@ ${bar(n, whole)}
 ${note ? html`<span class="hint funnel-note">${note}</span>` : ""}
 </li>`;
   return html`<section class="card funnel" aria-labelledby="h-funnel">
-<h2 id="h-funnel" class="with-icon">${titled("account", s.title)}</h2>
+<h2 id="h-funnel">${titled(s.title)}</h2>
 ${
   x.reached
     ? html`<ol class="funnel-rows">
@@ -782,7 +784,7 @@ function triggerCard(triggers) {
   if (!list.length) return "";
   const total = list.reduce((a, [, n]) => a + n, 0);
   return html`<section class="card" aria-labelledby="h-triggers">
-<h2 id="h-triggers" class="with-icon">${titled("rules", s.title)}</h2>
+<h2 id="h-triggers">${titled(s.title)}</h2>
 <ol class="funnel-rows">${list.map(
     ([k, n]) => html`<li class="funnel-row"><span class="funnel-label">${Object.hasOwn(s.names, k) ? s.names[k] : k}</span><span class="funnel-value"><strong>${num(n)}</strong> <span class="muted">${pct(n / total)}</span></span>${bar(n, total)}</li>`,
   )}</ol>
@@ -795,7 +797,7 @@ function askedCard(f) {
   const s = t.stats.asked;
   const a = f.asked;
   return html`<section class="card" aria-labelledby="h-asked">
-<h2 id="h-asked" class="with-icon">${titled("alert", s.title)}</h2>
+<h2 id="h-asked">${titled(s.title)}</h2>
 <dl class="stats">
 <div class="stat"><dt>${s.asked}</dt><dd><span class="num">${num(a.asked)}</span><span class="hint">${s.askedHint}</span></dd></div>
 <div class="stat"><dt>${s.wrote}</dt><dd><span class="num">${num(a.wrote)}</span><span class="hint">${a.asked ? html`${fill(s.share, { pct: pct(a.wrote / a.asked) })}. ` : ""}${s.wroteHint}</span></dd></div>
@@ -866,7 +868,7 @@ ${topTable}
 <p><a href="${BASE}/automations">${s.top.all}</a></p>
 </section>
 <section aria-labelledby="h-health" class="card">
-<h2 id="h-health" class="with-icon">${titled("pulse", s.health.title)}</h2>
+<h2 id="h-health">${titled(s.health.title)}</h2>
 <dl class="facts">
 <div><dt>${s.health.queued}</dt><dd>${num(h.queued)}</dd></div>
 <div><dt>${s.health.lastWebhook}</dt><dd>${h.lastWebhook ? when(h.lastWebhook) : t.home.noWebhook}</dd></div>
@@ -887,7 +889,7 @@ function ruleFigures(rule, f, links) {
   const s = t.stats;
   const clicks = Boolean(rule.track_clicks || f.tiles.clickers.value);
   return html`<section aria-labelledby="h-rule-figures" class="figures">
-<h2 id="h-rule-figures" class="with-icon">${titled("chart", s.ruleTitle)}</h2>
+<h2 id="h-rule-figures">${titled(s.ruleTitle)}</h2>
 <p class="muted">${rangeLine(f)}</p>
 ${figureTiles(f, { rule: true, countsClicks: Boolean(rule.track_clicks) })}
 </section>
@@ -896,7 +898,7 @@ ${funnel(f, { countsClicks: Boolean(rule.track_clicks) })}
 ${
   clicks
     ? html`<section class="card" aria-labelledby="h-links">
-<h2 id="h-links" class="with-icon">${titled("link", s.links.title)}</h2>
+<h2 id="h-links">${titled(s.links.title)}</h2>
 ${
   links.length
     ? dataTable({ id: "cap-links", caption: s.links.caption, cols: [s.links.url, s.links.clicks, s.links.clickers], rows: links.map((l) => [cell(l.url, "mono", true), cell(num(l.clicks)), cell(num(l.clickers))]) })
@@ -1099,7 +1101,7 @@ ${error ? html`<span id="err-trigger" class="field-error">${error}</span>` : ""}
 // The automation's steps, from its page: how many, and the way to see and edit them.
 const stepsCard = (rule, steps) =>
   html`<section id="steps" class="card card-measure" aria-labelledby="h-steps">
-<h2 id="h-steps" class="with-icon">${titled("rules", t.flows.stepsTitle)}</h2>
+<h2 id="h-steps">${titled(t.flows.stepsTitle)}</h2>
 <p>${fill(t.flows.stepsIntro, { n: steps.count })}</p>
 ${steps.draft ? html`<p class="notice notice-warn">${t.flows.draftNote}</p>` : ""}
 ${foot(html`<a class="btn" href="${BASE}/automations/${rule.id}/flow/form">${t.flows.editForm}</a><a class="btn" href="${BASE}/automations/${rule.id}/flow/edit">${btnContent(t.flows.edit, "edit")}</a><a class="btn btn-primary" href="${BASE}/automations/${rule.id}/flow">${t.flows.stepsOpen}</a>`)}
@@ -1111,7 +1113,7 @@ function testPanel(rule, test, csrf) {
   const s = t.rules.test;
   const where = test.accounts.length ? test.accounts.map((a) => accountName(a)).join(", ") : null;
   return html`<section id="test" class="card card-measure" aria-labelledby="h-test">
-<h2 id="h-test" class="with-icon">${titled("send", s.title)}</h2>
+<h2 id="h-test">${titled(s.title)}</h2>
 <p>${s.intro}</p>
 <p class="notice notice-warn">${s.real}</p>
 ${
@@ -1360,7 +1362,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.submit}</button>`)
 </form>
 ${outcome()}
 <section aria-labelledby="h-sim-dm" class="card card-measure">
-<h2 id="h-sim-dm" class="with-icon">${titled("inbox", s.dmTitle)}</h2>
+<h2 id="h-sim-dm">${titled(s.dmTitle)}</h2>
 <p>${s.dmIntro}</p>
 ${
   accounts.length
@@ -1619,7 +1621,7 @@ function inboxEmpty(setup, admin) {
     setup.accounts && !setup.heard ? html`<li>${e.unheard}</li>` : "",
   ].flat().filter(Boolean);
   return html`<section class="card card-measure empty-state" aria-labelledby="h-inbox-empty">
-<h2 id="h-inbox-empty" class="with-icon">${titled("inbox", e.title)}</h2>
+<h2 id="h-inbox-empty">${titled(e.title)}</h2>
 <p>${e.body}</p>
 <p>${e.wait}</p>
 ${problems.length ? html`<div class="notice notice-warn empty-checks"><p>${e.check}</p><ul>${problems}</ul>${admin ? "" : html`<p>${e.askAdmin}</p>`}</div>` : ""}
@@ -1700,7 +1702,7 @@ ${contacts.length ? conversationList(contacts, last) : html`<p class="empty">${i
 ${pager({ label: i.pages, page: n, pages, total, per, href: (k) => inboxHref(filters, k) })}
 <p id="inbox-announce" class="sr-only" aria-live="polite" data-one="${i.live.announceList}" data-many="${i.live.announceListMany}"></p>
 </section>
-<div class="inbox-pick" aria-hidden="true"><p>${icon("inbox", 32)}<span>${i.pick}</span></p></div>
+<div class="inbox-pick" aria-hidden="true"><p>${i.pick}</p></div>
 </div>`
 }`,
   });
@@ -1773,7 +1775,7 @@ ${tagEditor({ contact: c, tags, allTags, csrf, back, headingId: "h-thread-tags" 
 ${
   automations.length
     ? html`<ul class="panel-autos">${automations.map(
-        (a) => html`<li>${icon("rules", 18)}<span class="panel-auto-name">${rules.has(a.ruleId) ? html`<a href="${BASE}/automations/${a.ruleId}">${rules.get(a.ruleId)}</a>` : fill(k.goneRule, { name: a.rule })}</span>${autoStatus(a.status)}<span class="hint">${when(a.at)}</span></li>`,
+        (a) => html`<li><span class="panel-auto-name">${rules.has(a.ruleId) ? html`<a href="${BASE}/automations/${a.ruleId}">${rules.get(a.ruleId)}</a>` : fill(k.goneRule, { name: a.rule })}</span>${autoStatus(a.status)}<span class="hint">${when(a.at)}</span></li>`,
       )}</ul>`
     : html`<p class="muted">${k.noAutomations}</p>`
 }
@@ -1788,7 +1790,7 @@ ${csrfField(csrf)}<input type="hidden" name="back" value="${back}">
 <p class="panel-note-foot"><output id="note-count" for="note-text" class="hint"></output><button type="submit" class="btn btn-soft">${p.noteSave}</button></p>
 </form>
 </section>
-<p class="panel-more"><a href="${BASE}/contacts/${c.id}">${p.full}</a>${icon("sidebarOpen", 18)}</p>
+<p class="panel-more"><a href="${BASE}/contacts/${c.id}">${p.full}</a></p>
 ${me?.role === "admin" ? html`<p class="panel-danger">${askTrigger(asks.deleteContact(c), { label: t.inbox.delete, iconName: "trash" })}</p>` : ""}
 </aside>`;
 }
@@ -1842,7 +1844,7 @@ ${open ? quickBar(c, quick) : ""}
 <textarea id="reply-text" name="text" rows="1" maxlength="1000" required placeholder="${i.placeholder}" data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
 <button type="submit" class="btn btn-primary compose-send"${attr("disabled", !open)}>${btnContent(i.send, "send")}</button>
 </div>
-<p class="compose-foot">${open ? html`<span id="window-note" class="compose-window"${windowData}>${icon("history", 16)}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</span>` : ""}<output id="reply-count" for="reply-text" class="hint"></output><span id="reply-hint" class="sr-only">${i.textHint}</span><span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
+<p class="compose-foot">${open ? html`<span id="window-note" class="compose-window"${windowData}>${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</span>` : ""}<output id="reply-count" for="reply-text" class="hint"></output><span id="reply-hint" class="sr-only">${i.textHint}</span><span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
 ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` : ""}
 </form>`;
   return page({
@@ -1947,7 +1949,7 @@ ${askDialog(asks.deleteQuick(r), csrf)}
 ${
   replies.length < QUICK_MAX
     ? html`<section class="card quick-new" aria-labelledby="h-quick-new">
-<h2 id="h-quick-new" class="with-icon">${titled("plus", q.new)}</h2>
+<h2 id="h-quick-new">${titled(q.new)}</h2>
 <form method="post" action="${BASE}/inbox/replies" class="form">
 ${csrfField(csrf)}
 ${fields("new", null, errors.new)}
@@ -2139,7 +2141,7 @@ ${flow.draft ? html`<div class="notice notice-warn flow-banner"><p>${k.draftNote
 <p class="muted">${fill(k.figuresNote, { range: rangeLine(f) })}</p>
 <div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(flow.graph, { id: "flow-view", rule, figures: { totals, runs } })}</div>
 <section class="card" aria-labelledby="h-flow-list">
-<h2 id="h-flow-list" class="with-icon">${titled("log", k.listTitle)}</h2>
+<h2 id="h-flow-list">${titled(k.listTitle)}</h2>
 ${flowList(flow.graph, { id: "flow-view", rule, figures: { totals, runs } })}
 </section>`,
   });
@@ -2172,14 +2174,14 @@ export function flowEditorPage({ csrf, dryRun, me = null, rule, graph, rev, hasD
 <div class="flow-static" data-flow-static>
 <div class="flow-diagram" tabindex="0" role="region" aria-label="${k.svgTitle}">${flowSvg(graph, { id: "flow-draft", rule, bad })}</div>
 <section class="card" aria-labelledby="h-flow-draft-list">
-<h2 id="h-flow-draft-list" class="with-icon">${titled("log", k.listTitle)}</h2>
+<h2 id="h-flow-draft-list">${titled(k.listTitle)}</h2>
 ${flowList(graph, { id: "flow-draft", rule, errorsFor })}
 </section>
 </div>
 </section>
 <form method="post" action="${flowBase(rule)}/publish" class="card card-measure flow-publish" aria-labelledby="h-flow-publish" data-flow-publish>
 ${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}" data-flow-rev>
-<h2 id="h-flow-publish" class="with-icon">${titled("send", k.editor.publish)}</h2>
+<h2 id="h-flow-publish">${titled(k.editor.publish)}</h2>
 <p>${k.editor.publishHint}</p>
 <div data-flow-errors${errors.length ? raw(' role="alert"') : ""}>${errors.length ? html`<p class="field-error">${k.editor.publishErrors}</p><ul class="flow-errors">${errors.map((e) => html`<li>${flowError(e, graph)}</li>`)}</ul>` : ""}</div>
 ${foot(html`<a class="btn" href="${flowBase(rule)}/form">${k.editForm}</a><a class="btn" href="${flowBase(rule)}">${k.view}</a>${hasDraft ? askTrigger(discard, { label: k.discard, cls: "btn btn-danger" }) : ""}<button type="submit" class="btn btn-primary">${k.editor.publish}</button>`)}
@@ -2291,7 +2293,7 @@ ${csrfField(csrf)}<input type="hidden" name="rev" value="${rev}">
 ${tagList}
 ${graph.steps.map(
   (s, i) => html`<section class="card card-measure flow-step${errsOf(s.id).length ? " flow-step-bad" : ""}" id="step-${s.id}" aria-labelledby="h-step-${s.id}" data-summary="${stepSummary(s, graph, rule).join(" · ")}">
-<h2 id="h-step-${s.id}" class="with-icon">${titled(s.type === "message" ? "send" : s.type === "wait" ? "history" : s.type === "tag" ? "tag" : s.type === "start" ? "rules" : "behaviour", stepName(s))}</h2>
+<h2 id="h-step-${s.id}">${titled(stepName(s))}</h2>
 <input type="hidden" name="step" value="${s.id}"><input type="hidden" name="${s.id}.type" value="${s.type}"><input type="hidden" name="${s.id}.x" value="${s.x}"><input type="hidden" name="${s.id}.y" value="${s.y}">
 ${errsOf(s.id).map((e) => html`<p class="field-error">${flowError(e)}</p>`)}
 ${fields(s)}
@@ -2299,7 +2301,7 @@ ${s.type !== "start" ? foot(askTrigger(dels.find((d) => d.step === s.id), { labe
 </section>`,
 )}
 <section class="card card-measure" aria-labelledby="h-flow-add">
-<h2 id="h-flow-add" class="with-icon">${titled("edit", k.form.addStep)}</h2>
+<h2 id="h-flow-add">${titled(k.form.addStep)}</h2>
 ${
   graph.steps.length < MAX_STEPS
     ? html`<div class="field"><label for="flow-add-type">${k.form.addType}</label><select id="flow-add-type" name="add_type">${ADDABLE.map((x) => opt(x, k.types[x], "message"))}</select></div>
@@ -2412,7 +2414,7 @@ ${
 }
 ${pager({ label: k.pages, page: n, pages, total, per, href })}
 <section class="card" aria-labelledby="h-all-tags">
-<h2 id="h-all-tags" class="with-icon">${titled("tag", k.allTags)}</h2>
+<h2 id="h-all-tags">${titled(k.allTags)}</h2>
 ${tags.length ? html`<p class="hint">${fill(k.allTagsCount, { n: tags.length, max: MAX_TAGS })}</p><ul class="tag-chips tag-list">${tags.map(tagRow)}</ul>` : html`<p class="muted">${k.allTagsNone}</p>`}
 ${admin ? tags.map((x) => askDialog(asks.deleteTag(x), csrf)) : ""}
 </section>`,
@@ -2436,7 +2438,7 @@ export function contactPage({ csrf, dryRun, me = null, contact: c, account, coun
     body: html`<p class="back-link back-always"><a href="${BASE}/contacts">${icon("sidebarFold", 18)}<span>${k.back}</span></a></p>
 <div class="dash-pair contact-pair">
 <section class="card" aria-labelledby="h-person">
-<h2 id="h-person" class="with-icon">${titled("contacts", k.card, c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : "")}</h2>
+<h2 id="h-person">${titled(k.card, c.simulated ? html` ${badge("dry_run", t.inbox.simulatedBadge)}` : "")}</h2>
 <dl class="facts">
 <div><dt>${k.account}</dt><dd>${account ? accountName(account) : c.account_id}</dd></div>
 <div><dt>${k.firstAt}</dt><dd>${when(c.first_at)}</dd></div>
@@ -2448,14 +2450,14 @@ export function contactPage({ csrf, dryRun, me = null, contact: c, account, coun
 ${foot(html`<a class="btn btn-primary" href="${BASE}/inbox/${c.id}">${btnContent(k.conversation, "inbox")}</a>`)}
 </section>
 <section class="card" aria-labelledby="h-tags">
-<h2 id="h-tags" class="with-icon">${titled("tag", k.tags)}</h2>
+<h2 id="h-tags">${titled(k.tags)}</h2>
 ${tagEditor({ contact: c, tags, allTags, csrf, back: `${BASE}/contacts/${c.id}` })}
 </section>
 </div>
 ${
   admin
     ? html`<section class="card card-danger card-measure" aria-labelledby="h-person-delete">
-<h2 id="h-person-delete" class="with-icon">${titled("danger", k.delete)}</h2>
+<h2 id="h-person-delete" class="with-icon">${dangerTitled(k.delete)}</h2>
 <p>${k.deleteBody}</p>
 ${foot(askTrigger(del, { label: k.delete, cls: "btn btn-danger" }))}
 ${askDialog(del, csrf)}
@@ -2503,7 +2505,7 @@ export function settingsPage({ csrf, dryRun, me = null, proxyWarning = false, ad
     flash,
     error,
     body: html`${proxyWarning ? html`<p class="notice notice-error" role="alert">${s.proxyWarning}</p>` : ""}<section id="dry-run" class="card card-measure">
-<h2 class="with-icon">${titled("simulator", s.behaviour.dryRun, html` ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+<h2>${titled(s.behaviour.dryRun, html` ${dryOn ? badge("dry_run", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${dryOn ? s.behaviour.dryRunOn : s.behaviour.dryRunOff}</p>
 ${foot(
   dryOn
@@ -2514,7 +2516,7 @@ ${dryOn ? askDialog(dryAsk, csrf) : ""}
 </section>
 
 <section id="behaviour" class="card card-measure">
-<h2 class="with-icon">${titled("behaviour", s.behaviour.title)}</h2>
+<h2>${titled(s.behaviour.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 ${input({ id: "hourlyBudget", label: s.behaviour.hourlyBudget, type: "number", value: v("hourlyBudget"), hint: s.behaviour.hourlyBudgetHint, error: errors.hourlyBudget, extra: ' min="1" max="750" step="1" inputmode="numeric"', required: true })}
@@ -2524,7 +2526,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </section>
 
 <section id="over-limit" class="card card-measure" aria-labelledby="h-over-limit">
-<h2 id="h-over-limit" class="with-icon">${titled("alert", s.overLimit.title)}</h2>
+<h2 id="h-over-limit">${titled(s.overLimit.title)}</h2>
 <p>${s.overLimit.intro}</p>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
@@ -2535,7 +2537,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </section>
 
 <section id="human-agent" class="card card-measure" aria-labelledby="h-human-agent">
-<h2 id="h-human-agent" class="with-icon">${titled("inbox", s.humanAgent.title, html` ${values.humanAgent.value ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+<h2 id="h-human-agent">${titled(s.humanAgent.title, html` ${values.humanAgent.value ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 ${refused && !values.humanAgent.value ? html`<p class="notice notice-error">${raw(fill(esc(s.humanAgent.refused), { when: when(refused.at), error: esc(refused.error) }))}</p>` : ""}
 <p>${values.humanAgent.value ? s.humanAgent.on : s.humanAgent.off}</p>
 <p class="hint">${s.humanAgent.help}</p>
@@ -2543,7 +2545,7 @@ ${foot(html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(
 </section>
 
 <section id="language" class="card card-measure">
-<h2 class="with-icon">${titled("globe", s.language.title)}</h2>
+<h2>${titled(s.language.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 <div class="field">
@@ -2556,7 +2558,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </section>
 
 <section class="card card-measure" aria-labelledby="h-key">
-<h2 id="h-key" class="with-icon">${titled("lock", s.key.title)}</h2>
+<h2 id="h-key">${titled(s.key.title)}</h2>
 <p${keySource === "file" ? raw(' class="notice notice-warn"') : ""}>${s.key[keySource] ?? s.key.env}</p>
 <p class="hint">${s.envOnly}</p>
 </section>
@@ -2564,7 +2566,7 @@ ${
   address
     ? html`
 <section id="address" class="card card-measure" aria-labelledby="h-address">
-<h2 id="h-address" class="with-icon">${titled("globe", s.address.title)}</h2>
+<h2 id="h-address">${titled(s.address.title)}</h2>
 <p>${s.address.seen} <strong class="mono">${address.ip}</strong></p>
 <p>${fill(s.address.from[address.source] ?? s.address.from.connection, { header: address.header ?? "", hop: String(address.hop ?? 1) })}</p>
 <p class="hint">${s.address.hint}</p>
@@ -2593,7 +2595,7 @@ ${askDialog(asks.removeApp(a), csrf)}`,
     flash,
     error,
     body: html`<section id="apps" class="card">
-<h2 id="h-apps" class="with-icon">${titled("apps", t.apps.title)}</h2>
+<h2 id="h-apps">${titled(t.apps.title)}</h2>
 <p>${t.apps.intro}</p>
 ${
   apps.length
@@ -2618,7 +2620,7 @@ export function settingsNotifyPage({ csrf, dryRun, me = null, https = true, valu
     flash,
     error,
     body: html`<section id="notify" class="card card-measure">
-<h2 class="with-icon">${titled("bell", s.notify.title)}</h2>
+<h2>${titled(s.notify.title)}</h2>
 <p>${s.notify.intro}</p>
 <form method="post" action="${BASE}/settings/notify" class="form">
 ${csrfField(csrf)}
@@ -2632,14 +2634,14 @@ ${[clear.notifyWebhookSecret, clear.telegramBotToken].filter(Boolean).map((a) =>
 </section>
 
 <section id="browser-notifications" class="card card-measure" aria-labelledby="h-browser-notifications">
-<h2 id="h-browser-notifications" class="with-icon">${titled("bell", t.push.title)}</h2>
+<h2 id="h-browser-notifications">${titled(t.push.title)}</h2>
 <p>${t.push.settingsBody}</p>
 ${https ? "" : html`<p class="notice notice-warn">${t.push.settingsNoHttps}</p>`}
 ${foot(html`<a class="btn" href="${BASE}/account#notifications">${t.push.settingsLink}</a>`)}
 </section>
 
 <section id="errors" class="card card-measure">
-<h2 class="with-icon">${titled("alert", s.errors.title, html` ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+<h2>${titled(s.errors.title, html` ${reporting ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
 <p>${s.errors.intro}</p>
 <form id="errors-form" method="post" action="${BASE}/settings/errors" class="form">
 ${csrfField(csrf)}
@@ -2662,7 +2664,7 @@ export function settingsLogPage({ csrf, dryRun, me = null, values, errors = {}, 
     flash,
     error,
     body: html`<section id="retention" class="card card-measure">
-<h2 class="with-icon">${titled("log", s.tabs.log)}</h2>
+<h2>${titled(s.tabs.log)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
 ${csrfField(csrf)}
 ${input({ id: "retentionDays", label: s.behaviour.retentionDays, type: "number", value: v("retentionDays"), hint: fill(s.behaviour.retentionDaysHint, { dedup: DEDUP_DAYS }), error: errors.retentionDays, extra: ' min="1" max="3650" step="1" inputmode="numeric"', required: true })}
@@ -2685,7 +2687,7 @@ export function historyPage({ csrf, dryRun, me = null, events, page: n = 1, page
     dryRun,
     me,
     body: html`<section id="history" class="card">
-<h2 id="h-history" class="with-icon">${titled("history", s.historyTitle)}</h2>
+<h2 id="h-history">${titled(s.historyTitle)}</h2>
 <p class="hint">${fill(s.historyNote, { days: EVENT_DAYS, max: num(EVENT_MAX), noisy: num(EVENT_NOISY_MAX) })}</p>
 ${
   events.length
@@ -2742,7 +2744,7 @@ function preferences(csrf, prefs, defaultLang) {
     value === "auto" ? html` <span class="muted now-light">(${s.themeNow.light})</span><span class="muted now-dark">(${s.themeNow.dark})</span>` : ""
   }</span></label>`;
   return html`<section id="preferences" class="card card-measure">
-<h2 class="with-icon">${titled("contrast", s.prefsTitle)}</h2>
+<h2>${titled(s.prefsTitle)}</h2>
 <form method="post" action="${BASE}/account/preferences" class="form" data-live-theme data-saved="${s.themeSaved}" data-failed="${s.themeFailed}">
 ${csrfField(csrf)}
 <div class="field">
@@ -2776,7 +2778,7 @@ function notificationsCard(csrf, n) {
 ${askDialog(asks.removeBrowser(b), csrf)}`, ACTIONS),
   ]);
   return html`<section id="notifications" class="card card-measure" aria-labelledby="h-notifications">
-<h2 id="h-notifications" class="with-icon">${titled("bell", p.title)}</h2>
+<h2 id="h-notifications">${titled(p.title)}</h2>
 <p>${p.intro}</p>
 <p class="hint">${p.needs}</p>
 ${n.key ? html`<div class="push-switch" data-push data-key="${n.key}" data-mine="${(n.mine ?? []).join(" ")}" data-sw="${BASE}/sw.js" data-csrf="${csrf}" data-reload data-on-text="${p.stateOn}" data-off-text="${p.stateOff}" data-denied="${p.denied}" data-unsupported="${p.unsupported}" data-insecure="${p.insecure}" data-failed="${p.failed}" hidden>
@@ -2821,7 +2823,7 @@ ${askDialog(asks.closeSession(x.key, x.key === currentKey), csrf)}`, ACTIONS),
 ${notificationsCard(csrf, notifications)}
 
 <section id="password" class="card card-measure">
-<h2 class="with-icon">${titled("key", s.passwordTitle)}</h2>
+<h2>${titled(s.passwordTitle)}</h2>
 <form method="post" action="${BASE}/account/password" class="form">
 ${csrfField(csrf)}
 ${input({ id: "current", label: s.current, type: "password", error: errors.current, extra: ' autocomplete="current-password"', required: true })}
@@ -2833,7 +2835,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.passwordSubmit}</b
 
 <section id="two-step" class="group card-measure" aria-labelledby="h-two">
 <div class="card">
-<h2 id="h-two" class="with-icon">${titled("shield", s.twoTitle, html` ${twoStep ? badge("on", s.twoOn) : badge("failed", s.twoOff)}`)}</h2>
+<h2 id="h-two">${titled(s.twoTitle, html` ${twoStep ? badge("on", s.twoOn) : badge("failed", s.twoOff)}`)}</h2>
 ${
   twoStep
     ? html`<p>${fill(s.recoveryLeft, { n: recoveryLeft, total: 10 })}</p>
@@ -2851,13 +2853,13 @@ ${
   twoStep
     ? html`<div class="group-grid">
 <section id="recovery" class="card">
-<h3 class="with-icon">${titled("ticket", s.recoveryTitle)}</h3>
+<h3 class="card-title">${titled(s.recoveryTitle)}</h3>
 <p class="hint">${s.recoveryNewHint}</p>
 ${foot(askTrigger(recovery, { label: s.recoveryNewOpen }))}
 ${askDialog(recovery, csrf)}
 </section>
 <section id="replace" class="card">
-<h3 class="with-icon">${titled("phone", s.replaceTitle)}</h3>
+<h3 class="card-title">${titled(s.replaceTitle)}</h3>
 <p class="hint">${s.replaceHint}</p>
 <form method="post" action="${BASE}/account/authenticator" class="form">
 ${csrfField(csrf)}
@@ -2868,7 +2870,7 @@ ${foot(html`<button type="submit" class="btn btn-primary">${s.replaceSubmit}</bu
 </section>
 </div>
 <section id="danger" class="card card-danger">
-<h3 class="with-icon">${titled("danger", s.offTitle, html` <span class="badge badge-failed">${s.danger}</span>`)}</h3>
+<h3 class="with-icon">${dangerTitled(s.offTitle)}</h3>
 <p>${s.offHint}</p>
 ${foot(askTrigger(off, { label: s.offOpen }))}
 ${askDialog(off, csrf)}
@@ -2878,7 +2880,7 @@ ${askDialog(off, csrf)}
 </section>
 
 <section id="sessions" class="card">
-<h2 id="h-sessions" class="with-icon">${titled("sessions", s.sessionsTitle)}</h2>
+<h2 id="h-sessions">${titled(s.sessionsTitle)}</h2>
 ${dataTable({ id: "cap-sessions", caption: s.sessionsTitle, cols: [s.sessionFrom, s.sessionBrowser, s.sessionStarted, s.sessionSeen, t.accounts.actions], rows: sessionRows })}
 <p class="hint">${s.sessionsNote}</p>
 ${sessions.length > 1 ? html`${foot(askTrigger(asks.closeOthers(), { label: s.closeOthers }))}${askDialog(asks.closeOthers(), csrf)}` : ""}
@@ -2910,7 +2912,7 @@ export function usersPage({ csrf, dryRun, me = null, meTotp = false, users, page
 ${dataTable({ id: "cap-users", caption: u.title, cols: [u.username, u.role, u.twoStep, u.state, u.lastLogin, u.sessions, u.actions], rows })}
 ${pager({ label: u.pages, page: n, pages, total, per, href: (k) => `${BASE}/settings/users${k > 1 ? `?page=${k}` : ""}` })}
 <section id="add" class="card card-measure">
-<h2 class="with-icon">${titled("users", u.addTitle)}</h2>
+<h2>${titled(u.addTitle)}</h2>
 <p>${u.addIntro}</p>
 <form method="post" action="${BASE}/settings/users" class="form">
 ${csrfField(csrf)}
@@ -2949,7 +2951,7 @@ export function userPage({ csrf, dryRun, me = null, user: x, meTotp = false, ses
     flash,
     error,
     body: html`<section class="card card-measure">
-<h2 class="with-icon">${titled("users", x.username, html` ${roleBadge(x.role)}${x.disabled ? html` ${badge("failed", u.disabled)}` : ""}`)}</h2>
+<h2>${titled(x.username, html` ${roleBadge(x.role)}${x.disabled ? html` ${badge("failed", u.disabled)}` : ""}`)}</h2>
 <dl class="facts">
 <div><dt>${u.lastLogin}</dt><dd>${when(x.last_login)}</dd></div>
 <div><dt>${u.sessions}</dt><dd>${sessions}</dd></div>
@@ -2959,7 +2961,7 @@ ${self ? html`<p class="notice notice-warn">${u.youNote}</p>` : ""}
 </section>
 
 <section id="role" class="card card-measure">
-<h2 class="with-icon">${titled("shield", u.roleTitle)}</h2>
+<h2>${titled(u.roleTitle)}</h2>
 <p>${u.roleText[x.role]}</p>
 ${foot(askTrigger(role, { label: u.roleOpen, cls: "btn" }))}
 ${askDialog(role, csrf)}
@@ -2969,28 +2971,28 @@ ${
     ? ""
     : html`<div class="group-grid card-measure">
 <section id="password" class="card card-measure">
-<h2 class="with-icon">${titled("key", u.passwordTitle)}</h2>
+<h2>${titled(u.passwordTitle)}</h2>
 <p>${u.passwordIntro}</p>
 ${x.must_change ? html`<p class="notice notice-warn">${x.must_change_until != null && x.must_change_until < now ? u.firstExpired : raw(fill(esc(u.firstPending), { when: when(x.must_change_until) }))}</p>` : ""}
 ${foot(askTrigger(pw, { label: u.passwordOpen }))}
 ${askDialog(pw, csrf)}
 </section>
 <section id="two-step" class="card">
-<h2 class="with-icon">${titled("ticket", u.twoStepTitle)}</h2>
+<h2>${titled(u.twoStepTitle)}</h2>
 <p>${x.totp_secret ? u.twoStepOnText : u.twoStepOffText}</p>
 ${x.totp_secret ? html`${foot(askTrigger(two, { label: u.twoStepOpen }))}${askDialog(two, csrf)}` : ""}
 </section>
 </div>`
 }
 <section id="state" class="card card-measure">
-<h2 class="with-icon">${titled("lock", u.stateTitle)}</h2>
+<h2>${titled(u.stateTitle)}</h2>
 <p>${x.disabled ? u.stateOffText : u.stateOnText}</p>
 ${foot(x.disabled ? askTrigger(ena, { label: u.enableOpen, cls: "btn btn-primary" }) : askTrigger(dis, { label: u.disableOpen }))}
 ${askDialog(x.disabled ? ena : dis, csrf)}
 </section>
 
 <section id="delete" class="card card-danger card-measure">
-<h2 class="with-icon">${titled("danger", u.deleteTitle)}</h2>
+<h2 class="with-icon">${dangerTitled(u.deleteTitle)}</h2>
 <p>${u.deleteIntro}</p>
 ${foot(askTrigger(del, { label: u.deleteOpen }))}
 ${askDialog(del, csrf)}
