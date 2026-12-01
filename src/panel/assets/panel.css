@@ -361,7 +361,8 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 
 /* A choice of one among a few, each a full 44 px row. */
 .choices { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; justify-items: start; min-width: 0; }
-.choices > .hint { margin-top: 6px; }
+/* A group's help sits clear of its last choice, not pulled under it like a checkbox's own hint. */
+.choices > .hint, .choices > .check + .hint { margin-top: 0; }
 .choices legend { padding: 0; margin-bottom: 6px; }
 .check input[type="radio"] { border-radius: 50%; }
 /* A choice with a line under it saying what it does: the whole block is the target. */
