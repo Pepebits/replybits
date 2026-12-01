@@ -12,19 +12,100 @@
   const k = W.flows;
   const TAGS = JSON.parse(root.dataset.tags || "[]");
   const MAX_STEPS = Number(root.dataset.maxSteps) || 20;
+  // The size of a card, as flows.js has it (a test checks they agree). A way out is a 44 px row.
   const CARD_W = 240;
   const CARD_HEAD = 62;
-  const ROW_H = 26;
+  const ROW_H = 44;
+  const ROW_TEXT = 26;
   const CANVAS_MAX = 4000;
   const STEP = 20;
   const ADDABLE = ["message", "wait", "condition", "split", "tag"];
   const CONDITIONS = ["tapped", "clicked", "replied", "tag"];
+
+  // <flow-model>
+  // The model, with no page: the ways out of a step, joining one to a step, and the history of changes. The server
+  // checks every graph again; a test runs this part on its own.
+  const copy = (v) => JSON.parse(JSON.stringify(v));
+  const stepIn = (steps, id) => steps.find((s) => s.id === id) ?? null;
+  function outputsOf(s) {
+    if (s.type === "message") return [...s.buttons.filter((b) => b.kind === "continue").map((b) => ({ key: b.id, to: b.next ?? null, button: b })), { key: "next", to: s.next ?? null }];
+    if (s.type === "condition") return [{ key: "yes", to: s.yes ?? null }, { key: "no", to: s.no ?? null }];
+    if (s.type === "split") return s.paths.map((p, i) => ({ key: `p${i}`, to: p.next ?? null }));
+    return [{ key: "next", to: s.next ?? null }];
+  }
+  function setOutOf(s, key, to) {
+    if (/^b[1-3]$/.test(key)) s.buttons.find((b) => b.id === key).next = to;
+    else if (/^p[0-3]$/.test(key)) s.paths[Number(key.slice(1))].next = to;
+    else if (key === "yes" || key === "no") s[key] = to;
+    else s.next = to;
+  }
+  // Whether joining `from` to `to` would make a loop: `to` already leads back to `from`.
+  function loops(steps, from, to) {
+    if (!to) return false;
+    if (from === to) return true;
+    const seen = new Set();
+    const walk = (id) => {
+      if (id === from) return true;
+      if (seen.has(id) || !stepIn(steps, id)) return false;
+      seen.add(id);
+      return outputsOf(stepIn(steps, id)).some((o) => o.to && walk(o.to));
+    };
+    return walk(to);
+  }
+  // Whether a way out of `from` may go to `to`: another step, never the start, with no loop.
+  const canLink = (steps, from, to) => {
+    const t = stepIn(steps, to);
+    return Boolean(t) && t.type !== "start" && to !== from && !loops(steps, from, to);
+  };
+  // Joins a way out to a step, moves it to another, or cuts it (`to` null). false, and nothing changed, when it may not.
+  function link(steps, from, key, to) {
+    const s = stepIn(steps, from);
+    if (!s || !outputsOf(s).some((o) => o.key === key)) return false;
+    if (to !== null && !canLink(steps, from, to)) return false;
+    setOutOf(s, key, to);
+    return true;
+  }
+  // Back and forth through the changes: a copy of the steps before each one, with what it did in words.
+  function history(limit = 100) {
+    const back = [];
+    const ahead = [];
+    return {
+      // The same steps as the last copy are not kept twice (a field noted, then the change it made in the panel).
+      push(before, label) {
+        const json = JSON.stringify(before);
+        ahead.length = 0;
+        if (back.at(-1)?.json === json) return;
+        back.push({ steps: JSON.parse(json), json, label });
+        if (back.length > limit) back.shift();
+      },
+      undo(now) {
+        const e = back.pop();
+        if (!e) return null;
+        ahead.push({ steps: copy(now), label: e.label });
+        return e;
+      },
+      redo(now) {
+        const e = ahead.pop();
+        if (!e) return null;
+        back.push({ steps: copy(now), json: JSON.stringify(now), label: e.label });
+        return e;
+      },
+      last: () => back.at(-1) ?? null,
+      canUndo: () => back.length > 0,
+      canRedo: () => ahead.length > 0,
+    };
+  }
+  // </flow-model>
+
   let graph = JSON.parse(root.dataset.graph);
   let rev = Number(root.dataset.rev);
   let selected = null;
+  // The selected link: "<step id>:<way out>", or null.
+  let picked = null;
   let conflicted = false;
   const bad = new Set();
   const view = { x: 20, y: 20, scale: 1 };
+  const hist = history();
 
   const publishForm = document.querySelector("[data-flow-publish]");
   const csrf = publishForm.elements.csrf.value;
@@ -65,34 +146,12 @@
     return chars.length > n || rest.length ? `${chars.slice(0, n - 1).join("")}…` : chars.join("");
   };
   const clamp = (v) => Math.round(Math.min(CANVAS_MAX, Math.max(0, v)));
-  const byId = (id) => graph.steps.find((s) => s.id === id) ?? null;
+  const byId = (id) => stepIn(graph.steps, id);
+  const outputs = outputsOf;
   const stepName = (s) => fill(k.stepTyped, { n: Number(s.id.slice(1)), type: k.types[s.type] ?? s.type });
+  const cardOf = (id) => cards.querySelector(`[data-step="${id}"]`);
 
-  // ---------- the model (the server checks it all again) ----------
-  function outputs(s) {
-    if (s.type === "message") return [...s.buttons.filter((b) => b.kind === "continue").map((b) => ({ key: b.id, to: b.next ?? null, button: b })), { key: "next", to: s.next ?? null }];
-    if (s.type === "condition") return [{ key: "yes", to: s.yes ?? null }, { key: "no", to: s.no ?? null }];
-    if (s.type === "split") return s.paths.map((p, i) => ({ key: `p${i}`, to: p.next ?? null }));
-    return [{ key: "next", to: s.next ?? null }];
-  }
-  function setOut(s, key, to) {
-    if (/^b[1-3]$/.test(key)) s.buttons.find((b) => b.id === key).next = to;
-    else if (/^p[0-3]$/.test(key)) s.paths[Number(key.slice(1))].next = to;
-    else if (key === "yes" || key === "no") s[key] = to;
-    else s.next = to;
-  }
-  function wouldLoop(from, to) {
-    if (!to) return false;
-    if (from === to) return true;
-    const seen = new Set();
-    const walk = (id) => {
-      if (id === from) return true;
-      if (seen.has(id) || !byId(id)) return false;
-      seen.add(id);
-      return outputs(byId(id)).some((o) => o.to && walk(o.to));
-    };
-    return walk(to);
-  }
+  // ---------- the model on the page ----------
   const height = (s) => CARD_HEAD + ROW_H * Math.max(1, outputs(s).length) + 10;
   const pct = (s, i) => {
     const total = s.paths.reduce((a, p) => a + (Number(p.weight) || 0), 0);
@@ -104,6 +163,7 @@
     if (/^p\d$/.test(o.key)) return fill(k.outs.path, { n: Number(o.key.slice(1)) + 1, pct: pct(s, Number(o.key.slice(1))) });
     return s.type === "message" ? k.outs.sent : k.outs.next;
   }
+  const outOf = (s, key) => outputs(s).find((o) => o.key === key) ?? { key };
   function waitText(m) {
     const h = Math.floor(m / 60);
     const mm = m % 60;
@@ -144,12 +204,12 @@
   function remove(id) {
     graph.steps = graph.steps.filter((s) => s.id !== id);
     for (const s of graph.steps) {
-      for (const o of outputs(s)) if (o.to === id) setOut(s, o.key, null);
+      for (const o of outputs(s)) if (o.to === id) setOutOf(s, o.key, null);
       if (s.type === "condition" && s.button && s.button.startsWith(`${id}.`)) s.button = null;
     }
   }
   // A line from a way out to a card: into its left side when it is to the right, else into its top. As the server
-  // draws it.
+  // draws it. `edgeEnd`: where it ends, for the handle that moves it.
   function edgePath(x1, y1, to) {
     if (to.x >= x1 - 20) {
       const x2 = to.x - 6;
@@ -161,7 +221,63 @@
     const y2 = to.y - 6;
     return `M${x1} ${y1} C${x1 + 60} ${y1} ${x2} ${Math.min(y2 - 40, y1 + 60)} ${x2} ${y2}`;
   }
-  const rowY = (s, i) => s.y + CARD_HEAD + ROW_H * i + 18;
+  const edgeEnd = (x1, to) => (to.x >= x1 - 20 ? { x: to.x - 6, y: to.y + 15 } : { x: to.x + CARD_W / 2, y: to.y - 6 });
+  const rowY = (s, i) => s.y + CARD_HEAD + ROW_H * i + ROW_TEXT;
+  const portOf = (s, key) => {
+    const i = Math.max(0, outputs(s).findIndex((o) => o.key === key));
+    return { x: s.x + CARD_W, y: rowY(s, i) - 5 };
+  };
+
+  // ---------- changes: each one goes in the history, is drawn, saved and said ----------
+  const did = (kind, s, o = null) => fill(k.editor.did[kind], { step: stepName(s), out: o ? outLabel(s, o) : "" });
+  // `fn` changes the graph; it returns false when it changed nothing, and then nothing is kept.
+  function act(label, fn, { focus = null, panelFocus = null } = {}) {
+    const before = copy(graph.steps);
+    if (fn() === false) return false;
+    hist.push(before, label);
+    editing = null;
+    lastMove = null;
+    settle();
+    renderPanel(panelFocus);
+    changed();
+    if (focus) focus();
+    return true;
+  }
+  // After a change of the whole graph: what was selected and no longer exists is let go, and it is all drawn again.
+  function settle() {
+    if (selected && !byId(selected)) selected = null;
+    if (picked && !linkOf(picked)) picked = null;
+    draw();
+    syncHistory();
+  }
+  function travel(dir) {
+    const e = dir === "undo" ? hist.undo(graph.steps) : hist.redo(graph.steps);
+    if (!e) return;
+    graph.steps = e.steps;
+    editing = null;
+    lastMove = null;
+    settle();
+    renderPanel();
+    changed();
+    say(fill(dir === "undo" ? k.editor.undone : k.editor.redone, { what: e.label }));
+  }
+  function connect(s, key, to) {
+    const o = outOf(s, key);
+    return act(did("connect", s, o), () => link(graph.steps, s.id, key, to.id) && void say(fill(k.editor.connected, { out: outLabel(s, o), to: stepName(to) })));
+  }
+  function disconnect(s, key, opts = {}) {
+    const o = outOf(s, key);
+    if (!o.to) return false;
+    return act(
+      did("disconnect", s, o),
+      () => {
+        link(graph.steps, s.id, key, null);
+        if (picked === `${s.id}:${key}`) picked = null;
+        say(fill(k.editor.disconnected, { out: outLabel(s, o) }));
+      },
+      opts,
+    );
+  }
 
   // Where a menu sits: tied to its button by CSS anchor positioning, so it follows the button as the page scrolls and
   // flips when there is no room (see .flow-menu in panel.css). Where the browser has no anchor positioning, placed
@@ -185,8 +301,9 @@
 
   const saveState = el("p", { class: "flow-save-state hint", text: k.editor.saved });
   const alertBox = el("div", { class: "flow-alert", role: "alert" });
-  // The toolbar, one row: "Add a step" opens a menu of the kinds of step; the zoom buttons are icons, named by their
-  // words, which show as a tooltip. The icons come from the page (a template), as the panel's other icons do.
+  // The toolbar, one row: "Add a step" opens a menu of the kinds of step; undo, redo and the zoom buttons are icons,
+  // named by their words, which show as a tooltip. The icons come from the page (a template), as the panel's other
+  // icons do.
   const icons = root.querySelector("template[data-flow-icons]")?.content;
   const iconOf = (name) => icons?.querySelector(`[data-icon="${name}"] svg`)?.cloneNode(true) ?? document.createTextNode("");
   const addTrigger = el("button", { type: "button", class: "btn flow-add", id: "flow-add", "aria-haspopup": "menu", "aria-expanded": "false" }, iconOf("plus"), el("span", { text: k.editor.add }));
@@ -209,33 +326,77 @@
   addList.append(...addItems);
   addMenu.append(addList);
   wireMenu(addTrigger, addMenu, addList, addItems, () => addItems[0]);
-  const zoomButton = (name, label, onclick) => el("button", { type: "button", class: "btn btn-icon", onclick }, iconOf(name), el("span", { class: "btn-label", text: label }));
-  const zoomButtons = [zoomButton("zoomOut", k.editor.zoomOut, () => zoom(view.scale - 0.2)), zoomButton("zoomReset", k.editor.zoomReset, () => zoom(1, true)), zoomButton("zoomIn", k.editor.zoomIn, () => zoom(view.scale + 0.2))];
+  // A way out dropped on the empty canvas: the same kinds of step, in a menu where it was dropped. The new step goes
+  // there, joined to that way out.
+  const dropMenu = el("div", { class: "flow-menu flow-menu-free", popover: "auto", id: "flow-drop-menu" });
+  const dropList = el("div", { role: "menu", "aria-label": k.editor.dropMenu });
+  let dropAt = null;
+  const dropItems = ADDABLE.map((type) =>
+    el("button", {
+      type: "button",
+      role: "menuitem",
+      tabindex: "-1",
+      class: "flow-menu-item",
+      "data-drop": type,
+      text: k.types[type],
+      onclick: () => {
+        const at = dropAt;
+        dropAt = null;
+        dropMenu.hidePopover();
+        if (at) add(type, at);
+      },
+    }),
+  );
+  dropList.append(...dropItems);
+  dropMenu.append(dropList);
+  menuKeys(dropMenu, dropList, dropItems);
+  dropMenu.addEventListener("toggle", (e) => {
+    if (e.newState === "open") return;
+    const from = dropAt?.from;
+    dropAt = null;
+    if (from && (dropMenu.contains(document.activeElement) || document.activeElement === document.body)) cardOf(from)?.focus({ preventScroll: true });
+  });
+  const tool = (name, label, onclick, more = {}) => el("button", { type: "button", class: "btn btn-icon", onclick, ...more }, iconOf(name), el("span", { class: "btn-label", text: label }));
+  // Undo and redo: aria-disabled rather than disabled, so they stay where the keyboard expects them.
+  const undoButton = tool("undo", k.editor.undo, () => undoButton.getAttribute("aria-disabled") !== "true" && travel("undo"), { "aria-keyshortcuts": "Control+Z Meta+Z", "aria-disabled": "true" });
+  const redoButton = tool("redo", k.editor.redo, () => redoButton.getAttribute("aria-disabled") !== "true" && travel("redo"), { "aria-keyshortcuts": "Control+Shift+Z Meta+Shift+Z Control+Y", "aria-disabled": "true" });
+  function syncHistory() {
+    undoButton.setAttribute("aria-disabled", hist.canUndo() ? "false" : "true");
+    redoButton.setAttribute("aria-disabled", hist.canRedo() ? "false" : "true");
+  }
+  const zoomButtons = [tool("zoomOut", k.editor.zoomOut, () => zoom(view.scale - 0.2)), tool("zoomReset", k.editor.zoomReset, () => zoom(1, true)), tool("zoomIn", k.editor.zoomIn, () => zoom(view.scale + 0.2))];
   // On a touch screen one finger scrolls the page, as anywhere else. This switch makes one finger move the canvas
   // instead (and a card at once, without holding it); a mouse moves the canvas either way.
   const panToggle = el("button", { type: "button", class: "btn btn-icon flow-pan", "aria-pressed": "false", onclick: () => setPanMode(panToggle.getAttribute("aria-pressed") !== "true") }, iconOf("move"), el("span", { class: "btn-label", text: k.editor.panMode }));
   const toolbar = el(
     "div",
     { class: "flow-toolbar" },
-    el("div", { class: "flow-tools" }, addTrigger, addMenu),
+    el("div", { class: "flow-tools" }, addTrigger, addMenu, dropMenu, undoButton, redoButton),
     el("div", { class: "flow-tools", role: "group", "aria-label": k.editor.zoom }, panToggle, ...zoomButtons),
   );
   const touchHint = el("p", { class: "hint flow-touch-hint", text: k.editor.touchHint });
   const help = el("p", { id: "flow-card-help", class: "sr-only", text: k.editor.cardHelp });
+  const linkHelp = el("p", { id: "flow-link-help", class: "sr-only", text: k.editor.linkHelp });
   const svg = sv("svg", { class: "flow-canvas-svg", role: "group", "aria-label": k.editor.canvas });
-  const defs = sv("defs", {}, sv("marker", { id: "flow-edit-arrow", class: "flow-arrow", viewBox: "0 0 10 10", refX: 4, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto-start-reverse" }, sv("path", { d: "M0 0L10 5L0 10z" })));
+  const arrow = (id, cls) => sv("marker", { id, class: cls, viewBox: "0 0 10 10", refX: 4, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto-start-reverse" }, sv("path", { d: "M0 0L10 5L0 10z" }));
+  const defs = sv("defs", {}, arrow("flow-edit-arrow", "flow-arrow"), arrow("flow-edit-arrow-on", "flow-arrow flow-arrow-on"));
   const world = sv("g", { class: "flow-world" });
+  // Under the cards, the lines (and a wider, unseen stroke to pick each one). Over them, in this order for Tab: the
+  // cards, then one key per line (unseen until focused) with, after the selected one, its "×" and the handle at its
+  // end that moves it.
   const edges = sv("g", { class: "flow-edges" });
   const ghost = sv("path", { class: "flow-edge flow-edge-ghost", d: "" });
   const cards = sv("g", { class: "flow-cards" });
-  world.append(edges, ghost, cards);
+  const keys = sv("g", { class: "flow-keys" });
+  world.append(edges, cards, keys, ghost);
   svg.append(defs, sv("rect", { class: "flow-bg", x: -10000, y: -10000, width: 20000, height: 20000 }), world);
   const canvas = el("div", { class: "flow-canvas" }, svg);
   const panelBody = el("div", { class: "flow-panel-body" });
   const panelTitle = el("h2", { id: "h-flow-panel", tabindex: "-1", text: k.editor.panelTitle });
   const panel = el("aside", { class: "card flow-panel", "aria-labelledby": "h-flow-panel" }, panelTitle, panelBody);
   const workspace = el("div", { class: "flow-workspace" }, canvas, panel);
-  root.append(toolbar, touchHint, saveState, alertBox, help, workspace);
+  root.append(toolbar, touchHint, saveState, alertBox, help, linkHelp, workspace);
+  const startFacts = root.querySelector("template[data-flow-start]")?.content;
   function setPanMode(on) {
     panToggle.setAttribute("aria-pressed", on ? "true" : "false");
     canvas.classList.toggle("flow-pan-mode", on);
@@ -250,15 +411,56 @@
     if (reset) Object.assign(view, { x: 20, y: 20 });
     applyView();
   }
-  function drawEdges() {
-    edges.replaceChildren(
-      ...graph.steps.flatMap((s) =>
-        outputs(s)
-          .map((o, i) => [o, i])
-          .filter(([o]) => o.to && byId(o.to))
-          .map(([o, i]) => sv("path", { class: "flow-edge", d: edgePath(s.x + CARD_W, rowY(s, i) - 5, byId(o.to)), "marker-end": "url(#flow-edit-arrow)" })),
-      ),
+  // Every line: from which step and way out, to which step.
+  function links() {
+    return graph.steps.flatMap((s) =>
+      outputs(s)
+        .filter((o) => o.to && byId(o.to))
+        .map((o) => ({ id: `${s.id}:${o.key}`, s, o, to: byId(o.to) })),
     );
+  }
+  function linkOf(id) {
+    const [sid, key] = String(id).split(":");
+    const s = byId(sid);
+    const o = s ? outputs(s).find((x) => x.key === key) : null;
+    return o?.to && byId(o.to) ? { id, s, o, to: byId(o.to) } : null;
+  }
+  const linkName = (L) => fill(k.editor.linkName, { from: stepName(L.s), out: outLabel(L.s, L.o), to: stepName(L.to) });
+  function drawEdges() {
+    // The focus stays on the line or the "×" it was on while they are drawn again.
+    const a = document.activeElement;
+    const keep = keys.contains(a) ? { link: a.dataset.link, del: a.classList.contains("flow-link-del") } : null;
+    const all = links();
+    edges.replaceChildren(
+      ...all.map((L) => {
+        const p = portOf(L.s, L.o.key);
+        const d = edgePath(p.x, p.y, L.to);
+        const on = picked === L.id;
+        return sv("g", { class: `flow-link${on ? " flow-link-on" : ""}`, "data-link": L.id }, sv("path", { class: "flow-link-hit", d }), sv("path", { class: "flow-edge", d, "marker-end": `url(#flow-edit-arrow${on ? "-on" : ""})` }));
+      }),
+    );
+    const parts = [];
+    for (const L of all) {
+      const p = portOf(L.s, L.o.key);
+      const on = picked === L.id;
+      parts.push(sv("path", { class: "flow-link-key", d: edgePath(p.x, p.y, L.to), tabindex: "0", role: "button", "aria-pressed": on ? "true" : "false", "aria-label": linkName(L), "aria-describedby": "flow-link-help", "data-link": L.id }));
+      if (!on) continue;
+      const line = edges.querySelector(`[data-link="${L.id}"] .flow-edge`);
+      const mid = line?.getTotalLength ? line.getPointAtLength(line.getTotalLength() / 2) : { x: (p.x + L.to.x) / 2, y: (p.y + L.to.y) / 2 };
+      const end = edgeEnd(p.x, L.to);
+      parts.push(
+        sv(
+          "g",
+          { class: "flow-link-del", role: "button", tabindex: "0", "aria-label": fill(k.editor.disconnectFor, { out: outLabel(L.s, L.o), step: stepName(L.s) }), "data-link": L.id, transform: `translate(${Math.round(mid.x)} ${Math.round(mid.y)})` },
+          sv("circle", { class: "flow-link-del-hit", r: 22 }),
+          sv("circle", { class: "flow-link-del-face", r: 13 }),
+          sv("path", { class: "flow-link-del-x", d: "M-5 -5L5 5M5 -5L-5 5" }),
+        ),
+        sv("g", { class: "flow-link-end", "aria-hidden": "true", "data-link": L.id, transform: `translate(${end.x} ${end.y})` }, sv("circle", { class: "flow-link-end-hit", r: 22 }), sv("circle", { class: "flow-link-end-face", r: 7 })),
+      );
+    }
+    keys.replaceChildren(...parts);
+    if (keep) keys.querySelector(`${keep.del ? ".flow-link-del" : ".flow-link-key"}[data-link="${keep.link}"]`)?.focus({ preventScroll: true });
   }
   function card(s) {
     const outs = outputs(s);
@@ -268,7 +470,7 @@
       role: "button",
       "aria-pressed": selected === s.id ? "true" : "false",
       // Named by its own words, as a button is: the title and the line under it. The ways out (hidden from the name)
-      // are said in the panel.
+      // are said in the panel and by the lines.
       "aria-describedby": "flow-card-help",
       "data-step": s.id,
       transform: `translate(${s.x} ${s.y})`,
@@ -281,11 +483,17 @@
     );
     const rows = sv("g", { "aria-hidden": "true" });
     g.append(rows);
+    // Where a line comes in: shown while a way out is being dragged to this card.
+    if (s.type !== "start") rows.append(sv("circle", { class: "flow-in", cx: 0, cy: 15, r: 8 }));
     outs.forEach((o, i) => {
-      const y = CARD_HEAD + ROW_H * i + 18;
+      const y = CARD_HEAD + ROW_H * i + ROW_TEXT;
+      if (i) rows.append(sv("path", { class: "flow-row-line", d: `M12 ${CARD_HEAD + ROW_H * i}H${CARD_W - 12}` }));
       rows.append(sv("text", { class: "flow-out", x: 12, y, text: `${cut(outLabel(s, o), o.to ? 26 : 19)}${o.to ? "" : ` · ${k.endShort}`}` }));
-      rows.append(sv("circle", { class: `flow-port${o.to ? "" : " flow-port-open"}`, cx: CARD_W, cy: y - 5, r: 7 }));
-      rows.append(sv("circle", { class: "flow-port-hit", cx: CARD_W, cy: y - 5, r: 16, "data-out": o.key }));
+      // The handle: a round port at the card's edge, with a "+" while it goes nowhere. A 44 px circle takes the pointer.
+      const port = sv("g", { class: `flow-handle${o.to ? "" : " flow-handle-open"}` }, sv("circle", { class: "flow-port", cx: CARD_W, cy: y - 5, r: 9 }));
+      if (!o.to) port.append(sv("path", { class: "flow-port-plus", d: `M${CARD_W - 4} ${y - 5}H${CARD_W + 4}M${CARD_W} ${y - 9}V${y - 1}` }));
+      port.append(sv("circle", { class: "flow-port-hit", cx: CARD_W, cy: y - 5, r: 22, "data-out": o.key }));
+      rows.append(port);
     });
     return g;
   }
@@ -293,11 +501,19 @@
     const focused = document.activeElement?.closest?.(".flow-card")?.dataset.step ?? null;
     cards.replaceChildren(...graph.steps.map(card));
     drawEdges();
-    if (focused) cards.querySelector(`[data-step="${focused}"]`)?.focus({ preventScroll: true });
+    if (focused) cardOf(focused)?.focus({ preventScroll: true });
   }
   function moveCard(s) {
-    cards.querySelector(`[data-step="${s.id}"]`)?.setAttribute("transform", `translate(${s.x} ${s.y})`);
+    cardOf(s.id)?.setAttribute("transform", `translate(${s.x} ${s.y})`);
     drawEdges();
+  }
+  function pick(id, focus = false, quiet = false) {
+    picked = id;
+    drawEdges();
+    if (id && !quiet) {
+      if (focus) keys.querySelector(`.flow-link-key[data-link="${id}"]`)?.focus({ preventScroll: true });
+      say(k.editor.linkSelected);
+    }
   }
 
   // ---------- saving: the draft goes to the server a moment after each change ----------
@@ -381,20 +597,25 @@
   });
 
   // ---------- adding, selecting, deleting ----------
-  function add(type) {
+  // A new step in the middle of what is in sight, or at `at` ({ x, y } on the canvas) joined to a way out
+  // (`at.from`, `at.key`) when it was dropped there.
+  function add(type, at = null) {
     if (graph.steps.length >= MAX_STEPS) return say(fill(k.editor.full, { n: MAX_STEPS }));
     const r = canvas.getBoundingClientRect();
-    const s = blank(type, (r.width / 2 - view.x) / view.scale - CARD_W / 2, (r.height / 3 - view.y) / view.scale);
-    graph.steps.push(s);
-    selected = s.id;
-    draw();
-    renderPanel();
-    changed();
-    cards.querySelector(`[data-step="${s.id}"]`)?.focus();
-    say(fill(k.editor.added, { step: stepName(s) }));
+    const s = at ? blank(type, at.x, at.y - 15) : blank(type, (r.width / 2 - view.x) / view.scale - CARD_W / 2, (r.height / 3 - view.y) / view.scale);
+    const from = at ? byId(at.from) : null;
+    act(did("add", s), () => {
+      graph.steps.push(s);
+      selected = s.id;
+      picked = null;
+      if (from) link(graph.steps, from.id, at.key, s.id);
+    });
+    cardOf(s.id)?.focus();
+    say(from ? `${fill(k.editor.added, { step: stepName(s) })} ${fill(k.editor.connected, { out: outLabel(from, outOf(from, at.key)), to: stepName(s) })}` : fill(k.editor.added, { step: stepName(s) }));
   }
   function select(id, toPanel = false) {
     selected = id;
+    picked = null;
     draw();
     renderPanel();
     if (toPanel) panelTitle.focus();
@@ -407,15 +628,14 @@
       class: "btn btn-danger btn-solid",
       text: k.editor.deleteConfirm,
       onclick: () => {
-        remove(s.id);
-        if (selected === s.id) selected = null;
-        bad.delete(s.id);
+        act(did("delete", s), () => {
+          remove(s.id);
+          if (selected === s.id) selected = null;
+          bad.delete(s.id);
+        });
         dialog.close();
-        draw();
-        renderPanel();
-        changed();
         say(fill(k.editor.deleted, { step: stepName(s) }));
-        (cards.querySelector(".flow-card") ?? addButtons[0]).focus();
+        (cards.querySelector(".flow-card") ?? addTrigger).focus();
       },
     });
     dialog.append(
@@ -424,7 +644,7 @@
     );
     dialog.addEventListener("close", () => {
       dialog.remove();
-      if (byId(s.id)) cards.querySelector(`[data-step="${s.id}"]`)?.focus();
+      if (byId(s.id)) cardOf(s.id)?.focus();
     });
     document.body.append(dialog);
     dialog.showModal();
@@ -458,23 +678,38 @@
     draw();
     changed();
   };
+  // Typing in a field is one change in the history, from its first key to leaving it. A list or a choice: each pick.
+  let editing = null;
+  const snap = (e) => {
+    const f = e.target;
+    if (!f.matches?.("input, textarea, select") || f === editing) return;
+    const s = selected ? byId(selected) : null;
+    if (!s) return;
+    hist.push(graph.steps, did("edit", s));
+    editing = e.type === "input" ? f : null;
+    syncHistory();
+  };
+  panelBody.addEventListener("input", snap, true);
+  panelBody.addEventListener("change", snap, true);
+  panelBody.addEventListener("focusout", (e) => {
+    if (e.target === editing) editing = null;
+  });
   // A change of shape (a button, a path, a kind): the panel is built again, with the focus where it was.
   const reshape = (fn, focusId = null) => () => {
-    fn();
-    draw();
-    renderPanel(focusId);
-    changed();
+    const s = byId(selected);
+    act(did("edit", s), fn, { panelFocus: focusId });
   };
-  // Each way out: where it goes, in words, and its "Connect to…" menu.
+  // Each way out: where it goes, in words, its "Connect to…" menu and, when it goes somewhere, "Disconnect".
   let menus = 0;
   function connectRow(s, o) {
     const n = ++menus;
     const target = o.to ? byId(o.to) : null;
+    const forOut = fill(k.editor.connectFor, { out: outLabel(s, o), step: stepName(s) });
     const trigger = el("button", { type: "button", class: "btn flow-connect", id: `flow-connect-${n}`, "aria-haspopup": "menu", "aria-expanded": "false", text: k.editor.connect });
-    trigger.append(el("span", { class: "sr-only", text: ` ${fill(k.editor.connectFor, { out: outLabel(s, o), step: stepName(s) })}` }));
+    trigger.append(el("span", { class: "sr-only", text: ` ${forOut}` }));
     const menu = el("div", { class: "flow-menu", popover: "auto", id: `flow-menu-${n}` });
     const list = el("div", { role: "menu", "aria-labelledby": trigger.id });
-    const choices = [[null, k.editor.nowhere], ...graph.steps.filter((x) => x.type !== "start" && x.id !== s.id && !wouldLoop(s.id, x.id)).map((x) => [x.id, stepName(x)])];
+    const choices = [[null, k.editor.nowhere], ...graph.steps.filter((x) => x.id !== s.id && canLink(graph.steps, s.id, x.id)).map((x) => [x.id, stepName(x)])];
     const items = choices.map(([to, label]) =>
       el("button", {
         type: "button",
@@ -484,19 +719,38 @@
         "aria-current": (to ?? null) === (o.to ?? null) ? "true" : null,
         text: label,
         onclick: () => {
-          setOut(s, o.key, to);
           menu.hidePopover();
-          draw();
+          if ((to ?? null) === (o.to ?? null)) return;
+          if (to) connect(s, o.key, byId(to));
+          else disconnect(s, o.key);
           renderPanel(trigger.id);
-          changed();
-          say(to ? fill(k.editor.connected, { out: outLabel(s, o), to: stepName(byId(to)) }) : fill(k.editor.disconnected, { out: outLabel(s, o) }));
         },
       }),
     );
     list.append(...items);
     menu.append(list);
     wireMenu(trigger, menu, list, items, () => items.find((i) => i.classList.contains("flow-menu-current")) ?? items[0]);
-    return el("li", { class: "flow-out-row" }, el("span", { class: "flow-out-where" }, el("strong", { text: `${outLabel(s, o)}: ` }), document.createTextNode(target ? stepName(target) : k.ends)), trigger, menu);
+    const actions = el("span", { class: "flow-out-actions" }, trigger, menu);
+    if (target)
+      actions.append(
+        el("button", { type: "button", class: "btn flow-disconnect", onclick: () => disconnect(s, o.key, { panelFocus: trigger.id }) }, document.createTextNode(k.editor.disconnect), el("span", { class: "sr-only", text: ` ${fill(k.editor.disconnectFor, { out: outLabel(s, o), step: stepName(s) })}` })),
+      );
+    return el("li", { class: "flow-out-row" }, el("span", { class: "flow-out-where" }, el("strong", { text: `${outLabel(s, o)}: ` }), document.createTextNode(target ? stepName(target) : k.ends)), actions);
+  }
+  // A menu's keys: arrows, Home and End move; Tab closes it. The pointer over an item focuses it.
+  function menuKeys(menu, list, items) {
+    list.addEventListener("keydown", (e) => {
+      const i = items.indexOf(document.activeElement);
+      const to = { ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[e.key];
+      if (to !== undefined) {
+        e.preventDefault();
+        items[to].focus();
+      } else if (e.key === "Tab") menu.hidePopover();
+    });
+    list.addEventListener("pointermove", (e) => {
+      const item = e.target.closest?.("[role=menuitem]");
+      if (item && document.activeElement !== item) item.focus({ preventScroll: true });
+    });
   }
   // A menu button: opened at once, placed under its button (or over it near the bottom), its state said and, from the
   // keyboard, the focus on `first()` (the current choice). Arrow keys, Home and End move; Tab or Escape closes it, and
@@ -546,18 +800,16 @@
       trigger.setAttribute("aria-expanded", "false");
       if (menu.contains(document.activeElement) || document.activeElement === document.body) trigger.focus();
     });
-    list.addEventListener("keydown", (e) => {
-      const i = items.indexOf(document.activeElement);
-      const to = { ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[e.key];
-      if (to !== undefined) {
-        e.preventDefault();
-        items[to].focus();
-      } else if (e.key === "Tab") menu.hidePopover();
-    });
-    list.addEventListener("pointermove", (e) => {
-      const item = e.target.closest?.("[role=menuitem]");
-      if (item && document.activeElement !== item) item.focus({ preventScroll: true });
-    });
+    menuKeys(menu, list, items);
+  }
+  // The drop menu, where the pointer let go: placed from that point as a menu is from its button.
+  function openDrop(clientX, clientY, at) {
+    dropAt = at;
+    dropMenu.showPopover();
+    const p = menuPlace({ left: clientX, right: clientX, top: clientY, bottom: clientY }, dropMenu.offsetWidth, dropMenu.offsetHeight, innerWidth, innerHeight);
+    dropMenu.style.left = `${p.left}px`;
+    dropMenu.style.top = `${p.top}px`;
+    dropItems[0].focus({ preventScroll: true });
   }
   function renderPanel(focusId = null) {
     const s = selected ? byId(selected) : null;
@@ -570,8 +822,14 @@
     const F = k.fields;
     const p = `fp-${s.id}`;
     const parts = [];
-    if (s.type === "start") parts.push(el("p", { class: "hint", text: `${summary(s)}. ${k.editor.startNote}` }));
+    if (s.type === "start") {
+      parts.push(el("p", { class: "hint", text: summary(s) }));
+      if (startFacts) parts.push(el("div", { class: "flow-start-facts" }, startFacts.cloneNode(true)));
+      else parts.push(el("p", { class: "hint", text: k.editor.startNote }));
+    }
     if (s.type === "message") {
+      // A message with no text yet (a new automation's) still shows its first, empty text box. Empty texts are not kept.
+      if (!s.variants.length) s.variants.push({ text: "", weight: 1 });
       const texts = el("fieldset", { class: "variants" }, el("legend", { text: k.types.message }), el("p", { class: "hint", id: `${p}-texts-hint`, text: F.textHint }));
       s.variants.forEach((v, i) => {
         const area = el("textarea", { id: `${p}-text-${i}`, rows: "3", maxlength: s.buttons.length ? "640" : "1000", "aria-describedby": `${p}-texts-hint` });
@@ -649,19 +907,21 @@
       parts.push(field(F.action, select_(`${p}-action`, [["add", F.actions.add], ["remove", F.actions.remove]], s.action, edit((x) => (s.action = x)))));
       parts.push(field(F.tag, input(`${p}-tag`, { type: "text", list: "flow-panel-tags", maxlength: "32", autocomplete: "off" }, s.tag, edit((x) => (s.tag = x))), F.tagHint), tagList());
     }
-    parts.push(el("ul", { class: "flow-out-rows" }, ...outputs(s).map((o) => connectRow(s, o))));
-    const foot = el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: k.editor.close, onclick: () => cards.querySelector(`[data-step="${s.id}"]`)?.focus() }));
+    parts.push(el("section", { class: "flow-outs-box", "aria-labelledby": `${p}-outs` }, el("h3", { id: `${p}-outs`, text: k.editor.outsTitle }), el("ul", { class: "flow-out-rows" }, ...outputs(s).map((o) => connectRow(s, o)))));
+    const foot = el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: k.editor.close, onclick: () => cardOf(s.id)?.focus() }));
     if (s.type !== "start") foot.prepend(el("button", { type: "button", class: "btn btn-danger", text: k.editor.deleteStep, onclick: () => askDelete(s) }));
     parts.push(foot);
     panelBody.replaceChildren(...parts);
     if (focusId) document.getElementById(focusId)?.focus();
   }
   panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && selected && !e.target.closest?.("[popover]")) cards.querySelector(`[data-step="${selected}"]`)?.focus();
+    if (e.key === "Escape" && selected && !e.target.closest?.("[popover]")) cardOf(selected)?.focus();
   });
 
-  // ---------- keyboard on the cards ----------
+  // ---------- the keyboard: cards, lines, undo ----------
   let movedTimer = null;
+  // Arrow keys on the same card, one after the other, are one move in the history.
+  let lastMove = null;
   cards.addEventListener("keydown", (e) => {
     const g = e.target.closest?.(".flow-card");
     if (!g) return;
@@ -670,6 +930,11 @@
     const delta = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
     if (delta) {
       e.preventDefault();
+      if (lastMove?.id !== s.id || hist.last() !== lastMove.entry) {
+        hist.push(graph.steps, did("move", s));
+        lastMove = { id: s.id, entry: hist.last() };
+        syncHistory();
+      }
       s.x = clamp(s.x + delta[0]);
       s.y = clamp(s.y + delta[1]);
       moveCard(s);
@@ -684,15 +949,57 @@
       askDelete(s);
     }
   });
+  // A line: Enter or Space selects it (its "×" comes next in the Tab order), Delete or Backspace cuts it, Escape lets
+  // it go. The "×": Enter or Space cuts its line.
+  keys.addEventListener("keydown", (e) => {
+    const t = e.target;
+    const L = t.dataset?.link ? linkOf(t.dataset.link) : null;
+    if (!L) return;
+    const cutIt = () => {
+      e.preventDefault();
+      disconnect(L.s, L.o.key, { focus: () => cardOf(L.s.id)?.focus({ preventScroll: true }) });
+    };
+    if (t.classList.contains("flow-link-del")) {
+      if (e.key === "Enter" || e.key === " " || e.key === "Delete" || e.key === "Backspace") cutIt();
+      else if (e.key === "Escape") pick(null) || keys.querySelector(`.flow-link-key[data-link="${L.id}"]`)?.focus();
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      pick(picked === L.id ? null : L.id, true);
+    } else if (e.key === "Delete" || e.key === "Backspace") cutIt();
+    else if (e.key === "Escape" && picked) pick(null);
+  });
+  // Ctrl/Cmd+Z undoes, with Shift (or Ctrl+Y) redoes. In a text field they are the field's own.
+  addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key !== "z" && key !== "y") return;
+    const t = e.target;
+    if (t.closest?.("dialog, [popover]") || t.matches?.("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault();
+    travel(key === "y" || e.shiftKey ? "redo" : "undo");
+  });
+  // Delete or Backspace with a line selected (picked with the pointer), wherever the focus is on the canvas.
+  svg.addEventListener("keydown", (e) => {
+    if ((e.key === "Delete" || e.key === "Backspace") && picked && !e.defaultPrevented && !e.target.closest?.(".flow-card")) {
+      const L = linkOf(picked);
+      if (L) {
+        e.preventDefault();
+        disconnect(L.s, L.o.key, { focus: () => cardOf(L.s.id)?.focus({ preventScroll: true }) });
+      }
+    }
+  });
 
-  // ---------- the pointer: move a card, join a way out to a card, pan the canvas, zoom ----------
+  // ---------- the pointer: move a card, join a way out to a card, pick or move a line, pan, zoom ----------
   const toWorld = (e) => {
     const r = svg.getBoundingClientRect();
     return { x: (e.clientX - r.left - view.x) / view.scale, y: (e.clientY - r.top - view.y) / view.scale };
   };
   let drag = null;
-  // A finger on a touch screen, outside "move the canvas": the page scrolls as usual. Holding a card (or a way out)
-  // still for a moment picks it up; moving first is a scroll, and the browser takes it.
+  // A finger on a touch screen, outside "move the canvas": the page scrolls as usual. Holding a card (or the end of
+  // a line) still for a moment picks it up; moving first is a scroll, and the browser takes it. A tap on a line or its
+  // "×" is a click.
   const HOLD_MS = 450;
   let held = null;
   const letGo = () => {
@@ -711,48 +1018,78 @@
     if (e.button !== 0) return;
     if (e.pointerType === "touch" && !canvas.classList.contains("flow-pan-mode")) {
       letGo();
-      if (!e.isPrimary || !e.target.closest?.(".flow-card")) return;
+      if (!e.isPrimary || !e.target.closest?.(".flow-card, .flow-link-end, .flow-link-hit, .flow-link-del")) return;
       const start = { x: e.clientX, y: e.clientY, id: e.pointerId, target: e.target };
+      const holds = Boolean(e.target.closest(".flow-card, .flow-link-end"));
       held = {
         ...start,
-        timer: setTimeout(() => {
-          if (!held || held.id !== start.id) return;
-          held = null;
-          grab({ clientX: start.x, clientY: start.y, pointerId: start.id, target: start.target }, true);
-          canvas.classList.add("flow-dragging");
-        }, HOLD_MS),
+        timer: holds
+          ? setTimeout(() => {
+              if (!held || held.id !== start.id) return;
+              held = null;
+              grab({ clientX: start.x, clientY: start.y, pointerId: start.id, target: start.target }, true);
+              canvas.classList.add("flow-dragging");
+            }, HOLD_MS)
+          : null,
       };
       return;
     }
     grab(e, false);
     e.preventDefault();
   });
-  // A tap on a card (a finger that did not hold it) selects it.
+  // A tap (a finger that did not hold): on a card it selects it, on a line it picks it, on a "×" it cuts the line.
   svg.addEventListener("pointerup", (e) => {
     if (!held || held.id !== e.pointerId) return;
-    const g = held.target.closest?.(".flow-card");
+    const t = held.target;
     letGo();
-    if (g) {
+    const del = t.closest?.(".flow-link-del");
+    const line = t.closest?.(".flow-link");
+    const g = t.closest?.(".flow-card");
+    if (del) {
+      const L = linkOf(del.dataset.link);
+      if (L) disconnect(L.s, L.o.key);
+    } else if (line) pick(line.dataset.link, true);
+    else if (g) {
       select(g.dataset.step);
-      cards.querySelector(`[data-step="${g.dataset.step}"]`)?.focus({ preventScroll: true });
+      cardOf(g.dataset.step)?.focus({ preventScroll: true });
     }
   });
   svg.addEventListener("pointercancel", letGo);
   svg.addEventListener("pointermove", (e) => {
     if (held && held.id === e.pointerId && Math.hypot(e.clientX - held.x, e.clientY - held.y) > 10) letGo();
   });
+  // Which cards a way out of `s` may go to, marked while it is dragged: the input port of each shows.
+  function markTargets(s, on) {
+    canvas.classList.toggle("flow-connecting", on);
+    for (const g of cards.querySelectorAll(".flow-card")) {
+      const ok = on && canLink(graph.steps, s.id, g.dataset.step);
+      g.classList.toggle("flow-drop-ok", ok);
+      g.classList.toggle("flow-drop-no", on && !ok);
+      g.classList.remove("flow-drop-hot");
+    }
+  }
+  const cardAt = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".flow-card") ?? null;
   function grab(e, touch) {
-    const port = e.target.closest?.(".flow-port-hit");
-    const g = e.target.closest?.(".flow-card");
+    const t = e.target;
+    const port = t.closest?.(".flow-port-hit");
+    const end = t.closest?.(".flow-link-end");
+    const del = t.closest?.(".flow-link-del");
+    const line = t.closest?.(".flow-link");
+    const g = t.closest?.(".flow-card");
     const at = toWorld(e);
-    if (port && g) {
+    if (del) drag = { kind: "del", link: del.dataset.link };
+    else if (end || (port && g)) {
+      const L = end ? linkOf(end.dataset.link) : null;
+      const s = L ? L.s : byId(g.dataset.step);
+      const key = L ? L.o.key : port.dataset.out;
+      const p = portOf(s, key);
+      drag = { kind: L ? "relink" : "connect", s, key, x1: p.x, y1: p.y, moved: false };
+      markTargets(s, true);
+    } else if (line) drag = { kind: "pick", link: line.dataset.link };
+    else if (g) {
       const s = byId(g.dataset.step);
-      const i = outputs(s).findIndex((o) => o.key === port.dataset.out);
-      drag = { kind: "connect", s, key: port.dataset.out, x1: s.x + CARD_W, y1: rowY(s, i) - 5 };
-    } else if (g) {
-      const s = byId(g.dataset.step);
-      drag = { kind: "move", s, dx: at.x - s.x, dy: at.y - s.y, moved: false };
-    } else drag = { kind: "pan", x: e.clientX - view.x, y: e.clientY - view.y };
+      drag = { kind: "move", s, dx: at.x - s.x, dy: at.y - s.y, moved: false, before: copy(graph.steps) };
+    } else drag = { kind: "pan", x: e.clientX - view.x, y: e.clientY - view.y, sx: e.clientX, sy: e.clientY, moved: false };
     drag.touch = touch;
     try {
       svg.setPointerCapture(e.pointerId);
@@ -764,6 +1101,7 @@
     if (!drag || !svg.hasPointerCapture(e.pointerId)) return;
     const at = toWorld(e);
     if (drag.kind === "pan") {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
       view.x = e.clientX - drag.x;
       view.y = e.clientY - drag.y;
       applyView();
@@ -776,7 +1114,14 @@
       drag.s.y = y;
       moveCard(drag.s);
       canvas.classList.add("flow-dragging");
-    } else ghost.setAttribute("d", `M${drag.x1} ${drag.y1} L${at.x} ${at.y}`);
+    } else if (drag.kind === "connect" || drag.kind === "relink") {
+      drag.moved = true;
+      const hit = cardAt(e);
+      for (const g of cards.querySelectorAll(".flow-drop-hot")) if (g !== hit) g.classList.remove("flow-drop-hot");
+      const ok = hit?.classList.contains("flow-drop-ok");
+      if (ok) hit.classList.add("flow-drop-hot");
+      ghost.setAttribute("d", ok ? edgePath(drag.x1, drag.y1, byId(hit.dataset.step)) : `M${drag.x1} ${drag.y1} L${at.x} ${at.y}`);
+    }
   });
   const endDrag = (e) => {
     if (!drag) return;
@@ -784,21 +1129,34 @@
     drag = null;
     canvas.classList.remove("flow-dragging");
     ghost.setAttribute("d", "");
+    if (d.kind === "connect" || d.kind === "relink") markTargets(d.s, false);
+    const up = e?.type === "pointerup";
     if (d.kind === "move") {
       if (d.moved) {
+        hist.push(d.before, did("move", d.s));
+        lastMove = null;
+        syncHistory();
         changed();
         say(fill(k.editor.moved, { step: stepName(d.s) }));
       } else select(d.s.id);
-      cards.querySelector(`[data-step="${d.s.id}"]`)?.focus({ preventScroll: true });
-    } else if (d.kind === "connect" && e?.type === "pointerup") {
-      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".flow-card");
+      cardOf(d.s.id)?.focus({ preventScroll: true });
+    } else if (d.kind === "pan") {
+      if (up && !d.moved && picked) pick(null);
+    } else if (d.kind === "pick") {
+      if (up) pick(d.link, true);
+    } else if (d.kind === "del") {
+      const L = up ? linkOf(d.link) : null;
+      if (L && document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".flow-link-del")) disconnect(L.s, L.o.key, { focus: () => cardOf(L.s.id)?.focus({ preventScroll: true }) });
+    } else if (up && d.moved) {
+      const hit = cardAt(e);
       const to = hit ? byId(hit.dataset.step) : null;
-      if (to && to.type !== "start" && !wouldLoop(d.s.id, to.id)) {
-        setOut(d.s, d.key, to.id);
-        draw();
-        if (selected === d.s.id) renderPanel();
-        changed();
-        say(fill(k.editor.connected, { out: outLabel(d.s, { key: d.key, button: d.s.buttons?.find((b) => b.id === d.key) }), to: stepName(to) }));
+      if (to && to.id !== outOf(d.s, d.key).to && canLink(graph.steps, d.s.id, to.id)) {
+        connect(d.s, d.key, to);
+        if (d.kind === "relink") pick(`${d.s.id}:${d.key}`, false, true);
+      } else if (!hit && d.kind === "connect" && svg.contains(document.elementFromPoint(e.clientX, e.clientY))) {
+        const at = toWorld(e);
+        // After this pointerup is done with: opened during it, the menu would be closed at once as a click outside.
+        setTimeout(() => openDrop(e.clientX, e.clientY, { x: at.x, y: at.y, from: d.s.id, key: d.key }));
       }
     }
   };
@@ -833,6 +1191,9 @@
   });
 
   applyView();
+  // The card in the address (a new automation's message) opens selected.
+  if (root.dataset.select && byId(root.dataset.select)) selected = root.dataset.select;
   draw();
   renderPanel();
+  syncHistory();
 })();

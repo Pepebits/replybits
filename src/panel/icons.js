@@ -61,6 +61,9 @@ const PATHS = {
   zoomOut: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6M7 10h6",
   zoomReset: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
   move: "M12 3v18M3 12h18M9 6l3-3l3 3M9 18l3 3l3-3M6 9l-3 3l3 3M18 9l3 3l-3 3",
+  // Undo and redo: a hooked arrow back, and forward.
+  undo: "M9 5L4 10l5 5M4 10h10a6 6 0 0 1 0 12h-3",
+  redo: "M15 5l5 5-5 5M20 10H10a6 6 0 0 0 0 12h3",
 };
 
 export const ICONS = Object.keys(PATHS);
