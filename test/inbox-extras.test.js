@@ -60,7 +60,8 @@ test("human agent: 24 hours is the standard window, then up to 7 days tagged hum
   await p.login(); // a day later the session has ended: signed in again
   page = (await p.request(`/panel/inbox/${c.id}`)).text;
   assert.ok(page.includes("Plazo de agente humano"));
-  assert.ok(page.includes("puede salir durante 5 días y 23 h"));
+  // (Signing in again moved the clock on by a few seconds: the time left is counted in whole minutes, rounded down.)
+  assert.match(page, /puede salir durante 5 días y 2[23] h/);
   assert.match(page, /<textarea id="reply-text"[^>]*required[^>]*>/);
   assert.equal(/<textarea id="reply-text"[^>]*disabled/.test(page), false);
   assert.equal((await p.post(`/panel/inbox/${c.id}/reply`, { text: "pasado un día" })).status, 303);

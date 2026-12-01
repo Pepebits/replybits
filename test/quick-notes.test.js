@@ -240,10 +240,50 @@ test("inbox: the contact's panel, the unread segment and its filter", async (t) 
   assert.match(thread, /<a href="https:\/\/www\.instagram\.com\/ana\/" rel="external noopener noreferrer">Ver perfil en Instagram/);
   assert.match(thread, /<dd>2 recibidos · 0 enviados<\/dd>/);
   assert.match(thread, /<progress class="window-bar" max="86400000" value="86400000"/);
-  assert.match(thread, /<p class="chat-sub">Escribió <time datetime="[^"]+" data-fmt="ago">/);
+  assert.match(thread, /<p class="chat-sub" title="Escribió [^"]+">Escribió <time datetime="[^"]+" data-fmt="ago">/);
   assert.match(thread, new RegExp(`<p class="panel-more"><a href="/panel/contacts/${c.id}">Ver ficha completa</a>`));
   // Read now: no unread in the list or the segment.
   list = (await p.request("/panel/inbox?filter=unread")).text;
   assert.match(list, /0 conversaciones/);
   assert.match(list, /<span class="segment-count" data-unread-segment hidden><\/span>/);
+});
+
+// ---------- the time left to reply ----------
+
+// The server's words for a duration and the page's script's, at the boundaries, in both languages: the same.
+test("duration: plurals, no zero parts, less than a minute; the script says the same as the server", async () => {
+  const { readFileSync: read } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const { duration } = await import("../src/panel/views.js");
+  const es = (await import("../src/panel/strings/es.js")).default ?? (await import("../src/panel/strings/es.js")).es;
+  const en = (await import("../src/panel/strings/en.js")).default ?? (await import("../src/panel/strings/en.js")).en;
+  const source = read(new URL("../src/panel/assets/panel.js", import.meta.url), "utf8");
+  const script = runInNewContext(`${source.match(/\/\/ <duration>([\s\S]*?)\/\/ <\/duration>/)[1]}\nduration;`, { Intl });
+  const S = 1000;
+  const M = 60 * S;
+  const H = 60 * M;
+  const D = 24 * H;
+  const cases = [
+    [0, "menos de 1 min", "less than 1 min"],
+    [59 * S, "menos de 1 min", "less than 1 min"],
+    [M, "1 min", "1 min"],
+    [59 * M + 59 * S, "59 min", "59 min"],
+    [H, "1 h", "1 h"],
+    [H + M, "1 h 1 min", "1 h 1 min"],
+    [23 * H + 59 * M, "23 h 59 min", "23 h 59 min"],
+    [D, "1 día", "1 day"],
+    [25 * H, "1 día y 1 h", "1 day 1 h"],
+    [2 * D, "2 días", "2 days"],
+    [6 * D + 23 * H + 59 * M, "6 días y 23 h", "6 days 23 h"],
+    [7 * D, "7 días", "7 days"],
+  ];
+  for (const [ms, wantEs, wantEn] of cases) {
+    assert.equal(duration(ms, es.inbox.duration, "es"), wantEs, `es ${ms}`);
+    assert.equal(duration(ms, en.inbox.duration, "en"), wantEn, `en ${ms}`);
+    // As the script gets the words: JSON in the page.
+    assert.equal(script(ms, JSON.parse(JSON.stringify(es.inbox.duration)), "es"), wantEs, `script es ${ms}`);
+    assert.equal(script(ms, JSON.parse(JSON.stringify(en.inbox.duration)), "en"), wantEn, `script en ${ms}`);
+  }
+  // Every minute of a week, the two agree.
+  for (let ms = 0; ms <= 7 * D; ms += 7 * M + 13 * S) for (const [w, l] of [[es, "es"], [en, "en"]]) assert.equal(script(ms, JSON.parse(JSON.stringify(w.inbox.duration)), l), duration(ms, w.inbox.duration, l));
 });

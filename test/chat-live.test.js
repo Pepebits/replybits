@@ -330,7 +330,7 @@ test("chat live: the composer carries what the script needs to keep the window's
   p.app.clock.t += 60 * 60_000;
   await p.login();
   const page = (await p.request(`/panel/inbox/${c.id}`)).text;
-  assert.match(page, /<span id="window-note" class="compose-window" data-age="\d+" data-human="1" data-open="Te quedan \{left\} para responder\." data-human-text="[^"]+" data-closed="[^"]+" data-days="\{d\} días y \{h\} h" data-hours="\{h\} h \{m\} min" data-minutes="\{m\} min">/);
+  assert.match(page, /<span id="window-note" class="compose-window" data-age="\d+" data-human="1" data-open="Te quedan \{left\} para responder\." data-human-text="[^"]+" data-closed="[^"]+" data-duration="\{&quot;day&quot;:\{&quot;one&quot;:&quot;\{n\} día&quot;,&quot;other&quot;:&quot;\{n\} días&quot;\}[^"]*">/);
   assert.match(page, /<span data-window-text>Te quedan 2[23] h \d+ min para responder\./);
   assert.match(page, /<span id="reply-keys" class="hint" hidden>Ctrl o ⌘ \+ Intro envía/);
   // The contact's panel shows the same window as a bar, which the script keeps current too.

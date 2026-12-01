@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - **After a reply the conversation opens at its newest message, with the text box focused.** The
   "queued" notice used to send it to the oldest message (UX-1). On a phone the newest message now
   lands just above the composer, not at the top of the screen.
+- The time left to reply reads "1 día", "1 día y 1 h", "23 h 59 min", "1 h" or "menos de 1 min" (in
+  English too), never "1 días y 0 h": days take their plural, a part that is zero is left out, and
+  the page's script counts down with the same words.
 - An echo stored before the answer to the send is taken out of the open pages, not shown twice.
 
 ### Changed

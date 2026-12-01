@@ -579,13 +579,15 @@ main { flex: 1 0 auto; }
 @container page (min-width: 50rem) {
   .inbox-home { grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); }
   .inbox-home > .inbox-pick { display: grid; position: sticky; top: 16px; }
-  .inbox-open { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr); }
+  .inbox-open { grid-template-columns: minmax(17rem, 24rem) minmax(0, 1fr); }
   .inbox-open > .inbox-list { display: grid; }
   .inbox-open .back-link { display: none; }
 }
-@container page (min-width: 70rem) {
-  .inbox-open { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr) minmax(17rem, 21rem); }
-  .inbox-open.panel-hidden { grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr); }
+/* The contact docks only where the conversation keeps a comfortable width beside it (about 36rem): 1440 px with the
+   menu folded, 1600 px with it open. Below that it stays behind "Details". */
+@container page (min-width: 80rem) {
+  .inbox-open { grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr) minmax(17rem, 21rem); }
+  .inbox-open.panel-hidden { grid-template-columns: minmax(17rem, 24rem) minmax(0, 1fr); }
 }
 @container page (min-width: 96rem) {
   .inbox-open { grid-template-columns: minmax(17rem, 25rem) minmax(0, 1fr) minmax(17rem, 23rem); }
@@ -594,8 +596,10 @@ main { flex: 1 0 auto; }
 
 /* The list's filters: one control of segments, links underneath. The open one is a raised white segment with an
    edge (3.7:1) and bolder words: never the colour alone. The unread one carries the menu's number. */
-.segmented ul { list-style: none; margin: 0; padding: 4px; display: flex; flex-wrap: wrap; gap: 2px; background: var(--s-sunken); border-radius: var(--s-radius); }
-.segmented li { flex: 1 1 auto; display: flex; }
+/* One row always: where it cannot fit (a phone in a long language) it scrolls sideways, never wraps. */
+.segmented { min-width: 0; }   /* a grid item: without this the row would widen the page instead of scrolling */
+.segmented ul { list-style: none; margin: 0; padding: 4px; display: flex; flex-wrap: nowrap; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; background: var(--s-sunken); border-radius: var(--s-radius); }
+.segmented li { flex: 1 0 auto; display: flex; }
 .segmented a { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 6px 8px; border: 1px solid transparent; border-radius: 9px; color: var(--s-muted); text-decoration: none; font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
 .segmented a:hover { color: var(--s-text); background: var(--s-hover); }
 .segmented a[aria-current="page"] { background: var(--s-surface); color: var(--s-text); border-color: var(--s-field); box-shadow: var(--s-shadow-1); font-weight: 800; }
@@ -636,10 +640,14 @@ main { flex: 1 0 auto; }
 /* A conversation, as a chat: one card with the person at the top, the messages in their own scrolling box, the
    composer at its foot. */
 .soft .chat { padding: 0; gap: 0; overflow: clip; display: flex; flex-direction: column; }
-.chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 16px; border-bottom: 1px solid var(--s-line); }
-.chat-title { flex: 1 1 14rem; min-width: 0; display: grid; gap: 2px; }
-.chat-name { font-size: 1.2rem; overflow-wrap: anywhere; }
-.chat-sub { color: var(--s-muted); font-size: 0.85rem; }
+.chat-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px 12px; padding: 12px 16px; border-bottom: 1px solid var(--s-line); }
+/* The name and the line under it stay on one row with the buttons, each cut with "…" (the whole text is still there,
+   and the subtitle's title has it too). */
+.chat-title { flex: 1 1 0; min-width: 0; display: grid; gap: 2px; }
+.chat-name, .chat-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-name { font-size: 1.2rem; }
+.chat-sub { max-width: none; color: var(--s-muted); font-size: 0.85rem; }
+.chat-head > .badge { flex: none; }
 .chat-actions { flex: none; display: flex; gap: 8px; margin-left: auto; }
 .chat-actions form { margin: 0; }
 .skip-new a { display: inline-flex; min-height: 44px; align-items: center; padding: 0 16px; }
@@ -756,7 +764,7 @@ main { flex: 1 0 auto; }
   display: grid; align-content: start; gap: 16px;
 }
 .contact-panel::backdrop { background: rgb(19 18 18 / 0.35); }
-@container page (min-width: 70rem) {
+@container page (min-width: 80rem) {
   .contact-panel:not(:popover-open) {
     --panel-docks: 1; position: static; inset: auto; width: auto; height: auto; margin: 0; padding: 16px;
     display: grid; align-content: start; gap: 16px; background: var(--s-surface); border: 1px solid var(--s-edge); border-radius: var(--s-radius-card); box-shadow: var(--s-shadow-1);
@@ -765,7 +773,7 @@ main { flex: 1 0 auto; }
   .panel-hidden > .contact-panel:not(:popover-open) { display: none; }
 }
 @media (min-width: 901px) {
-  @container page (min-width: 70rem) {
+  @container page (min-width: 80rem) {
     .contact-panel:not(:popover-open) { block-size: var(--inbox-h); overflow-y: auto; overscroll-behavior: contain; }
   }
 }
