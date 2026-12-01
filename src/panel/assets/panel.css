@@ -344,7 +344,12 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .tabs ul { width: fit-content; max-width: 100%; }
 :is(.segmented, .tabs) li { flex: 1 0 auto; display: flex; }
 :is(.segmented, .tabs) a { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 6px 14px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); text-decoration: none; font-weight: 700; font-size: 0.875rem; white-space: nowrap; }
-.segmented a { padding-inline: 8px; }
+.segmented ul { gap: 0; }
+.segmented a { padding-inline: 6px; gap: 4px; font-size: 0.8rem; line-height: 1.15; text-align: center; }
+/* The inbox's four filters fit their track in the narrow list beside a conversation: when a large count leaves no
+   room, a segment shrinks to its longest word and its label takes two lines, so nothing is cut at the track's edge. */
+.segmented li { flex-shrink: 1; }
+.segmented .segment-label { white-space: normal; overflow-wrap: normal; }
 :is(.segmented, .tabs) a:hover { color: var(--text); background: var(--hover); }
 :is(.segmented, .tabs) a:is([aria-current="page"], [aria-current="true"]) { background: var(--card); color: var(--text); border-color: var(--field); box-shadow: var(--shadow-1); }
 /* Inside the scroller the ring sits inside the segment, so the scroller never clips it. */
@@ -356,12 +361,12 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 
 /* A choice of one among a few, each a full 44 px row. */
 .choices { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; justify-items: start; min-width: 0; }
+.choices > .hint { margin-top: 6px; }
 .choices legend { padding: 0; margin-bottom: 6px; }
 .check input[type="radio"] { border-radius: 50%; }
 /* A choice with a line under it saying what it does: the whole block is the target. */
 .check-block { align-items: flex-start; padding-block: 10px; }
 .check-block input { margin-top: 1px; }
-.choices > .hint { margin-top: 6px; }
 .check-block > span { display: grid; gap: 2px; }
 /* An automation's form shows the fields its trigger uses: each field says which triggers it is for (data-for). */
 .rule-form:has(input[name="trigger"][value="comment"]:checked) [data-for]:not([data-for~="comment"]),
