@@ -184,6 +184,8 @@ const ASSETS = {
   "flow-editor.js": "text/javascript; charset=utf-8",
   "icon.svg": "image/svg+xml",
   "fonts/inter.woff2": "font/woff2",
+  "fonts/hanken-grotesk-600.woff2": "font/woff2",
+  "fonts/hanken-grotesk-700.woff2": "font/woff2",
   "fonts/hanken-grotesk.woff2": "font/woff2",
   "fonts/jetbrains-mono.woff2": "font/woff2",
 };
