@@ -637,7 +637,7 @@ main { flex: 1 0 auto; }
    composer at its foot. */
 .soft .chat { padding: 0; gap: 0; overflow: clip; display: flex; flex-direction: column; }
 .chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 16px; border-bottom: 1px solid var(--s-line); }
-.chat-title { flex: 1 1 9rem; min-width: 0; display: grid; gap: 2px; }
+.chat-title { flex: 1 1 14rem; min-width: 0; display: grid; gap: 2px; }
 .chat-name { font-size: 1.2rem; overflow-wrap: anywhere; }
 .chat-sub { color: var(--s-muted); font-size: 0.85rem; }
 .chat-actions { flex: none; display: flex; gap: 8px; margin-left: auto; }
