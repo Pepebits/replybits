@@ -169,7 +169,7 @@ ${
 <div class="topbar"><h1>${title}</h1>${actions ? html`<div class="topbar-actions">${actions}</div>` : ""}${menu ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
 <div class="content">
 ${before}
-${dryRun && menu ? html`<p class="notice notice-warn">${admin ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
+${dryRun && menu ? html`<p class="notice notice-warn">${admin && nav !== "settings" ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
 ${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
 ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
 ${body}
@@ -627,9 +627,9 @@ function delta(d, period, { worse = false } = {}) {
   return html`<span class="delta ${good ? "delta-good" : "delta-bad"}">${icon(d.dir === "up" ? "trendUp" : "trendDown", 18)}<span>${words}</span></span>`;
 }
 
-// One figure: its name, the number, what it is, and how it compares.
+// One figure: its name, the number, what it is (when its name does not say it all), and how it compares.
 const figure = (label, value, hint, d, period, { kind = "", worse = false } = {}) =>
-  html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${value}</span><span class="hint">${hint}</span>${delta(d, period, { worse })}</dd></div>`;
+  html`<div class="stat ${kind}"><dt>${label}</dt><dd><span class="num">${value}</span>${hint ? html`<span class="hint">${hint}</span>` : ""}${delta(d, period, { worse })}</dd></div>`;
 const rate = (v) => (v == null ? "—" : pct(v));
 
 // Why the click rate has no number: no automation counts clicks, or nobody got a counted link in the period.
@@ -657,14 +657,13 @@ function figureTiles(f, { rule = false, countsClicks = false } = {}) {
         figure(s.messages, num(T.messages.value), s.messagesHint, T.messages.delta, p),
         figure(s.writers, num(T.writers.value), peopleHint(s.writersHint), T.writers.delta, p),
         figure(s.newContacts, num(T.newContacts.value), s.newContactsHint, T.newContacts.delta, p),
-        figure(s.comments, num(T.comments.value), s.commentsHint, T.comments.delta, p),
+        figure(s.comments, num(T.comments.value), "", T.comments.delta, p),
         figure(s.reach, num(T.reach.value), peopleHint(s.reachHint), T.reach.delta, p),
         figure(s.replyRate, rate(T.replyRate.value), T.replyRate.value == null ? s.replyRateNone : s.replyRateHint, T.replyRate.delta, p),
         figure(s.clickRate, rate(T.clickRate.value), clickRateHint(T.clickRate.value, countsClicks), T.clickRate.delta, p),
         figure(s.failed, num(T.failed.value), s.failedHint, T.failed.delta, p, { kind: T.failed.value ? "stat-failed" : "", worse: true }),
       ];
-  return html`${p === "all" ? "" : html`<p class="hint compare-note">${fill(s.compareNote, { n: Number(p) })}</p>`}
-<dl class="stats stats-grid">${tiles}</dl>`;
+  return html`<dl class="stats stats-grid">${tiles}</dl>`;
 }
 
 // A round top for the chart's scale: 1, 2 or 5 times a power of ten.
@@ -700,7 +699,7 @@ function chart(f, id) {
   const ticks = [0, max / 4, max / 2, (3 * max) / 4, max];
   const labelAt = [...new Set([0, Math.floor((list.length - 1) / 2), list.length - 1])];
   const title = size === 1 ? s.chart.byDay : s.chart.byWeek;
-  const desc = fill(s.chart.desc, { received: num(totals.received), sent: num(totals.sent), from: longDay(list[0].from), to: longDay(list.at(-1).to) }) + (totals.dry_run ? ` ${fill(s.chart.descDry, { n: num(totals.dry_run) })}` : "");
+  const desc = fill(s.chart.desc, { received: num(totals.received), sent: num(totals.sent), from: longDay(list[0].from), to: longDay(list.at(-1).to) }) + (totals.dry_run ? ` ${fill(s.chart.descDry, { n: num(totals.dry_run) })}` : "") + ` ${s.chart.keys}`;
   const points = (k) => list.map((b, i) => `${x(i)},${y(b[k])}`).join(" ");
   const area = `${x(0)},${base} ${points("received")} ${x(list.length - 1)},${base}`;
   const dayWords = (b) => (size === 1 ? longDay(b.from) : fill(s.chart.weekOf, { day: longDay(b.from) }));
@@ -788,7 +787,6 @@ function triggerCard(triggers) {
 <ol class="funnel-rows">${list.map(
     ([k, n]) => html`<li class="funnel-row"><span class="funnel-label">${Object.hasOwn(s.names, k) ? s.names[k] : k}</span><span class="funnel-value"><strong>${num(n)}</strong> <span class="muted">${pct(n / total)}</span></span>${bar(n, total)}</li>`,
   )}</ol>
-<p class="hint">${s.note}</p>
 </section>`;
 }
 

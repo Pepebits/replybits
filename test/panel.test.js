@@ -45,7 +45,7 @@ test("panel: the second step is off until the owner turns it on, and the panel s
   assert.match(first.headers.get("set-cookie"), /^replybits=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax$/);
   const home = await p.request("/panel");
   assert.match(home.text, /<h1>Resumen<\/h1>/);
-  assert.ok(home.text.includes("Es muy recomendable activarla."));
+  assert.ok(home.text.includes("La verificación en dos pasos está desactivada: quien consiga la contraseña entra al panel."));
   const security = (await p.request("/panel/account")).text;
   assert.ok(security.includes("Desactivada") && security.includes("Activar la verificación en dos pasos"));
   assert.equal(security.includes("Códigos de recuperación sin usar"), false);
@@ -63,7 +63,7 @@ test("panel: the second step is off until the owner turns it on, and the panel s
   const done = await p.login(); // signs in and turns it on
   assert.equal(done.status, 200);
   assert.equal(p.state.recovery.length, 10);
-  assert.equal((await p.request("/panel")).text.includes("Es muy recomendable activarla."), false);
+  assert.equal((await p.request("/panel")).text.includes("La verificación en dos pasos está desactivada"), false);
   const logs = p.app.lines.join("\n");
   for (const secret of [PASSWORD, p.state.secret, ...p.state.recovery]) assert.equal(logs.includes(secret), false);
 
