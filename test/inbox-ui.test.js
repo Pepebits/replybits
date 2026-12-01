@@ -147,8 +147,8 @@ test("an empty inbox says when conversations appear, and why none may be arrivin
   p.app.store.setSubscription(ACCOUNT, FIELDS_COMMENTS, null, p.app.clock.t);
   let page = (await p.request("/panel/inbox")).text;
   assert.match(page, /<h2 id="h-inbox-empty">[\s\S]*Todavía no hay conversaciones/);
-  assert.match(page, /en cuanto alguien escribe a la cuenta por mensaje directo o una automatización le manda un mensaje/);
-  assert.match(page, /Hasta que no llegue el primer mensaje no se ve ninguna/);
+  assert.match(page, /en cuanto alguien escribe a la cuenta por mensaje privado o una automatización le manda un mensaje/);
+  assert.match(page, /Solo se guarda lo que llega desde que la cuenta está conectada/);
   // Not subscribed to messages, and nothing ever heard: both said, with the ways to fix them.
   assert.match(page, new RegExp(`<li>${ACCOUNT} no está suscrita a sus mensajes`));
   assert.match(page, /<li>Meta todavía no ha mandado ningún aviso de mensajes/);

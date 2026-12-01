@@ -181,7 +181,7 @@ test("summary: tiles compare with the period before, with an arrow and words, an
   row("b", 8);
   row("c", 10);
   home = (await p.request("/panel?period=7")).text;
-  assert.match(home, /<dt>Comentarios<\/dt><dd><span class="num">1<\/span><span class="hint">recibidos por webhook<\/span><span class="delta delta-bad"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span>−50 % frente a los 7 días anteriores<\/span><\/span>/);
+  assert.match(home, /<dt>Comentarios<\/dt><dd><span class="num">1<\/span><span class="delta delta-bad"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span>−50 % frente a los 7 días anteriores<\/span><\/span>/);
   // "All" compares with nothing.
   assert.equal((await p.request("/panel?period=all")).text.includes("frente a"), false);
   // The chart: an image with a name and a description, and the same numbers as a table.

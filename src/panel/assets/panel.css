@@ -489,7 +489,6 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .dash-pair > .card { align-content: start; }
 .overview { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 600; }
 .overview a { display: inline-flex; align-items: center; min-height: 44px; }
-.compare-note { margin-bottom: -4px; }
 /* The tiles: four, two or one in a row, so eight never leave one alone. */
 .stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @container page (inline-size < 60rem) { .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

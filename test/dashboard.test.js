@@ -146,7 +146,9 @@ test("dashboard: the page has the period in its header, the overview, the funnel
   const home = (await p.request("/panel?period=7")).text;
   assert.match(home, /<div class="topbar"><h1>Resumen<\/h1><div class="topbar-actions"><nav class="tabs periods"/);
   assert.match(home, /<a href="\/panel\/contacts">1 contacto<\/a>.*<a href="\/panel\/automations">1 automatización activa<\/a>.*<a href="\/panel\/inbox\?filter=window">1 conversación para responder ahora<\/a>/);
-  assert.ok(home.includes("Cada cifra se compara con los 7 días anteriores."));
+  // Each tile says its own comparison, so no line above the grid says it again.
+  assert.equal(home.includes("Cada cifra se compara"), false);
+  assert.ok(home.includes("los 7 días anteriores</span>"));
   assert.equal([...home.matchAll(/<div class="stat /g)].length, 8);
   // Each day: one focusable column with its words, and the numbers it shows on hover or focus.
   const days = [...home.matchAll(/<g class="chart-day" tabindex="0" role="img" aria-label="([^"]+)">/g)].map((m) => m[1]);
@@ -155,7 +157,7 @@ test("dashboard: the page has the period in its header, the overview, the funnel
   assert.match(home, /<text class="chart-tip-text chart-tip-day"[^>]*>[^<]+<\/text><text class="chart-tip-text"[^>]*>Recibidos: 2<\/text><text class="chart-tip-text"[^>]*>Enviados: 1<\/text>/);
   assert.match(home, /Recibidos <strong>2<\/strong>/);
   // The funnel and what started them.
-  assert.ok(home.includes("Qué hicieron con tus mensajes automáticos") && home.includes("de las 1 que recibieron un enlace contado"));
+  assert.ok(home.includes("Tras el mensaje automático") && home.includes("de las 1 que recibieron un enlace contado"));
   assert.match(home, /<h2 id="h-triggers"[^>]*>.*Qué las hizo saltar/);
   assert.equal(/ style=/.test(home), false);
   // The window filter lists the one waiting.

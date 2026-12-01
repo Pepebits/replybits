@@ -54,7 +54,7 @@ test("contacts: the list searches by username, filters by tag and by automation,
   // A tag or automation that does not exist is no filter.
   assert.match((await p.request("/panel/contacts?tag=999&rule=abc")).text, /31 contactos/);
   // The page says what is kept and for how long.
-  assert.match(first, /Un contacto se borra cuando no le queda ningún mensaje, y sus mensajes se guardan 30 días/);
+  assert.match(first, /Sus mensajes se guardan 30 días, y el contacto se borra cuando no le queda ninguno/);
 });
 
 test("contacts: tags from the contact page and the conversation, with their limits and their chips", async (t) => {
