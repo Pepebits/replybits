@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-01
+
+### Fixed
+- **A reply's status follows by itself.** Queued, sent, failed and seen changed a message without
+  marking it as changed, so the live updates never told the open page: it stayed "En cola" until a
+  reload. Every status change, read receipt and echo now marks the message, with a mark that only
+  moves forward (Meta's timestamps may be older than the last change here).
+- **New messages arrive live behind a proxy that holds the stream back.** A stream that opened but
+  never brought anything (a proxy that buffers or compresses it) looked healthy to the page forever.
+  The stream now opens with a "ready" event and a 2 KB padding comment, sends a "ping" event every
+  15 seconds and asks not to be compressed (`Cache-Control: no-transform`, `Content-Type:
+  text/event-stream`). The page gives up a stream with no "ready" within 10 seconds, or silent for
+  two pings, asks every 5 seconds instead, and tries the stream again later.
+- **After a reply the conversation opens at its newest message, with the text box focused.** The
+  "queued" notice used to send it to the oldest message (UX-1). On a phone the newest message now
+  lands just above the composer, not at the top of the screen.
+- An echo stored before the answer to the send is taken out of the open pages, not shown twice.
+
+### Changed
+- **Sending without leaving the page.** With the page's script a reply is sent in the background: it
+  shows at once as "Enviando…", the box empties and keeps the focus, and its status follows live. A
+  refusal puts the text back with the reason. When no answer comes, the message says it is not known
+  whether it was queued, and offers no "send again". Ctrl+Enter (⌘+Enter) sends; Enter is a new
+  line. Without the script the form works as before.
+- **Scrolling.** The thread follows new messages while you are at the bottom; scrolled up, it stays
+  put and a "N mensajes nuevos ↓" button takes you down. Older messages added above, or a message
+  redrawn taller, never move what is in sight.
+- A conversation opens with its newest 100 messages (it showed 200 and dropped the rest).
+
+### Added
+- "Ver mensajes anteriores" loads the older messages above, 50 at a time, also on reaching the top;
+  without the script it opens them as a page.
+- A "Nuevos" line where the unread messages start when a conversation is opened.
+- "Volver a enviar" on a reply that failed for good (Meta refused it), never on one that may have
+  gone out. It puts the same message back in the queue, and works without the script.
+- "Reconectando…" shows only while neither the live stream nor the asking works.
+- The time left to reply counts down as time passes, and the composer switches off when the window
+  closes.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added
@@ -197,6 +236,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.2.1]: https://github.com/Pepebits/replybits/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Pepebits/replybits/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Pepebits/replybits/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/Pepebits/replybits/compare/v1.1.0...v1.1.1
