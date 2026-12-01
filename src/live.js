@@ -6,11 +6,17 @@
 //   event: message        data: {"id":<message>,"conversation":<contact>}   a new or changed message
 //   event: conversations  data: {}                                          the list of conversations changed
 //   event: unread         data: {"count":<n>}                               the menu's number, for that tab
-// A stream opens with `retry:` and an event "state" ({ latest, changed, unread }), so a tab that comes back catches up.
-// A comment line every HEARTBEAT_MS keeps proxies from closing it. Reading the stream never keeps a session alive, and
-// the stream ends as soon as its session does.
+//   event: ping           data: {}                                          every HEARTBEAT_MS, the stream is alive
+// A stream opens with `retry:`, an event "ready" ({ heartbeat }) and an event "state" ({ latest, changed, unread }), so
+// a tab that comes back catches up, then a comment of PADDING bytes: a proxy that holds the first kilobytes of a
+// response lets them through at once. The page counts on "ready" and the pings: a stream that opened but brings
+// neither (a proxy that keeps it all, or compresses it and waits) is given up for asking now and then (panel.js).
+// "ping" is an event, not a comment, because a page never sees a comment; it also keeps proxies from closing the
+// stream (Cloudflare closes one idle for 100 seconds). Reading the stream never keeps a session alive, and the stream
+// ends as soon as its session does.
 
-export const HEARTBEAT_MS = 25_000;
+export const HEARTBEAT_MS = 15_000;
+export const PADDING = 2048;
 export const RETRY_MS = 5_000;
 // Streams one user may have open at once (one per visible tab), and in all.
 export const PER_USER = 5;
@@ -70,7 +76,9 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
       log("live", { level: "warn", decision: "reject", reason: mine.length >= PER_USER ? "per_user" : "total" });
       return 429;
     }
-    res.writeHead(200, { ...headers, "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+    // no-transform: neither Cloudflare nor Caddy (encode) may compress it, which would hold the events back.
+    // X-Accel-Buffering: nginx passes it on as it comes.
+    res.writeHead(200, { ...headers, "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
     req.socket?.setNoDelay?.(true);
     const s = { req, res, idHash: session.idHash, userId: session.userId, open: Number.isInteger(open) && open > 0 ? open : null, blocked: false, missed: false, beat: null };
     streams.add(s);
@@ -83,10 +91,12 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
     });
     res.on("close", () => close(s));
     req.on("close", () => close(s));
-    s.beat = setInterval(() => (alive(s.idHash) ? write(s, ": keep-alive\n\n") : close(s)), HEARTBEAT_MS);
+    s.beat = setInterval(() => (alive(s.idHash) ? write(s, frame("ping", {})) : close(s)), HEARTBEAT_MS);
     s.beat.unref?.();
     write(s, `retry: ${RETRY_MS}\n\n`);
+    write(s, frame("ready", { heartbeat: HEARTBEAT_MS }));
     sendState(s);
+    write(s, `:${" ".repeat(PADDING)}\n\n`);
     start();
     return null;
   }

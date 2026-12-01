@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { ACCOUNT } from "./helpers.js";
 import { panel } from "./panel-helper.js";
-import { PER_USER } from "../src/live.js";
+import { HEARTBEAT_MS, PER_USER } from "../src/live.js";
 import { IDLE_MS } from "../src/panel/auth.js";
 import { convoItem, convoView, esc } from "../src/panel/views.js";
 import { withRequest } from "../src/panel/strings/index.js";
@@ -73,13 +73,14 @@ test("live: the stream's headers, its first lines, and it never keeps the sessio
   const s = await stream(p);
   t.after(s.close);
   assert.equal(s.res.status, 200);
-  assert.equal(s.res.headers.get("content-type"), "text/event-stream; charset=utf-8");
-  assert.equal(s.res.headers.get("cache-control"), "no-store");
+  assert.equal(s.res.headers.get("content-type"), "text/event-stream");
+  assert.equal(s.res.headers.get("cache-control"), "no-store, no-transform");
   assert.equal(s.res.headers.get("x-accel-buffering"), "no");
   assert.match(s.res.headers.get("content-security-policy"), /default-src 'none'/);
   await s.until((x) => x.events.some((e) => e.event === "state"));
   assert.match(s.text, /^retry: \d+\n\n/);
-  assert.deepEqual(Object.keys(s.events[0].data).sort(), ["changed", "latest", "unread"]);
+  assert.deepEqual(s.events[0], { event: "ready", data: { heartbeat: HEARTBEAT_MS }, raw: s.events[0].raw });
+  assert.deepEqual(Object.keys(s.events.find((e) => e.event === "state").data).sort(), ["changed", "latest", "unread"]);
   assert.equal(seen(), before, "the stream does not count as using the session");
   // Nor do the JSON endpoints the page asks next.
   assert.equal((await p.request("/panel/inbox/rows")).status, 200);
@@ -135,8 +136,8 @@ test("live: the menu's number leaves out the conversation open and in sight, in 
   t.after(elsewhere.close);
   await open.until((x) => x.events.some((e) => e.event === "state"));
   await elsewhere.until((x) => x.events.some((e) => e.event === "state"));
-  assert.equal(open.events[0].data.unread, 1);
-  assert.equal(elsewhere.events[0].data.unread, 2);
+  assert.equal(open.events.find((e) => e.event === "state").data.unread, 1);
+  assert.equal(elsewhere.events.find((e) => e.event === "state").data.unread, 2);
   ingest(p.app, dm("a-2", "otra vez", at + 1000));
   p.app.live.check();
   await open.until((x) => x.events.some((e) => e.event === "unread"));
@@ -264,7 +265,7 @@ test("live: the script builds a conversation of the list with the same markup th
   assert.deepEqual([...read].sort(), [...sent].sort());
 });
 
-// Where EventSource does not exist, the inbox page asks /inbox/state every 20 seconds, as before.
+// Where EventSource does not exist, the inbox page asks /inbox/state every 5 seconds.
 test("live: without EventSource the inbox goes back to asking now and then", async () => {
   const source = readFileSync(new URL("../src/panel/assets/panel.js", import.meta.url), "utf8");
   const asked = [];
@@ -307,5 +308,5 @@ test("live: without EventSource the inbox goes back to asking now and then", asy
   runInNewContext(source, context);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(asked, ["/panel/inbox/state?open=7"]);
-  assert.deepEqual(intervals, [20_000]);
+  assert.deepEqual(intervals, [5000]);
 });

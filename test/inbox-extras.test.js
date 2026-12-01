@@ -288,7 +288,7 @@ test("live: the messages after the last one, as JSON, for a session only, withou
   assert.equal(body.more, false);
   assert.equal(body.messages.length, 1);
   const v = body.messages[0];
-  assert.deepEqual(Object.keys(v).sort(), ["avatar", "body", "by", "deleted", "edited", "error", "id", "note", "reaction", "side", "status", "time", "who"]);
+  assert.deepEqual(Object.keys(v).sort(), ["avatar", "body", "by", "deleted", "edited", "error", "id", "note", "reaction", "retry", "side", "status", "time", "who"]);
   assert.equal(v.body, hostile);
   assert.equal(v.side, "in");
   // Reading it marks nothing read and changes nothing.
@@ -301,9 +301,11 @@ test("live: the messages after the last one, as JSON, for a session only, withou
   const many = JSON.parse((await p.request(`/panel/inbox/${c.id}/messages?after=${first}`)).text);
   assert.equal(many.messages.length, 50);
   assert.equal(many.more, true);
-  // The state the script asks for: unread for the menu, and the last change for edits and reactions.
+  // The state the script asks for: unread for the menu, the last change for statuses, edits and reactions, and a
+  // mark of the list (counts only).
   const state = JSON.parse((await p.request("/panel/inbox/state")).text);
-  assert.deepEqual(Object.keys(state).sort(), ["changed", "latest", "unread"]);
+  assert.deepEqual(Object.keys(state).sort(), ["changed", "latest", "list", "unread"]);
+  assert.match(state.list, /^[\d:]+$/);
 });
 
 test("live: editors may read it, and the thread page carries what the script needs", async (t) => {

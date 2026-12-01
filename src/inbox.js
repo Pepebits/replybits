@@ -23,6 +23,10 @@ export const FIELDS_COMMENTS = "comments";
 // from the Instagram app; without them a reply typed in the app does not show in the inbox.
 export const APP_FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
 export const APP_FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+// A reply typed in the panel that failed for good may be sent again by its user, unless its error says it may have
+// gone out (processor.js: MAY_HAVE_BEEN_SENT) or there is nobody to send it to any more.
+export const RETRY_UNSAFE = ["may_have_been_sent", "contact deleted", "account removed"];
+export const retryable = (m) => Boolean(m) && m.direction === "out" && m.source === "manual" && m.status === "failed" && !m.claimed_at && !RETRY_UNSAFE.includes(m.error ?? "");
 // The setting that holds when the last messaging event arrived (see heard()).
 export const WEBHOOK_SEEN = "inbox_webhook_at";
 

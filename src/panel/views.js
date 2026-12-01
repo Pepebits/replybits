@@ -7,7 +7,7 @@ import { pageWindow } from "./paging.js";
 import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, PEOPLE_DAYS, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
-import { FIELDS, FIELDS_MESSAGES } from "../inbox.js";
+import { FIELDS, FIELDS_MESSAGES, retryable } from "../inbox.js";
 import { TRIGGERS } from "../rules.js";
 import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
@@ -1453,6 +1453,8 @@ export function messageView(m, c, me) {
     time: { iso: at.toISOString(), text: `${timeFmt().format(at)} UTC` },
     status,
     error: m.status === "failed" && m.error ? (Object.hasOwn(i.errors, m.error) ? i.errors[m.error] : m.error) : null,
+    // A reply of the panel that failed for good and may be sent again: the words of its button (see retryable).
+    retry: retryable(m) ? i.chat.retry : null,
   };
 }
 // The markup of one message, from its view. The page's script builds the same, node by node (see panel.js).
@@ -1464,20 +1466,35 @@ ${v.avatar ? html`<span class="msg-avatar" aria-hidden="true">${v.avatar}</span>
 <p class="msg-who">${v.side === "out" ? icon(v.by === "automation" ? "rules" : "send", 16) : ""}<span>${v.who}</span></p>
 <p class="bubble${v.note ? " bubble-note" : ""}">${v.body}</p>
 ${v.reaction ? html`<p class="msg-reaction">${v.reaction}</p>` : ""}
-<p class="msg-meta"><time datetime="${v.time.iso}" data-fmt="time">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}</p>
+<p class="msg-meta"><time datetime="${v.time.iso}" data-fmt="time">${v.time.text}</time>${v.edited ? html` <span class="msg-edited">${v.edited}</span>` : ""}${v.status ? html` <span class="badge badge-${v.status.kind}">${v.status.label}</span>` : ""}${v.error ? html` <span class="err">${v.error}</span>` : ""}${v.retry ? html` <button class="btn msg-retry" type="submit" form="retry-form" name="message" value="${v.id}">${v.retry}</button>` : ""}</p>
 </div>
 </li>`;
 // Messages further apart than this start a new run, with their author's name and initial again.
 const RUN_MS = 10 * 60_000;
 // The line between two days of a conversation. In UTC here; the page's script redraws it in the reader's time zone.
 const dayItem = (iso) => html`<li class="thread-day"><time datetime="${iso.slice(0, 10)}" data-fmt="day">${dayFmt().format(new Date(iso))}</time></li>`;
-// A conversation's messages, with the line between days and the runs of one author.
-function threadItems(views, latestId) {
+// Where a conversation opened with something unread starts: a line before the first message not read yet.
+const unreadItem = () => html`<li class="thread-new" id="thread-new"><span>${t.inbox.chat.unread}</span></li>`;
+// The first of the last `n` messages the person wrote, among these: where the unread ones start. null when none.
+const firstUnread = (views, n) => {
+  if (!(n > 0)) return null;
+  let seen = 0;
+  let id = null;
+  for (let k = views.length - 1; k >= 0 && seen < n; k--) {
+    if (views[k].side !== "in") continue;
+    seen++;
+    id = views[k].id;
+  }
+  return id;
+};
+// A conversation's messages, with the line between days and the runs of one author. `freshId`: the first unread one.
+function threadItems(views, latestId, freshId = null) {
   const out = [];
   let prev = null;
   for (const v of views) {
     const day = v.time.iso.slice(0, 10);
     const at = Date.parse(v.time.iso);
+    if (v.id === freshId) out.push(unreadItem());
     if (day !== prev?.day) out.push(dayItem(v.time.iso));
     const cont = Boolean(prev) && day === prev.day && v.side === prev.side && v.who === prev.who && at - prev.at < RUN_MS;
     out.push(messageItem(v, { latest: v.id === latestId, cont }));
@@ -1494,8 +1511,8 @@ const left = (ms) => {
 // `refused`: when and why Meta refused the 7-day replies, when it did.
 function windowNote(c, w, { humanAgent, refused }) {
   const i = t.inbox;
-  if (w.kind === "standard") return fill(i.windowOpen, { left: left(w.left) });
-  if (w.kind === "human_agent") return fill(i.windowHuman, { left: left(w.left) });
+  if (w.kind === "standard") return html`<span data-window-text>${fill(i.windowOpen, { left: left(w.left) })}</span>`;
+  if (w.kind === "human_agent") return html`<span data-window-text>${fill(i.windowHuman, { left: left(w.left) })}</span>`;
   if (w.kind === "never") return i.windowNever;
   if (w.age > 7 * 24 * 60 * 60_000) return i.windowClosed7;
   if (refused) return html`${i.windowClosed} ${raw(fill(esc(i.windowRefused), { when: when(refused.at), error: esc(refused.error) }))}`;
@@ -1586,6 +1603,7 @@ export function inboxPage({ csrf, dryRun, me = null, pushKey = null, pushMine = 
     flash,
     error,
     body: html`${liveNotice(latest, changed)}
+<p class="notice notice-warn live-down" data-live-down="${i.chat.reconnecting}" role="status" hidden></p>
 ${pushKey ? html`<div class="notice push-offer" data-push data-offer data-key="${pushKey}" data-mine="${pushMine.join(" ")}" data-sw="${BASE}/sw.js" data-csrf="${csrf}" data-failed="${t.push.failed}" hidden>
 <p>${t.push.offer}</p>
 <p class="push-actions"><button type="button" class="btn btn-primary" data-push-on>${btnContent(t.push.offerYes, "bell")}</button><button type="button" class="btn" data-push-later>${t.push.offerNo}</button><a class="btn" href="${BASE}/account#notifications">${t.push.offerMore}</a></p>
@@ -1615,7 +1633,9 @@ ${pager({ label: i.pages, page: n, pages, total, per, href })}`
   });
 }
 
-export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, account, list = [], last = new Map(), window: w = { kind: "never", left: 0 }, humanAgent = false, refused = null, draft = "", errors = {}, latest = 0, changed = 0, tags = [], allTags = [], flash = null, error = null }) {
+// `older`: there are messages before these. `earlier`: these are the older part of the thread (a page without the
+// script), not its newest. `fresh`: how many messages were unread when it was opened. `focus`: back from sending.
+export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, messages, older = false, earlier = false, fresh = 0, focus = false, account, list = [], last = new Map(), window: w = { kind: "never", left: 0 }, humanAgent = false, refused = null, draft = "", errors = {}, latest = 0, changed = 0, tags = [], allTags = [], flash = null, error = null }) {
   const i = t.inbox;
   const admin = me?.role === "admin";
   const del = asks.deleteContact(c);
@@ -1623,23 +1643,30 @@ export function threadPage({ csrf, dryRun, me = null, unread = 0, contact: c, me
   const toggle = c.closed
     ? html`<form method="post" action="${BASE}/inbox/${c.id}/reopen">${csrfField(csrf)}<button type="submit" class="btn">${i.reopen}</button></form>`
     : html`<form method="post" action="${BASE}/inbox/${c.id}/close">${csrfField(csrf)}<button type="submit" class="btn">${i.close}</button></form>`;
-  // The page opens at the newest message, unless it has something to say at the top.
-  const newest = !flash && !error ? messages.at(-1)?.id : null;
+  // The page opens at the newest message (after a reply too), unless it has an error to say at the top.
+  const newest = !error || errors.text ? messages.at(-1)?.id : null;
   const lastId = messages.reduce((n, m) => Math.max(n, m.id), 0);
+  const views = messages.map((m) => messageView(m, c, me));
+  // What the page's script needs to keep the composer's window current as time passes: how long ago the person wrote,
+  // whether the 7 days apply, and the words.
+  const windowData = open
+    ? html` data-age="${Math.max(0, Number(w.age) || 0)}" data-human="${humanAgent ? "1" : ""}" data-open="${i.windowOpen}" data-human-text="${i.windowHuman}" data-closed="${humanAgent ? i.windowClosed7 : `${i.windowClosed} ${i.windowOff}`}" data-days="${i.days}" data-hours="${i.hours}" data-minutes="${i.minutes}"`
+    : "";
   // The composer, at the foot of the conversation: the window it can write in beside its label, the text, the button.
   // Line breaks and spaces are kept as typed. On a phone it stays in sight at the bottom while the window is open.
-  const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="chat-compose${open ? " chat-compose-open" : ""}" aria-labelledby="h-reply">
+  // With the script it is sent in the background (data-chat: the words it shows while doing it).
+  const composer = html`<form method="post" action="${BASE}/inbox/${c.id}/reply" class="chat-compose${open ? " chat-compose-open" : ""}" aria-labelledby="h-reply" data-chat data-you="${i.who.you}" data-sending="${i.chat.sending}" data-unknown="${i.chat.unknown}" data-failed="${i.chat.failed}" data-announce-sent="${i.chat.announceSent}" data-announce-failed="${i.chat.announceFailed}">
 ${csrfField(csrf)}
 <div class="compose-head">
 <label for="reply-text" id="h-reply" class="with-icon">${titled("edit", i.reply)}</label>
-<p id="window-note" class="${open ? "compose-window" : "notice notice-warn"}">${open ? icon("history", 16) : ""}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
+<p id="window-note" class="${open ? "compose-window" : "notice notice-warn"}"${windowData}>${open ? icon("history", 16) : ""}${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</p>
 </div>
 ${dryRun || c.simulated ? html`<p class="hint">${c.simulated ? i.simulatedReply : i.dryRunReply}</p>` : ""}
 <div class="compose-row">
-<textarea id="reply-text" name="text" rows="3" maxlength="1000" required data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}>${draft}</textarea>
+<textarea id="reply-text" name="text" rows="3" maxlength="1000" required data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
 <button type="submit" class="btn btn-primary compose-send"${attr("disabled", !open)}>${btnContent(i.send, "send")}</button>
 </div>
-<p class="compose-foot"><output id="reply-count" for="reply-text" class="hint"></output> <span id="reply-hint" class="hint">${i.textHint}</span></p>
+<p class="compose-foot"><output id="reply-count" for="reply-text" class="hint"></output> <span id="reply-hint" class="hint">${i.textHint}</span> <span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
 ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` : ""}
 </form>`;
   return page({
@@ -1660,11 +1687,20 @@ ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` :
 <section class="card chat" aria-labelledby="h-thread">
 <h2 id="h-thread" class="chat-head"><span class="msg-avatar" aria-hidden="true">${initial(c)}</span><span class="chat-title"><span class="chat-name">${contactName(c)}</span><span class="chat-sub">${i.account}: ${account ? accountName(account) : c.account_id}</span></span>${c.closed ? html` ${badge("off", i.closedBadge)}` : ""}${c.simulated ? html` ${badge("dry_run", i.simulatedBadge)}` : ""}</h2>
 <div class="chat-scroll" tabindex="0" role="region" aria-label="${i.messages}">
+${older ? html`<p class="thread-older"><a class="btn" href="${BASE}/inbox/${c.id}?before=${messages[0].id}" data-older="${BASE}/inbox/${c.id}/messages" data-failed="${i.chat.olderFailed}">${i.chat.older}</a></p>` : ""}
 <p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
-<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(messages.map((m) => messageView(m, c, me)), newest)}</ol>
+${
+  earlier
+    ? html`<ol class="thread" data-convo="${c.id}">${threadItems(views, newest)}</ol>
+<p class="thread-older"><a class="btn" href="${BASE}/inbox/${c.id}">${i.chat.newest}</a></p>`
+    : html`<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-changed="${changed}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(views, newest, firstUnread(views, fresh))}</ol>
+<button type="button" class="btn chat-new" data-one="${i.chat.newOne}" data-many="${i.chat.newMany}" hidden><span></span> <span aria-hidden="true">↓</span></button>`
+}
 </div>
 <template id="msg-icons">${icon("rules", 16)}${icon("send", 16)}</template>
 <p id="thread-announce" class="sr-only" aria-live="polite"></p>
+<p class="notice notice-warn live-down" data-live-down="${i.chat.reconnecting}" role="status" hidden></p>
+<form id="retry-form" method="post" action="${BASE}/inbox/${c.id}/retry" hidden>${csrfField(csrf)}</form>
 ${composer}
 </section>
 <section class="card" aria-labelledby="h-contact">
