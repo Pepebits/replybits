@@ -233,3 +233,42 @@ test("contacts: a contact with no messages left goes with its tags; tagged ones 
   s2.prune({ now, days: 30, conversationDays: 30, taggedDays: 5000 });
   assert.equal(s2.contact(c.id), null);
 });
+
+test("contacts: deleting a person leaves nothing that names them: comments, links, people counted, notifications, the queue", async (t) => {
+  const { makeApp, commentPayload, stubFetch, ACCOUNT: A } = await import("./helpers.js");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = mkdtempSync(join(tmpdir(), "rb-forget-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, "replybits.sqlite");
+  const who = "6000000000000077";
+  // Meta answers with the person's id, as it does in production (the comment's sender is the message's).
+  const fetch = stubFetch([new Response(JSON.stringify({ recipient_id: who, message_id: "mid-1" }), { status: 200, headers: { "Content-Type": "application/json" } })]);
+  const app = makeApp({ dbPath, fetch, rules: { rules: [{ name: "demo", keywords: ["DEMO"], media_id: "all", dm_text: "Hola https://example.test/demo", track_clicks: true }] }, env: { notifyWebhookUrl: "https://hooks.example.test/in", notifyWebhookSecret: "a-shared-secret-0123456789" } });
+  app.processor.ingest(commentPayload({ id: "c-1", text: "DEMO quiero", userId: who, username: "borrame" }));
+  await app.processor.tick();
+  app.config.hourlyBudget = 1;
+  app.processor.ingest(commentPayload({ id: "c-2", text: "DEMO otra vez", userId: who, username: "borrame" }));
+  app.inbox.ingest({ object: "instagram", entry: [{ id: A, time: 1, messaging: [{ sender: { id: who }, recipient: { id: A }, timestamp: app.clock.t, message: { mid: "m-1", text: "hola soy borrame" } }] }] });
+  const c = app.store.contactByUser(A, who);
+  assert.ok(app.store.pendingNotifications() > 0);
+  assert.ok(app.store.deleteContact(c.id));
+  const rows = app.store.search({ since: 0 }, 50).rows;
+  assert.deepEqual(rows.map((r) => [r.comment_id, r.status, r.username, r.text]).sort(), [["c-1", "sent", null, null], ["c-2", "failed", null, null]]);
+  assert.ok(rows.every((r) => r.user_id.startsWith("deleted:")));
+  assert.equal(app.store.pendingNotifications(), 0);
+  // The same comment delivered again is still known, and never answered twice.
+  app.processor.ingest(commentPayload({ id: "c-1", text: "DEMO", userId: who }));
+  app.store.close();
+  // No table of the file has their id, their name or what they wrote; their people rows are gone with their hash.
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+    for (const row of db.prepare(`SELECT * FROM "${name}"`).all()) {
+      const text = JSON.stringify(row);
+      for (const needle of [who, "borrame", "quiero"]) assert.equal(text.includes(needle), false, `${name}: ${text}`);
+    }
+  }
+  db.close();
+});
