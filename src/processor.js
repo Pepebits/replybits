@@ -135,7 +135,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const rules = getRules();
     for (const row of rows) {
       const rule = (row.rule_id ? rules.find((r) => r.id === row.rule_id) : null) ?? rules.find((r) => r.id == null && r.name === row.rule);
-      if (!rule || rule.trigger !== "comment" || !rule.keywords.some((k) => matchesKeyword(k, c.text))) continue;
+      if (!rule || rule.trigger !== "comment" || !rule.keywords.some((k) => matchesKeyword(k, c.text, rule.plurals))) continue;
       if (store.manualReplySince(c.accountId, c.userId, now() - DAY)) {
         log("message_trigger", { ...base, rule: rule.name, decision: "skip", reason: "manual_conversation" });
         return false;
@@ -255,7 +255,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   function bindNext(c) {
     // A live video is never "the next post": only an ordinary comment binds one.
     if (!c.mediaId || (c.trigger ?? "comment") !== "comment") return;
-    const waiting = getRules().filter((r) => r.mediaMode === "next" && r.trigger === "comment" && r.id != null && (r.accountId == null || r.accountId === c.accountId) && !r.nextKnown.includes(c.mediaId) && r.keywords.some((k) => matchesKeyword(k, c.text)));
+    const waiting = getRules().filter((r) => r.mediaMode === "next" && r.trigger === "comment" && r.id != null && (r.accountId == null || r.accountId === c.accountId) && !r.nextKnown.includes(c.mediaId) && r.keywords.some((k) => matchesKeyword(k, c.text, r.plurals)));
     if (!waiting.length) return;
     const p = confirmNext(c, waiting.map((r) => r.id))
       .catch((err) => log("rule_bound", { level: "error", account_id: c.accountId, media_id: c.mediaId, decision: "skip", reason: "error", error: String(err.message ?? err) }))

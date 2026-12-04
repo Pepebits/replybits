@@ -1084,7 +1084,7 @@ export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: p
   };
   const filtered = ["q", "trigger", "account", "state"].some((k) => filters[k]);
   const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
-  const words = (r) => (NO_KEYWORDS.includes(r.trigger) ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : r.keywords.map((k) => html`<span class="chip">${k}</span>`));
+  const words = (r) => (NO_KEYWORDS.includes(r.trigger) ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : html`${r.keywords.map((k) => html`<span class="chip">${k}</span>`)}${r.plurals ? html` <span class="muted">${t.rules.pluralsShort}</span>` : ""}`);
   // A row's actions: copy and archive in the main list; restore, and delete for good (administrators), in the archive.
   const actions = (r) =>
     archive
@@ -1295,6 +1295,10 @@ const keywordsField = (rule, invalid = "", error = "") =>
 <label for="keywords">${t.rules.keywords}</label>
 <textarea id="keywords" name="keywords" rows="3"${invalid}>${rule.keywords.join("\n")}</textarea>
 <span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${error}
+</div>
+<div class="field" data-for="comment live_comment dm story_reply">
+<label class="check"><input type="checkbox" id="plurals" name="plurals" value="1" aria-describedby="plurals-hint"${attr("checked", rule.plurals)}><span>${t.rules.plurals}</span></label>
+<span id="plurals-hint" class="hint">${t.rules.pluralsHint}</span>
 </div>`;
 
 export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors = {}, isNew, figures: f = null, links = [], publicUrl = "", linkDays = 90, test = null, flash = null, posts = [], copyOf = null, steps = null, copyId = null, overLimit = {} }) {
@@ -2348,7 +2352,7 @@ function startFacts(rule, accounts, { settings, testable }) {
   const a = rule.account_id ? accounts.find((x) => x.id === rule.account_id) : null;
   const comment = rule.trigger === "comment";
   const fact = (label, value) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
-  const words = NO_KEYWORDS.includes(rule.trigger) ? r.noKeywordsMention : rule.trigger === "story_reply" && rule.any_reply ? r.anyReplyShort : rule.keywords.join(", ") || f.none;
+  const words = NO_KEYWORDS.includes(rule.trigger) ? r.noKeywordsMention : rule.trigger === "story_reply" && rule.any_reply ? r.anyReplyShort : `${rule.keywords.join(", ") || f.none}${rule.plurals && rule.keywords.length ? ` (${r.pluralsShort})` : ""}`;
   const posts = rule.media_mode === "next" ? r.mediaNext : rule.media_ids?.length ? fill(r.postsCount, { n: rule.media_ids.length }) : r.allMedia;
   return html`<dl class="flow-facts">
 ${fact(r.trigger, `${r.triggers[rule.trigger] ?? rule.trigger}${rule.first_only ? ` (${r.firstOnlyShort})` : ""}`)}
