@@ -53,7 +53,8 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   const master = loadMasterKey({ secretKey: config.secretKey, dataDir: inMemory ? null : (config.dataDir ?? null) });
   log.addSecret(master.key);
   const box = createBox(master.key);
-  const store = openStore(dbPath, { box });
+  const store = openStore(dbPath, { box, now });
+  if (store.migration) log("schema", { decision: "migrated", from: store.migration.from, to: store.migration.to, copy: store.migration.copy?.path ?? null });
   // A database sealed with another key would lose every token without a word. Better not to start.
   const check = store.getSetting("key_check");
   if (check === null) store.setSecret("key_check", "replybits");

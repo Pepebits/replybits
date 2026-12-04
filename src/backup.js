@@ -1,5 +1,5 @@
-import { existsSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // A copy of the database that can be taken while the service runs: SQLite writes a consistent snapshot of it into a
@@ -28,4 +28,23 @@ export function writeKey(path, key) {
   const to = resolve(String(path));
   writeFileSync(to, `${key}\n`, { mode: 0o600, flag: "wx" });
   return to;
+}
+
+// Before a release changes the tables of an existing database: a copy of it as it was, next to it, named after the
+// schema it goes to and the time ("replybits.pre-schema-1-2026-12-04T10-00-00Z.sqlite"). Only the newest `keep` stay.
+// Restoring one means putting it back in place of the database, with the release that wrote it.
+export function copyBeforeMigration(db, dbPath, { from, to, keep = 3, now = Date.now() }) {
+  const dir = dirname(resolve(dbPath));
+  const base = basename(dbPath).replace(/\.sqlite$/, "");
+  const stamp = new Date(now).toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-");
+  const prefix = `${base}.pre-schema-`;
+  let dest = join(dir, `${prefix}${to}-${stamp}.sqlite`);
+  for (let i = 2; existsSync(dest); i++) dest = join(dir, `${prefix}${to}-${stamp}-${i}.sqlite`);
+  db.prepare("VACUUM INTO ?").run(dest);
+  const copies = readdirSync(dir)
+    .filter((f) => f.startsWith(prefix) && f.endsWith(".sqlite"))
+    .map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.at - a.at || b.f.localeCompare(a.f));
+  for (const { f } of copies.slice(keep)) unlinkSync(join(dir, f));
+  return { path: dest, from, to };
 }

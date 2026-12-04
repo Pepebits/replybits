@@ -3,6 +3,14 @@ import { DatabaseSync } from "node:sqlite";
 import { statTrigger } from "./rules.js";
 import { MAX_TAGS, MAX_CONTACT_TAGS, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
 import { TAP_WAIT_MS, firstMessage, graphFromVariants, graphJson, isSimple, parseGraph } from "./flows.js";
+import { copyBeforeMigration } from "./backup.js";
+
+// The schema this code writes, kept in the file as PRAGMA user_version. 0 is every release before 1.5.0, which never
+// set it. Raised by one with every release that changes a table, so a release can tell a file written by a newer one.
+//   1: 1.5.0 (alerts, a token's expiry, remembered sessions)
+export const SCHEMA_VERSION = 1;
+// The copies taken before a migration, next to the database: this many, the newest.
+export const MIGRATION_COPIES = 3;
 
 // comments.status: ignored (no rule, or an account we do not know) | repeat (cooldown) | limited (the person's
 // automated messages for the day are used up) | queued | sent | dry_run | failed | expired | asked (over the hourly
@@ -460,8 +468,20 @@ const publicOf = (r) => r.publicVariants ?? (r.publicReplies ?? []).map((text) =
 const overOf = (r) => [r.trigger === "comment" || r.trigger == null ? (r.overLimit ? 1 : 0) : 0, JSON.stringify(r.trigger === "comment" || r.trigger == null ? (r.overLimitVariants ?? []) : [])];
 
 // `box` seals what must not be readable in a copy of the file: account tokens, app secrets and the secret settings.
-export function openStore(path, { box = PLAIN } = {}) {
+export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
   const db = new DatabaseSync(path);
+  // A file a newer release wrote may have tables or values this code does not know: starting on it could undo them.
+  // A file an older release wrote is copied first (next to it), then brought up to date.
+  const version = db.prepare("PRAGMA user_version").get().user_version;
+  if (version > SCHEMA_VERSION) {
+    db.close();
+    throw new Error(
+      `the database was written by a newer release of ReplyBits (schema ${version}, this release knows up to ${SCHEMA_VERSION}): start the newer release again, or restore the copy taken before that upgrade (the *.pre-schema-*.sqlite files next to the database)`,
+    );
+  }
+  const fresh = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").get();
+  const migration = !fresh && version < SCHEMA_VERSION ? { from: version, to: SCHEMA_VERSION, copy: null } : null;
+  if (migration && path !== ":memory:") migration.copy = copyBeforeMigration(db, path, { from: version, to: SCHEMA_VERSION, keep: MIGRATION_COPIES, now: now() });
   // secure_delete: what is deleted or replaced is overwritten in the file, not left in a free page.
   // temp_store: SQLite's temporary tables and sorts (VACUUM, a big ORDER BY, the CSV export) in memory, never in a temp
   // folder: the container's file system is read-only (docker-compose.yml), with /data the only place it can write.
@@ -538,6 +558,7 @@ export function openStore(path, { box = PLAIN } = {}) {
     if (path !== ":memory:") db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
   };
   if (open.length) compact();
+  if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   // A token sealed with another key reads as missing: the account shows up as needing a new login.
   const accountRow = (a) => (a ? { ...a, token: a.token ? box.tryOpen(a.token) : null } : null);
   const appRow = (a) => (a ? { ...a, app_secret: box.tryOpen(a.app_secret) ?? "", verify_token: box.tryOpen(a.verify_token) ?? "" } : null);
@@ -1899,6 +1920,9 @@ export function openStore(path, { box = PLAIN } = {}) {
     setSetting: (key, value) => q(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(key, String(value)),
     deleteSetting: (key) => q(`DELETE FROM settings WHERE key = ?`).run(key),
     compact,
+    // The schema brought up to date at this start ({ from, to, copy }), or null.
+    migration,
+    schemaVersion: () => db.prepare("PRAGMA user_version").get().user_version,
     close: () => {
       cache.clear();
       db.close();
