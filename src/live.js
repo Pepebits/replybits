@@ -7,6 +7,7 @@
 //   event: conversations  data: {}                                          the list of conversations changed
 //   event: unread         data: {"count":<n>}                               the menu's number, for that tab
 //   event: ping           data: {}                                          every HEARTBEAT_MS, the stream is alive
+//   event: replaced       data: {}                                          a newer tab of the same user took its place
 // A stream opens with `retry:`, an event "ready" ({ heartbeat }) and an event "state" ({ latest, changed, unread }), so
 // a tab that comes back catches up, then a comment of PADDING bytes: a proxy that holds the first kilobytes of a
 // response lets them through at once. The page counts on "ready" and the pings: a stream that opened but brings
@@ -18,7 +19,9 @@
 export const HEARTBEAT_MS = 15_000;
 export const PADDING = 2048;
 export const RETRY_MS = 5_000;
-// Streams one user may have open at once (one per visible tab), and in all.
+// Streams one user may have open at once (one per visible tab), and in all. A user at the limit who opens another one
+// gets it: their oldest stream is told it was replaced and closed (that tab goes on asking now and then, see panel.js).
+// Tabs that reconnect together (a laptop waking up) then never lock each other out.
 export const PER_USER = 5;
 export const MAX_STREAMS = 200;
 // Events a check sends at most; past it, the tabs are told to catch up instead.
@@ -26,6 +29,9 @@ const MAX_EVENTS = 200;
 // A stream whose reader stopped reading: past this much waiting to go out, it is closed.
 const STUCK_BYTES = 256 * 1024;
 const CHECK_MS = 1000;
+// A stream that still has not taken what it was sent after this many heartbeats in a row is a connection nobody reads
+// any more (a laptop closed, a network gone without a word): it is closed instead of waiting for TCP to notice.
+const STALLED_BEATS = 2;
 
 // `alive(idHash)`: whether a session may still read the inbox, without counting as using it. `onIncoming(rows)`: the
 // messages a check found that people wrote (for browser notifications), after they are stored.
@@ -49,7 +55,11 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
   function close(s) {
     if (!streams.delete(s)) return;
     clearInterval(s.beat);
-    if (!s.res.writableEnded) s.res.end();
+    try {
+      if (!s.res.writableEnded) s.res.end();
+    } catch {
+      s.res.destroy?.();
+    }
   }
   // Writes to one stream. A reader that keeps the stream waiting gets nothing more until it has read what it had, then
   // one "sync" event to catch up; one that never reads is closed.
@@ -60,7 +70,21 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
       if (s.res.writableLength > STUCK_BYTES) close(s);
       return;
     }
-    if (!s.res.write(text)) s.blocked = true;
+    try {
+      if (!s.res.write(text)) s.blocked = true;
+    } catch {
+      close(s);
+    }
+  }
+  // Every HEARTBEAT_MS: a ping, or the end of a stream whose session ended or whose reader is gone.
+  function beat(s) {
+    if (!alive(s.idHash)) return close(s);
+    s.stalls = s.blocked ? s.stalls + 1 : 0;
+    if (s.stalls >= STALLED_BEATS) {
+      log("live", { level: "warn", decision: "close", reason: "stalled" });
+      return close(s);
+    }
+    write(s, frame("ping", {}));
   }
   // Only to a stream whose session is still there: the stream of an ended session closes instead.
   function send(s, event, data) {
@@ -72,15 +96,23 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
   // the stream is refused (too many), or null once it is open.
   function open({ req, res, session, open = null, headers = {} }) {
     const mine = [...streams].filter((s) => s.userId === session.userId);
-    if (mine.length >= PER_USER || streams.size >= MAX_STREAMS) {
-      log("live", { level: "warn", decision: "reject", reason: mine.length >= PER_USER ? "per_user" : "total" });
+    // The oldest first: Set keeps the order streams were added in.
+    while (mine.length >= PER_USER) {
+      const oldest = mine.shift();
+      write(oldest, frame("replaced", {}));
+      close(oldest);
+      log("live", { decision: "replace", reason: "per_user" });
+    }
+    if (streams.size >= MAX_STREAMS) {
+      log("live", { level: "warn", decision: "reject", reason: "total" });
       return 429;
     }
     // no-transform: neither Cloudflare nor Caddy (encode) may compress it, which would hold the events back.
     // X-Accel-Buffering: nginx passes it on as it comes.
     res.writeHead(200, { ...headers, "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
     req.socket?.setNoDelay?.(true);
-    const s = { req, res, idHash: session.idHash, userId: session.userId, open: Number.isInteger(open) && open > 0 ? open : null, blocked: false, missed: false, beat: null };
+    req.socket?.setKeepAlive?.(true, HEARTBEAT_MS);
+    const s = { req, res, idHash: session.idHash, userId: session.userId, open: Number.isInteger(open) && open > 0 ? open : null, blocked: false, missed: false, stalls: 0, beat: null };
     streams.add(s);
     res.on("drain", () => {
       s.blocked = false;
@@ -90,8 +122,9 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
       }
     });
     res.on("close", () => close(s));
+    res.on("error", () => close(s));
     req.on("close", () => close(s));
-    s.beat = setInterval(() => (alive(s.idHash) ? write(s, frame("ping", {})) : close(s)), HEARTBEAT_MS);
+    s.beat = setInterval(() => beat(s), HEARTBEAT_MS);
     s.beat.unref?.();
     write(s, `retry: ${RETRY_MS}\n\n`);
     write(s, frame("ready", { heartbeat: HEARTBEAT_MS }));
@@ -184,5 +217,5 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
   // Whether a user has a conversation open and in sight in some tab: no browser notification for it then.
   const watching = (userId, contactId) => [...streams].some((s) => s.userId === userId && s.open === Number(contactId));
 
-  return { open, check, poke, start, stop, sweep, closeAll, watching, count: () => streams.size, setIncoming: (fn) => (onIncoming = fn), setAlive: (fn) => (alive = fn) };
+  return { open, check, poke, start, stop, sweep, closeAll, watching, beatAll: () => [...streams].forEach(beat), count: () => streams.size, countOf: (userId) => [...streams].filter((s) => s.userId === userId).length, setIncoming: (fn) => (onIncoming = fn), setAlive: (fn) => (alive = fn) };
 }
