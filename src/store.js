@@ -961,11 +961,28 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // A conversation's messages after the one with id `after`, oldest first, at most `limit`.
     messagesAfter: (contactId, after, limit = 50) => q(`SELECT * FROM messages WHERE contact_id = ? AND id > ? ORDER BY id LIMIT ?`).all(Number(contactId), Number(after), limit).map(messageRow),
     // A contact and every message and tag of theirs go together.
+    // Everything kept about the person, in one transaction: their messages, tags, runs and the contact itself, and of
+    // what the queue and the figures keep (on that account): their comments lose their text, name and error and keep
+    // only a keyed hash in place of their id (the row still tells a repeated delivery from a new comment), what was
+    // still queued for them fails as "contact deleted", their counted links and their rows among the people counted go,
+    // and so do pending notifications and test-code tries that name them. The figures keep their totals.
     deleteContact(id) {
       const gone = tx(() => {
+        const c = q(`SELECT account_id, user_id FROM contacts WHERE id = ?`).get(Number(id));
         q(`DELETE FROM messages WHERE contact_id = ?`).run(Number(id));
         q(`DELETE FROM contact_tags WHERE contact_id = ?`).run(Number(id));
         q(`DELETE FROM runs WHERE contact_id = ?`).run(Number(id));
+        if (c) {
+          const person = personOf(c.user_id);
+          const mine = `SELECT comment_id FROM comments WHERE user_id = ? AND (account_id = ? OR account_id IS NULL)`;
+          q(`DELETE FROM notifications WHERE status = 'pending' AND comment_id IN (${mine})`).run(String(c.user_id), c.account_id);
+          q(`DELETE FROM links WHERE person = ? OR comment_id IN (${mine})`).run(person, String(c.user_id), c.account_id);
+          q(`DELETE FROM daily_people WHERE person = ? AND account_id = ?`).run(person, c.account_id ?? "");
+          q(`UPDATE comments SET status = 'failed', error = 'contact deleted', retry_at = NULL WHERE status = 'queued' AND claimed_at IS NULL AND user_id = ? AND (account_id = ? OR account_id IS NULL)`).run(String(c.user_id), c.account_id);
+          q(`UPDATE comments SET user_id = ?, username = NULL, text = NULL, error = CASE WHEN error = 'contact deleted' THEN error ELSE NULL END WHERE user_id = ? AND (account_id = ? OR account_id IS NULL)`).run(`deleted:${person}`, String(c.user_id), c.account_id);
+          q(`UPDATE test_codes SET sender = NULL WHERE sender = ?`).run(String(c.user_id));
+          q(`DELETE FROM login_attempts WHERE key = ?`).run(`test:${c.account_id}:${c.user_id}`);
+        }
         return q(`DELETE FROM contacts WHERE id = ?`).run(Number(id)).changes > 0;
       });
       // secure_delete has zeroed the pages; the write-ahead log still has them until it is reset.
