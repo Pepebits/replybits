@@ -54,6 +54,9 @@ The container listens on `127.0.0.1:8787` only, and Docker keeps at most three 1
 
 ```caddy
 replybits.example.com {
+    # Compressed pages and assets, but never the live stream (it must reach the browser as it comes).
+    @compress not path /panel/events
+    encode @compress zstd gzip
     reverse_proxy 127.0.0.1:8787
 }
 ```
@@ -458,7 +461,14 @@ docker compose run --rm --no-deps -v "$PWD/replybits-2026-11-30.sqlite:/restore.
 docker compose up -d
 ```
 
-With the key in `/data/.secret_key`, a restore onto a new server needs that file back in the volume too (or its value in `REPLYBITS_SECRET_KEY`). With another key the service stops at start with "the secret key does not open this database" and changes nothing. A copy taken before an upgrade is the way back to the earlier version: the image tag in `docker-compose.yml` (`pepebits/replybits:1.2`) moves only within 1.2.x, so a new minor version is a change you make on purpose.
+With the key in `/data/.secret_key`, a restore onto a new server needs that file back in the volume too (or its value in `REPLYBITS_SECRET_KEY`). With another key the service stops at start with "the secret key does not open this database" and changes nothing. A copy taken before an upgrade is the way back to the earlier version: the image tag in `docker-compose.yml` (`pepebits/replybits:1.5`) moves only within 1.5.x, so a new minor version is a change you make on purpose.
+
+### The schema and going back
+
+Since 1.5.0 the database says which schema wrote it (`PRAGMA user_version`; 1.5.0 writes 1, every release before it left 0). On start:
+
+- **A database from an older release** is copied, as it is, next to it before anything changes (`replybits.pre-schema-1-2026-12-04T10-00-00Z.sqlite` in `/data`); only the newest three such copies are kept. The log says `schema` `migrated`, with the copy's path.
+- **A database from a newer release** is refused: the service stops at once with "the database was written by a newer release of ReplyBits (schema N, this release knows up to M)" and changes nothing. Start the newer release again, or go back with the copy taken before that upgrade: stop the service, put the copy in place of the database as in the restore above, and start the older image. Releases before 1.5.0 do not read the schema, so they cannot refuse a newer file: go back to one of them only with such a copy.
 
 ## Security notes
 
@@ -479,7 +489,7 @@ npm test                       # node:test, no dependencies to install
 docker build -t replybits .    # the image
 ```
 
-A version tag (`git tag -a v1.2.3`) runs the tests, publishes `pepebits/replybits:1.2.3`, `:1.2` and `:latest`, and announces the release. The tag's message is the release notes.
+A version tag on `main` (`git tag -a v1.2.3`) runs the tests, builds the image and starts it (it must answer `/healthz`), then publishes `pepebits/replybits:1.2.3` and `:1.2`, and `:latest` only when it is the highest version, and announces the release. The notes come from the version's section in `CHANGELOG.md`, read at the tag. Every action is pinned by its commit (the version is in a comment beside it, and Dependabot proposes updates); the announcement gets only its Telegram secrets. `test/fixtures/*.sqlite` are databases written by earlier releases, made with `scripts/migration-fixture.js`; add one for each release that changes the schema.
 
 ## License
 
