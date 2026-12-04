@@ -6,8 +6,10 @@ Someone comments a keyword on a post or reel of your professional Instagram acco
 
 ## What it does
 
-- **Keyword automations.** An automation has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not.
-- **Four triggers.** A comment with a keyword, a direct message with a keyword (optionally only someone's first message), a reply to one of your stories (with a keyword or any) or a mention in someone's story. See [Triggers](#triggers).
+- **Keyword automations.** An automation has one or more keywords, a private message and, if you want, a public reply under the comment. The keyword has to appear as a whole word, whatever the case or the accents: `demo`, `Démo!!` and `I want the DEMO` match, `demos` does not, unless the automation counts plurals.
+- **Six triggers.** A comment with a keyword, a comment with a keyword on a live video, a direct message with a keyword (optionally only someone's first message), a reply to one of your stories (with a keyword or any), a mention in someone's story, or a mention in someone's post or comment. See [Triggers](#triggers).
+- **`{username}`** in a private message, a public reply or a step's message becomes the person's `@name`, and goes cleanly when Meta did not send it.
+- **A preview beside the form**, "Así lo verá la persona": the comment, the public reply under it and the private message with its first button, as you type.
 - **Several messages per automation.** Give an automation more than one private message or public reply and one is drawn at random for each comment. A weight changes the odds: weights 3 and 1 send the first one three times out of four.
 - **Several Instagram accounts and several Meta apps** in one install. An automation applies to one account or to all of them. Each account has its own token, its own hourly budget and its own state, and remembers the Meta app it was connected through.
 - **A web panel** for several users, each with a username, a password and, when they turn it on, a code from an authenticator app: accounts, automations, a log of comments and decisions with filters, kept for the days you choose, figures over 7, 30 or 90 days or all time (see [Figures](#figures)), a simulator that runs a comment or message you type through the automations without sending anything, a code to test an automation on the real account, and the settings. In Spanish or English, light, dark or following the device, with a menu that folds to its icons.
@@ -156,7 +158,7 @@ Two kinds of values. Secrets are never logged.
 | `CONVERSATION_RETENTION_DAYS` | `30` | Days the inbox keeps messages (1–3650). See [Inbox](#inbox) |
 | `TAGGED_CONTACT_RETENTION_DAYS` | `0` | Days a contact with tags is kept after its last message, when longer than the conversations (0–730; 0 is the same). See [Contacts](#contacts) |
 | `LINK_RETENTION_DAYS` | `90` | Days a counted link keeps working (7–3650). See [Counting clicks](#counting-clicks) |
-| `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that an automation's `cooldown_days` still counts, a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
+| `LOG_RETENTION_DAYS` | `30` | Days the log keeps (1–3650). An older entry is deleted, comment text and username included. A row that an automation's `cooldown_days` still counts (or, for an automation answering once per post, one up to a year old), a queued comment, or one from the last 8 days (so a webhook Meta delivers twice is answered once) is kept without text or username, and out of the log, until nothing needs it. Lowering it in the panel deletes at once, after asking |
 | `NOTIFY_WEBHOOK_URL` | | Where to POST a notification for each private reply |
 | `NOTIFY_WEBHOOK_SECRET` | | Signs the notification. Needed with the URL |
 | `NOTIFY_TELEGRAM_BOT_TOKEN`, `NOTIFY_TELEGRAM_CHAT_ID` | | A short Telegram message for each private reply |
@@ -307,14 +309,22 @@ What is stored, and for how long: the contact row the inbox already keeps, plus 
 
 ### Triggers
 
-Each automation has one trigger, picked in its form; the fields it does not use are hidden.
+Each automation has one trigger, picked in its form. Changing it takes out what that trigger cannot have (a public reply, posts to pick, once per post, keywords) and says why in one line; the server drops the same things from a form or a rules file.
 
 | Trigger | Sets it off | Answer |
 | --- | --- | --- |
 | Comment | A comment with a keyword, on every post or on one | A private reply to the comment, and a public reply if you want |
+| Live comment | A comment with a keyword on one of your live videos (`live_comments` field) | A private reply to the comment, only while the live video lasts. No public reply |
+| Mention | Another account mentions yours in a post or a comment, not a story (`mentions` field) | In a comment: a private reply to that comment. In a post's caption there is nothing to answer: the log keeps it as such |
 | Direct message | A direct message with a keyword. **Only when the person has never written before** turns it into a welcome | An ordinary message |
 | Story reply | A reply to one of your stories, with a keyword or any reply | An ordinary message |
 | Story mention | Someone mentions the account in their story | An ordinary message |
+
+A mention's webhook names no author and no text (Meta's example has only `media_id`, and `comment_id` for a comment). ReplyBits reads the comment's author from Instagram before answering; when Instagram does not let the account read that comment, the mention stays in the log as unanswered and nothing is sent. Which mentions Meta sends, and whether it accepts a private reply to a comment on another account's post, has not been tried with a real mention yet. Instagram allows a private reply to a live comment only during the broadcast: after it, Meta refuses it and the log says so.
+
+**Keywords and plurals.** "Count plurals" (off by default) makes each word of a keyword also match its plural with `-s` or `-es`, and a keyword written in plural its singular: `demo`/`demos`, `mes`/`meses`, `voz`/`voces`, `city`/`cities`, `box`/`boxes`. Spanish and English endings only, still whole words, accent and case free. Words of one or two letters never change (`no` never matches `nos`), and irregular plurals (`man`/`men`) are not known.
+
+**The same person again.** The waiting days count one answer per person every N days, across posts. **Once per post** counts one answer per person and post instead: another post the same day is fine. Either way `PERSON_DAILY_CAP` still applies.
 
 The answer to a message, a story reply or a mention goes inside Instagram's 24-hour window, through the same queue and hourly budget; one still queued when the window closes expires. A direct message automation does not fire while somebody answered that person by hand (from **Bandeja** or the Instagram app) in the last 24 hours: they expect a person. The waiting days per person count for every trigger, and no person gets more than `PERSON_DAILY_CAP` automated messages a day from one account (Ajustes → General, 5 by default): past it the run is logged as **Daily limit** and nothing is sent, which stops two automated accounts from answering each other for ever. A run set off by a message keeps no text in the log: the message is in the inbox, sealed. The summary's "what set them off" card, the automations list (column and filter) and the simulator know every trigger. Story mentions only arrive from public accounts or from private ones that follow you.
 
@@ -363,19 +373,21 @@ Automations live in the panel. A `rules.json` is still read once on the first st
 | Field | What it is |
 | --- | --- |
 | `name` | Unique name |
-| `trigger` | Optional. `comment` (the default), `dm`, `story_reply` or `story_mention` |
+| `trigger` | Optional. `comment` (the default), `live_comment`, `dm`, `story_reply`, `story_mention` or `mention` |
 | `first_only` | Optional, `dm` only. `true`: only someone's first direct message to the account |
 | `any_reply` | Optional, `story_reply` only. `true`: any reply, without keywords |
-| `keywords` | One or more words or phrases. Not for `story_mention`, nor for `story_reply` with `any_reply` |
+| `keywords` | One or more words or phrases. Not for `story_mention` or `mention`, nor for `story_reply` with `any_reply` |
+| `plurals` | Optional. `true`: each keyword also matches its plural (and a plural its singular). Off by default |
 | `media_id` | `comment` only. The id of one post, or `"all"`. An automation for one post wins over one for all |
 | `media_ids` | `comment` only. A list of post ids, instead of `media_id` |
 | `media_mode` | Optional. `all`, `these` (the posts in `media_ids`) or `next` (the next post published) |
 | `account_id` | The id of one connected account, or `"all"`. An automation for one account wins over one for all |
-| `dm_text` | The private message, up to 1000 characters. One text, or a list of texts and `{ "text", "weight" }` to draw from |
+| `dm_text` | The private message, up to 1000 characters (`{username}` counts as 31). One text, or a list of texts and `{ "text", "weight" }` to draw from. `{username}` becomes the person's `@name` |
 | `public_reply` | Optional, `comment` only. Same shape as `dm_text` |
 | `over_limit` | Optional, `comment` only. `true`: over the hourly limit, ask in a public reply for a private message. See [Over the hourly limit](#over-the-hourly-limit) |
 | `over_limit_variants` | Optional, with `over_limit`. The public reply, same shape as `dm_text`. Without it a default text is used |
 | `cooldown_days` | Optional. One message per person and automation every N days. `0`: one per comment |
+| `once_per_post` | Optional, `comment`, `live_comment` and `mention` only. `true`: one message per person and post, instead of `cooldown_days` |
 | `enabled` | Optional. `false` switches it off |
 | `track_clicks` | Optional. `true` counts the clicks on the links of its private message. See [Counting clicks](#counting-clicks) |
 
@@ -398,7 +410,7 @@ With `NOTIFY_WEBHOOK_URL` set, each private reply (or each one a dry run would h
 }
 ```
 
-`trigger` says what set the automation off: `comment`, `dm`, `story_reply` or `story_mention`. For anything but a comment (`dm`, `story_reply`, `story_mention`), `comment` is `null`, `media_id` is `null`, `commenter` is the person who wrote and `commented_at` is when their message came in: the text of a message stays in the inbox. The Telegram message says `Trigger: dm` (or the other trigger) instead of the comment. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
+`trigger` says what set the automation off: `comment`, `live_comment`, `mention`, `dm`, `story_reply` or `story_mention`. A live comment or a mention carries its `comment` as a comment does. For `dm`, `story_reply` and `story_mention`, `comment` is `null`, `media_id` is `null`, `commenter` is the person who wrote and `commented_at` is when their message came in: the text of a message stays in the inbox. The Telegram message says `Trigger: dm` (or the other trigger) instead of the comment. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
 
 ```js
 const expected = "sha256=" + createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex");
@@ -422,7 +434,7 @@ Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes,
 
 ## Instagram's rules and limits
 
-- **Private reply:** one per comment, up to 7 days after the comment. ReplyBits lets older ones expire.
+- **Private reply:** one per comment, up to 7 days after the comment. ReplyBits lets older ones expire. On a live video, only while it lasts.
 - **Message, story reply or mention:** answered inside the 24 hours after the person's message. ReplyBits lets older ones expire.
 - **After that message** nothing else can be sent until the person answers. ReplyBits sends a single message.
 - **750 private replies per hour** and account. ReplyBits stops at `HOURLY_BUDGET` (700) and the rest wait in the queue, or get a public reply asking for a private message when their automation allows it. Meta's current pages on private replies and on replies to comments (`POST /<comment id>/replies`) give no hourly figure, so 750 is an assumption to check against the errors Meta returns.

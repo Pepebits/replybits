@@ -4,6 +4,52 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-04
+
+### Added
+- **Live comment trigger.** A keyword in a comment on one of your live videos (`live_comments` webhook field) gets a
+  private reply, never a public one, and only while the live video lasts (Meta refuses it after). The notification says
+  `trigger: "live_comment"` and carries the comment.
+- **Mention trigger.** Another account mentions yours in a post or a comment (`mentions` webhook field), apart from the
+  story mention. In a comment it gets a private reply to that comment, its author read from Instagram since the webhook
+  has none. In a post's caption there is nothing to answer: the log keeps it as "Mención en una publicación" and
+  nothing is sent. To be confirmed with a real mention.
+- **Count plurals**, per automation and off by default: each keyword also matches its plural with `-s` or `-es` (and a
+  keyword in plural its singular), Spanish and English endings only. `mes`/`meses`, `voz`/`voces`, `city`/`cities`.
+  Words of one or two letters never change. Rules file field `plurals`.
+- **`{username}`** in a private message, a public reply, the over-limit reply and every step's message: the person's
+  `@name`, or taken out with the space or comma beside it when Meta did not send it. It counts as 31 characters
+  toward the limits. The simulator fills it with a name you type or an example.
+- **Once per post**, a choice next to the waiting days: one answer per person and post, another post the same day is
+  fine, and `PERSON_DAILY_CAP` still counts. Rules file field `once_per_post`.
+- **"Así lo verá la persona"**, a preview beside the automation form and the new automation's first step: the comment,
+  the public reply under it and the private message with its first button, updated as you type. Without the page's
+  script it shows what is saved.
+- **Personal accounts.** Connecting one shows the four steps in the Instagram app to switch it to professional instead
+  of Meta's error. An account that turns personal later raises an alert with the same steps in Cuentas.
+- An alert when an automation for live comments or mentions is on and its account lacks that webhook field.
+
+### Changed
+- Changing an automation's trigger takes out what it cannot have (a public reply, posts, once per post, keywords) and
+  says why in one line, read out once. The server drops the same things from any form and from a rules file.
+- Subscribing an account or an app: when Meta refuses a field and names it, only that field is left out of the next
+  try. `live_comments` and `mentions` are tried with every set, so one refused never takes the other away.
+- Ajustes → Apps de Meta → Comprobar lists `live_comments` and `mentions` apart, under "Faltan para directos y
+  menciones". Cuentas says when an account is without one of them.
+- The Telegram notification says the trigger of a live comment or a mention as well as the comment.
+
+### Upgrade
+- The database goes to schema 2 (two columns for automations). On the first start a copy is kept next to it, as in
+  1.5.0. Every automation keeps working as before: plurals off, waiting days as they were.
+- In the Meta app, tick the two new webhook fields **`live_comments`** and **`mentions`** (App Dashboard → the
+  Instagram webhook, or **Ajustes → Apps de Meta → Configurar**, which asks for them). Then **Comprobar** in the same
+  card: with both on there is no "Faltan para directos y menciones" list. The service subscribes each account to them
+  on its next start; **Cuentas → Volver a suscribir** does it at once. Only needed for the new triggers.
+- The two fields need the comment permissions the app already has (`instagram_manage_comments`, or
+  `instagram_business_manage_comments` with Instagram login). An app with Instagram login may not offer `mentions`:
+  there Meta sends mentions inside `comments`, and the mention trigger stays quiet.
+- `docker-compose.yml` now follows `pepebits/replybits:1.6`.
+
 ## [1.5.0] - 2026-12-04
 
 ### Added
@@ -400,6 +446,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.6.0]: https://github.com/Pepebits/replybits/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Pepebits/replybits/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Pepebits/replybits/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Pepebits/replybits/compare/v1.2.0...v1.3.0
