@@ -13,7 +13,7 @@
 // No command takes or prints a password: a new PANEL_PASSWORD is the way back in (see the README).
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
-import { APP_FIELDS as FIELDS, APP_FIELDS_MESSAGES as FIELDS_MESSAGES } from "./inbox.js";
+import { configureWebhook } from "./webhooksetup.js";
 import { backup, writeKey } from "./backup.js";
 import { loadMasterKey } from "./secretbox.js";
 import { databasePath } from "./app.js";
@@ -57,21 +57,13 @@ if (cmd === "apps") {
 } else if (cmd === "set-webhook") {
   const found = pick();
   if (!config.publicUrl) fail("Missing in the environment: PUBLIC_URL");
-  const set = (fields) => meta.setAppWebhook({ appId: found.app_id, appSecret: found.app_secret, callbackUrl: `${config.publicUrl}/webhook`, verifyToken: found.verify_token, fields });
-  // Reactions and edits are newer fields: an app that refuses them still gets the rest.
-  let fields = FIELDS;
-  try {
-    try {
-      await set(FIELDS);
-    } catch (e) {
-      console.log(`Meta refused the fields ${FIELDS} (${app.log.redact(String(e.message ?? e))}); trying without reactions and edits.`);
-      fields = FIELDS_MESSAGES;
-      await set(FIELDS_MESSAGES);
-    }
-    console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (fields: ${fields})`);
-  } catch (e) {
-    fail(`Meta refused: ${app.log.redact(String(e.message ?? e))}`);
-  }
+  // The same as the button in Ajustes → Apps de Meta: every field, then without message_echoes (not every app type
+  // may have it), then without reactions and edits.
+  const out = await configureWebhook({ meta, app: found, publicUrl: config.publicUrl, redact: app.log.redact });
+  for (const r of out.ok ? out.refused : out.refused.slice(0, -1)) console.log(`Meta refused the fields ${r.fields} (${r.error}); trying fewer.`);
+  if (!out.ok) fail(`Meta refused: ${out.refused.at(-1)?.error ?? "no answer"}`);
+  store.addEvent("apps.webhook_set", { name: found.name }, null, Date.now());
+  console.log(`Webhook set for "${found.name}": ${config.publicUrl}/webhook (fields: ${out.fields})`);
 } else if (cmd === "users") {
   for (const u of store.users()) console.log(`${u.username}\t${u.role}\t${u.totp_secret ? "two-step on" : "two-step off"}${u.disabled ? "\tdisabled" : ""}`);
   if (!store.userCount()) console.log("No users yet. Set PANEL_PASSWORD and start the service.");

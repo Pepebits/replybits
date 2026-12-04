@@ -4,6 +4,8 @@ import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } 
 import { HUMAN_AGENT_MS, RETRY_UNSAFE, WEBHOOK_SEEN, replyTooLong, retryable, typedText } from "../inbox.js";
 import { PENDING_ID } from "../accounts.js";
 import { ALERT_KINDS } from "../alerts.js";
+import { NEEDED, checkWebhook, configureWebhook } from "../webhooksetup.js";
+import { hint } from "../secretbox.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
 import { THEMES, deviceLabel, convoView, messageView, quickRepliesPage, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, ruleStartPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
@@ -109,6 +111,8 @@ export const ACCESS = [
   { method: "POST", path: /^\/accounts\/connect$/, role: "admin", sample: "/accounts/connect" },
   { method: "GET", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
   { method: "POST", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
+  // An account subscribed to its webhook fields again.
+  { method: "POST", path: /^\/accounts\/[^/]+\/subscribe$/, role: "admin", sample: "/accounts/1/subscribe" },
   // Ajustes and its tabs.
   { method: "GET", path: /^\/settings$/, role: "admin", sample: "/settings" },
   { method: "GET", path: /^\/settings\/(apps|notifications|log|history)$/, role: "admin", sample: "/settings/notifications" },
@@ -121,6 +125,12 @@ export const ACCESS = [
   { method: "GET", path: /^\/settings\/apps\/\d+$/, role: "admin", sample: "/settings/apps/1" },
   { method: "POST", path: /^\/settings\/apps\/\d+$/, role: "admin", sample: "/settings/apps/1" },
   { method: "GET", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
+  // An app's webhook: checked (GET /<app>/subscriptions) and set in Meta (asked first), and its verify token for the
+  // copy button (JSON, never in a page).
+  { method: "POST", path: /^\/settings\/apps\/\d+\/webhook\/check$/, role: "admin", sample: "/settings/apps/1/webhook/check" },
+  { method: "GET", path: /^\/settings\/apps\/\d+\/webhook\/set$/, role: "admin", sample: "/settings/apps/1/webhook/set" },
+  { method: "POST", path: /^\/settings\/apps\/\d+\/webhook\/set$/, role: "admin", sample: "/settings/apps/1/webhook/set" },
+  { method: "POST", path: /^\/settings\/apps\/\d+\/verify-token$/, role: "admin", sample: "/settings/apps/1/verify-token" },
   { method: "POST", path: /^\/settings\/apps\/\d+\/delete$/, role: "admin", sample: "/settings/apps/1/delete" },
   { method: "GET", path: /^\/settings\/users$/, role: "admin", sample: "/settings/users" },
   { method: "POST", path: /^\/settings\/users$/, role: "admin", sample: "/settings/users" },
@@ -255,7 +265,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null, alerts = null }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null, alerts = null, meta = null }) {
   const auth = createAuth({ config, store, box, log, now });
   // A live stream lasts as long as its session, judged as a request would judge it.
   live?.setAlive(auth.alive);
@@ -364,6 +374,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "rules.archived": () => t.rules.archivedOk,
     "rules.restored": () => t.rules.restoredOk,
     "accounts.removed": () => t.accounts.removed,
+    "accounts.subscribed": () => t.accounts.resubscribed,
+    "apps.checked": () => t.apps.webhook.checked,
     "settings.saved": () => t.settings.saved,
     "settings.same": () => t.settings.same,
     "apps.saved": () => t.apps.saved,
@@ -406,13 +418,41 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
     "tags.no_contact": () => t.contacts.err.no_contact,
     "contacts.note_long": () => fill(t.inbox.panel.noteLong, { n: NOTE_MAX }),
-    "rules.not_archived": () => t.rules.deleteFromArchive, "rules.unwritten": () => t.rules.err.unwritten, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
+    "accounts.no_token": () => t.accounts.noToken, "accounts.subscribe_failed": () => t.accounts.resubscribeFailed, "rules.not_archived": () => t.rules.deleteFromArchive, "rules.unwritten": () => t.rules.err.unwritten, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
   const links = () => apps.list().map((a) => ({ name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
   const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
-  const appRows = () => apps.list().map((a) => ({ id: a.id, name: a.name, appId: a.app_id, loginConfigId: a.login_config_id ?? "", accounts: apps.accountsOf(a.id) }));
+  // A path segment as it was typed, or null when it is not valid percent-encoding (a 404, never a 500).
+  const safeDecode = (v) => {
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      return null;
+    }
+  };
+  // The last check of an app's webhook, as Ajustes keeps it.
+  const lastCheck = (id) => {
+    try {
+      return JSON.parse(store.getSetting(`webhook_check:${id}`) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  const appRows = () =>
+    apps.list().map((a) => ({
+      id: a.id,
+      name: a.name,
+      appId: a.app_id,
+      loginConfigId: a.login_config_id ?? "",
+      accounts: apps.accountsOf(a.id),
+      verifyHint: a.verify_token ? hint(a.verify_token) : null,
+      verifiedAt: Number(store.getSetting(`webhook_verified:${a.id}`) ?? 0) || null,
+      lastDelivery: Number(store.getSetting(`webhook_at:${a.id}`) ?? 0) || null,
+      check: lastCheck(a.id),
+      needed: NEEDED,
+    }));
   // When and why Meta refused the replies tagged human agent, while that is why they are off. null otherwise.
   const humanAgentRefused = () => {
     if (config.humanAgent) return null;
@@ -819,7 +859,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       );
     }
 
-    if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url) });
+    if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url), error: errorOf(url) });
     if (path === "/accounts/connect" && form) {
       const pasted = String(form.get("callback") ?? "");
       const parsed = connector.fromPastedUrl(pasted);
@@ -830,12 +870,22 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const problems = [out.unsubscribed.length ? fill(t.accounts.subscribeFailed, { names: names(out.unsubscribed) }) : "", out.partial?.length ? fill(t.accounts.messagesNotSubscribed, { names: names(out.partial) }) : ""].filter(Boolean);
       return showAccounts(res, session, { flash: fill(t.accounts.connectedOk, { names: names(out.accounts) }), error: problems.join(" ") || null });
     }
+    if ((m = path.match(/^\/accounts\/([^/]+)\/subscribe$/)) && form) {
+      const account = accounts.get(safeDecode(m[1]) ?? "");
+      if (!account) return notFound(res);
+      if (!account.token) return redirect(res, `${BASE}/accounts?e=accounts.no_token`);
+      const ok = await inbox.subscribe(account);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      record(req, "accounts.resubscribed", { name: account.username ? `@${account.username}` : account.id });
+      alerts?.check();
+      return redirect(res, `${BASE}/accounts?${ok ? "m=accounts.subscribed" : "e=accounts.subscribe_failed"}`);
+    }
     if ((m = path.match(/^\/accounts\/([^/]+)\/delete$/)) && get) {
-      const account = accounts.get(decodeURIComponent(m[1]));
+      const account = accounts.get(safeDecode(m[1]) ?? "");
       return account ? ask(res, session, asks.removeAccount(account)) : notFound(res);
     }
     if ((m = path.match(/^\/accounts\/([^/]+)\/delete$/)) && form) {
-      const id = decodeURIComponent(m[1]);
+      const id = safeDecode(m[1]) ?? "";
       const gone = accounts.get(id);
       if (accounts.remove(id)) {
         record(req, "accounts.removed", { name: gone?.username ? `@${gone.username}` : id });
@@ -1370,6 +1420,35 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const out = apps.update(current.id, appInput(), who(req));
       if (Object.keys(out.errors).length) return page(res, 422, appFormPage({ ...shared, app: { ...current, name: form.get("name") ?? "", appId: form.get("app_id") ?? "", loginConfigId: form.get("login_config_id") ?? "" }, errors: appErrors(out.errors) }));
       return redirect(res, `${BASE}/settings/apps?m=apps.saved`);
+    }
+    // ---------- an app's webhook ----------
+    if ((m = path.match(/^\/settings\/apps\/(\d+)\/(webhook\/check|webhook\/set|verify-token)$/))) {
+      const app = apps.get(Number(m[1]));
+      if (!app) return json(req) ? sendJson(res, 404, { ok: false }) : notFound(res);
+      const back = `${BASE}/settings/apps`;
+      if (m[2] === "verify-token" && form) return sendJson(res, 200, { ok: true, value: app.verify_token }, { "Cache-Control": "no-store" });
+      if (m[2] === "webhook/set" && get) return config.publicUrl ? ask(res, session, asks.setWebhook({ id: app.id, name: app.name }, `${config.publicUrl}/webhook`)) : redirect(res, `${back}#webhook-${app.id}`);
+      if (m[2] === "webhook/check" && form) {
+        const out = await checkWebhook({ meta, app, publicUrl: config.publicUrl, redact: log.redact });
+        if (!stillAllowed(session, req.method, path)) return forbidden(res);
+        store.setSetting(`webhook_check:${app.id}`, JSON.stringify({ ...out, at: now() }));
+        log("panel", { decision: "webhook_checked", app: app.name, ok: out.ok, missing: out.missing ?? null });
+        return redirect(res, `${back}?m=apps.checked#webhook-${app.id}`);
+      }
+      if (m[2] === "webhook/set" && form) {
+        const out = await configureWebhook({ meta, app, publicUrl: config.publicUrl, redact: log.redact });
+        if (!stillAllowed(session, req.method, path)) return forbidden(res);
+        log("panel", { level: out.ok ? "info" : "warn", decision: out.ok ? "webhook_set" : "webhook_refused", app: app.name, fields: out.fields ?? null, refused: out.refused.map((r) => r.fields) });
+        if (!out.ok) {
+          store.setSetting(`webhook_check:${app.id}`, JSON.stringify({ ok: false, error: out.refused.at(-1)?.error ?? out.reason, at: now() }));
+          return showSettings(res, session, "apps", { req, error: fill(t.apps.webhook.setFailed, { error: out.refused.at(-1)?.error ?? "" }) }, 502);
+        }
+        record(req, "apps.webhook_set", { name: app.name });
+        const check = await checkWebhook({ meta, app, publicUrl: config.publicUrl, redact: log.redact });
+        store.setSetting(`webhook_check:${app.id}`, JSON.stringify({ ...check, at: now() }));
+        return showSettings(res, session, "apps", { req, flash: fill(t.apps.webhook.setOk, { fields: out.fields.split(",").join(", ") }) });
+      }
+      return notFound(res);
     }
     if ((m = path.match(/^\/settings\/apps\/(\d+)\/delete$/)) && get) {
       const current = appRows().find((a) => a.id === Number(m[1]));

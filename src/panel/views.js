@@ -436,6 +436,7 @@ export const asks = {
   discardDraft: (r) => ({ id: `discard-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/flow/discard`, back: `${BASE}/automations/${r.id}/flow`, title: t.flows.discardAsk, body: t.flows.discardBody, confirm: t.flows.discardConfirm }),
   deleteRule: (r) => ({ id: `del-${r.id}`, nav: "rules", action: `${BASE}/automations/${r.id}/delete`, back: `${BASE}/automations?view=archived`, title: fill(t.rules.deleteTitle, { name: r.name }), body: t.rules.deleteBody, confirm: t.rules.deleteConfirm }),
   removeAccount: (a) => ({ id: `rm-${a.id}`, nav: "accounts", action: `${BASE}/accounts/${encodeURIComponent(a.id)}/delete`, back: `${BASE}/accounts`, title: fill(t.accounts.removeTitle, { name: accountName(a) }), body: t.accounts.removeBody, confirm: t.accounts.removeConfirm }),
+  setWebhook: (a, url) => ({ id: `webhook-set-${a.id}`, tone: "plain", icon: "link", nav: "settings", href: `${BASE}/settings/apps/${a.id}/webhook/set`, action: `${BASE}/settings/apps/${a.id}/webhook/set`, back: `${BASE}/settings/apps#webhook-${a.id}`, title: fill(t.apps.webhook.askTitle, { name: a.name }), body: fill(t.apps.webhook.askBody, { url }), confirm: t.apps.webhook.askConfirm }),
   removeApp: (a) => ({ id: `rm-app-${a.id}`, nav: "settings", action: `${BASE}/settings/apps/${a.id}/delete`, back: `${BASE}/settings/apps`, title: fill(t.apps.removeTitle, { name: a.name }), body: t.apps.removeBody, confirm: t.apps.removeConfirm }),
   removeBrowser: (x) => ({ id: `push-${x.id}`, nav: "account", action: `${BASE}/account/push/${x.id}/delete`, back: `${BASE}/account#notifications`, title: t.push.removeAsk, body: t.push.removeBody, confirm: t.push.removeConfirm }),
   closeSession: (key, mine) => ({ id: `close-${key}`, nav: "account", action: `${BASE}/account/sessions/${key}/delete`, back: `${BASE}/account#sessions`, title: mine ? t.security.closeAskMine : t.security.closeAsk, body: mine ? t.security.closeBodyMine : t.security.closeBody, confirm: t.security.closeConfirm }),
@@ -956,7 +957,9 @@ export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbac
     cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
     cell(a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id, "mono"),
     cell(html`${tokenBadge(a.tokenState)}${a.tokenExpiresAt ? html`<div class="muted">${raw(fill(esc(t.accounts.expires), { when: when(a.tokenExpiresAt) }))}</div>` : ""}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
-    cell(subscription(a)),
+    cell(html`${subscription(a)}${a.subscribedFields ? html`<details class="fields-more"><summary>${t.accounts.fieldsTitle}</summary><ul class="field-list">${a.subscribedFields.split(",").map((f) => html`<li class="mono">${f}</li>`)}</ul></details>` : ""}${
+      a.id !== PENDING_ID && a.tokenState !== "missing" ? html`<form method="post" action="${BASE}/accounts/${encodeURIComponent(a.id)}/subscribe" class="inline-form">${csrfField(csrf)}<button type="submit" class="btn">${btnContent(t.accounts.resubscribe, null, accountName(a))}</button></form>` : ""
+    }`),
     cell(fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget }), "nowrap"),
     cell(a.queued),
     cell(when(a.connected_at), "nowrap"),
@@ -2726,10 +2729,53 @@ ${
     ? dataTable({ id: "cap-apps", caption: t.apps.title, cols: [t.apps.name, t.apps.appId, t.apps.accounts, t.apps.actions], rows: appRows })
     : html`<p class="notice notice-warn">${t.apps.none}</p>`
 }
-${webhookUrl ? html`<p class="hint">Webhook: <span class="mono url">${webhookUrl}</span></p>` : ""}
 ${foot(html`<a class="btn btn-primary" href="${BASE}/settings/apps/new">${t.apps.add}</a>`)}
-</section>`,
+</section>
+${apps.map((a) => webhookCard(a, webhookUrl, csrf))}`,
   });
+}
+
+// A copy button for the text of another element, or (`url`) for a value the server gives only when asked (a secret
+// that is never in the page). The bubble next to it is the live region that says it worked.
+const copyButton = (target, row, url = null) =>
+  html`<span class="copy"><button type="button" class="btn btn-icon copy-button" command="--copy" commandfor="${target}"${url ? raw(` data-copy-url="${esc(url)}"`) : ""} data-copied-text="${t.apps.webhook.copied}" data-failed-text="${t.apps.webhook.copyFailed}">${btnContent(t.apps.webhook.copy, "copy", row)}</button><span class="tip" role="status"></span></span>`;
+
+// One app's webhook: what to paste in Meta, what Meta has (the last check) and the buttons that check and set it.
+function webhookCard(a, url, csrf) {
+  const w = t.apps.webhook;
+  const c = a.check;
+  const ask = url ? asks.setWebhook(a, url) : null;
+  const list = (names) => (names.length ? html`<ul class="field-list">${names.map((n) => html`<li class="mono">${n}</li>`)}</ul>` : html`<p class="muted">${w.none}</p>`);
+  const status = !c
+    ? ""
+    : !c.ok
+      ? html`<p class="notice notice-error">${fill(w.checkFailed, { error: c.error })}</p>`
+      : html`<div class="webhook-status">
+<p class="muted">${raw(fill(esc(w.checkedAt), { when: when(c.at) }))}</p>
+${!c.found ? html`<p class="notice notice-error">${w.notFound}</p>` : ""}
+${c.found && !c.sameUrl ? html`<p class="notice notice-error">${fill(w.otherUrl, { url: c.callbackUrl ?? "" })}</p>` : ""}
+${c.found && !c.active ? html`<p class="notice notice-error">${w.inactive}</p>` : ""}
+${c.found ? html`<h4>${w.active}</h4>${list(c.fields)}${c.missing.length ? html`<h4>${w.missing}</h4>${list(c.missing)}` : html`<p>${badge("on", w.allThere)}</p>`}` : ""}
+</div>`;
+  return html`<section id="webhook-${a.id}" class="card card-measure" aria-labelledby="h-webhook-${a.id}">
+<h2 id="h-webhook-${a.id}">${titled(fill(w.title, { name: a.name }))}</h2>
+<p>${w.intro}</p>
+${
+  url
+    ? html`<dl class="facts facts-stack">
+<div><dt>${w.url}</dt><dd class="copy-row"><span id="webhook-url-${a.id}" class="mono url">${url}</span>${copyButton(`webhook-url-${a.id}`, w.url)}</dd></div>
+<div><dt>${w.token}</dt><dd class="copy-row"><span id="webhook-token-${a.id}" class="mono">${fill(w.tokenMasked, { hint: a.verifyHint ?? "" })}</span>${copyButton(`webhook-token-${a.id}`, w.token, `${BASE}/settings/apps/${a.id}/verify-token`)}</dd></div>
+</dl>`
+    : html`<p class="notice notice-warn">${w.noUrl}</p>`
+}
+<h3>${w.fields}</h3>
+${list(a.needed)}
+<p class="hint">${w.echoes}</p>
+<p>${a.verifiedAt ? raw(fill(esc(w.verified), { when: when(a.verifiedAt) })) : w.notVerified} ${a.lastDelivery ? raw(fill(esc(w.lastDelivery), { when: when(a.lastDelivery) })) : w.noDelivery}</p>
+${status}
+${foot(html`<form method="post" action="${BASE}/settings/apps/${a.id}/webhook/check">${csrfField(csrf)}<button type="submit" class="btn">${btnContent(w.check, null, a.name)}</button></form>${ask ? askTrigger(ask, { label: w.configure, row: a.name, cls: "btn btn-primary" }) : ""}`)}
+${ask ? askDialog(ask, csrf) : ""}
+</section>`;
 }
 
 // Ajustes · Avisos: outgoing notifications and error reporting.

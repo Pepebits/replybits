@@ -52,6 +52,8 @@ export function createServer({ config, processor, inbox = null, live = null, sto
       return send(res, 400, "bad json");
     }
     store.setSetting("webhook_at", now());
+    // Per app too, for its status in Ajustes → Apps de Meta.
+    store.setSetting(`webhook_at:${app.id}`, now());
     // Stored before the 200, so a comment Meta was told we have is never lost. Sending happens after.
     const queued = processor.ingest(payload, { appId: app.id });
     // Direct messages, echoes, read receipts and buttons, stored the same way, before the answer.
@@ -179,7 +181,10 @@ export function createServer({ config, processor, inbox = null, live = null, sto
       }
       if (url.pathname === "/webhook" && req.method === "GET") {
         // Meta's check when the webhook is saved: echo hub.challenge if the verify token is ours.
-        const ok = url.searchParams.get("hub.mode") === "subscribe" && apps.knowsVerifyToken(url.searchParams.get("hub.verify_token") ?? "");
+        const owner = url.searchParams.get("hub.mode") === "subscribe" ? apps.verifyTokenOwner(url.searchParams.get("hub.verify_token") ?? "") : null;
+        const ok = Boolean(owner);
+        // When Meta last checked the address for that app: shown in Ajustes → Apps de Meta and in the first steps.
+        if (owner) store.setSetting(`webhook_verified:${owner.id}`, now());
         log("webhook_verify", { decision: ok ? "accept" : "reject" });
         return ok ? send(res, 200, url.searchParams.get("hub.challenge") ?? "") : send(res, 403, "forbidden");
       }
