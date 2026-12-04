@@ -12,7 +12,8 @@ const line = (label, value) => (value ? `${label}: ${value}\n` : "");
 
 // Tells the outside world that a private reply went out (or would have, in a dry run). Deliveries wait in SQLite,
 // so a restart or a receiver that is down loses nothing until the tries run out.
-export function createNotifier({ store, config, log, fetch = globalThis.fetch, now = Date.now, timeoutMs = 10_000 }) {
+// `onResult(ok, { attempts, final, error })`: what came of each delivery (the alerts listen).
+export function createNotifier({ store, config, log, fetch = globalThis.fetch, now = Date.now, timeoutMs = 10_000, onResult = () => {} }) {
   // Read on every use: the panel can change them while the service runs.
   const targets = () => [config.notifyWebhookUrl && config.notifyWebhookSecret ? "webhook" : null, config.telegramBotToken && config.telegramChatId ? "telegram" : null].filter(Boolean);
   log.addSecret(config.notifyWebhookSecret);
@@ -41,7 +42,8 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
       return;
     }
     const p = JSON.parse(n.payload);
-    const text =
+    // An alert to the owner carries its own words.
+    const text = String(p.event ?? "").startsWith("alert.") ? `ReplyBits: ${p.text}` :
       `${p.dry_run ? "ReplyBits (dry run)" : "ReplyBits"}: ${p.rule}\n` +
       line("Account", p.account.username ? `@${p.account.username}` : p.account.id) +
       line("From", p.commenter?.username ? `@${p.commenter.username}` : p.commenter?.id) +
@@ -64,26 +66,38 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
           await deliver(n);
           store.notificationSent(n.id, now());
           log("notify", { ...base, decision: "sent", attempts: n.attempts + 1 });
+          onResult(true, { attempts: n.attempts + 1 });
         } catch (e) {
           const error = log.redact(String(e.message ?? e));
           const attempts = n.attempts + 1;
           if (attempts >= config.notifyMaxAttempts) {
             store.notificationFailed(n.id, error);
             log("notify", { ...base, level: "error", decision: "fail", reason: "too_many_attempts", attempts, error });
+            onResult(false, { attempts, final: true, error });
           } else {
             const wait = notifyBackoffMs(attempts);
             store.notificationRetry(n.id, now() + wait, error);
             log("notify", { ...base, level: "warn", decision: "retry", attempts, retry_in_s: Math.round(wait / 1000), error });
+            onResult(false, { attempts, final: false, error });
           }
         }
       }
     }
   }
 
-  // Sends what is due. Safe to call as often as you like: a call made while one is running waits for that one.
+  // Sends what is due. Safe to call as often as you like: a call made while one is running waits for that one, which
+  // then looks once more for what was queued in the meantime.
+  let again = false;
+  async function loop() {
+    do {
+      again = false;
+      await run();
+    } while (again);
+  }
   function tick() {
     if (!targets().length && !store.pendingNotifications()) return Promise.resolve();
-    current ??= run().finally(() => (current = null));
+    if (current) again = true;
+    current ??= loop().finally(() => (current = null));
     return current;
   }
 
@@ -98,6 +112,7 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
       for (const t of targets()) store.addNotification(String(key ?? ""), t, body, now());
     },
     tick,
+    setOnResult: (fn) => (onResult = fn),
     // Resolves when the deliveries going on now have ended (for a clean stop).
     settled: () => (current ? current.catch(() => {}) : Promise.resolve()),
     // Fire and forget, after the queue of replies moved.

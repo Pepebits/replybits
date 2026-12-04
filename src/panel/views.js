@@ -9,6 +9,7 @@ import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
 import { FIELDS, FIELDS_MESSAGES, retryable } from "../inbox.js";
 import { TRIGGERS } from "../rules.js";
+import { causeOf } from "../causes.js";
 import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, ROW_TEXT, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
@@ -169,6 +170,7 @@ ${
 <div class="topbar"><h1>${title}</h1>${actions ? html`<div class="topbar-actions">${actions}</div>` : ""}${menu ? html`<p class="meta">${dryRun ? badge("dry_run", t.dryRun.badge) : badge("sent", t.dryRun.live)}</p>` : ""}</div>
 <div class="content">
 ${before}
+${menu && ctx.alerts?.length ? alertBanner(ctx.alerts) : ""}
 ${dryRun && menu ? html`<p class="notice notice-warn">${admin && nav !== "settings" ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
 ${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
 ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
@@ -183,6 +185,39 @@ ${body}
 </div>
 </body>
 </html>`.toString();
+}
+
+// The owner's alerts on every page of the panel, above everything else: what is wrong, in a few words, and a link to
+// the list in Resumen with how to fix each one. Plain content, not a live region: it is there when the page loads.
+const BANNER_MAX = 3;
+function alertBanner(list) {
+  const a = t.alerts;
+  return html`<section class="notice notice-error alert-banner" aria-labelledby="alert-banner-h">
+<p id="alert-banner-h" class="alert-banner-title">${list.length === 1 ? a.bannerOne : fill(a.bannerMany, { n: num(list.length) })}</p>
+<ul>${list.slice(0, BANNER_MAX).map((x) => html`<li>${x.title}</li>`)}${list.length > BANNER_MAX ? html`<li>${fill(a.more, { n: num(list.length - BANNER_MAX) })}</li>` : ""}</ul>
+<p><a href="${BASE}#alerts">${a.bannerLink}</a></p>
+</section>`;
+}
+// The list in Resumen: each alert, since when, how to fix it and where.
+function alertList(list) {
+  const a = t.alerts;
+  return html`<section id="alerts" class="alerts" aria-labelledby="h-alerts">
+<h3 id="h-alerts">${a.title}</h3>
+${
+  list.length
+    ? html`<ul class="alert-list">${list.map(
+        (x) => html`<li class="alert-item">
+<p class="alert-item-title"><strong>${x.title}</strong></p>
+<p class="muted">${raw(fill(esc(a.since), { when: when(x.startedAt) }))}</p>
+<p>${x.fix}</p>
+${x.detail ? html`<p class="muted alert-detail">${fill(a.detail, { detail: x.detail })}</p>` : ""}
+${x.href ? html`<p><a href="${BASE}${x.href}">${a.fixLink}</a></p>` : html`<p class="muted">${a.askAdmin}</p>`}
+</li>`,
+      )}</ul>`
+    : html`<p class="empty">${a.none}</p>`
+}
+<p class="hint">${a.delivery}</p>
+</section>`;
 }
 
 // The tabs of Ajustes: real pages, so they work without the page's script. The open one is aria-current="page";
@@ -368,7 +403,7 @@ function logTable(rows, accounts, id) {
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
       cell(c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : (c.text ?? html`<span class="muted">${t.log.textGone}</span>`), "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
-      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`<div class="err">${c.error}</div>` : ""}`),
+      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`${causeOf(c.error) ? html`<div class="err">${t.causes[causeOf(c.error)]}</div>` : ""}<div class="err">${c.error}</div>` : ""}`),
     ]),
   });
 }
@@ -807,7 +842,7 @@ function askedCard(f) {
 const rangeLine = (f) => fill(t.stats.range, { from: longDay(f.range.current.from), to: longDay(f.range.current.to) });
 const plural = (n, one, many) => fill(Number(n) === 1 ? one : many, { n: num(n) });
 
-export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, overLimit = false, health, accounts, recent }) {
+export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, overLimit = false, health, accounts, recent, alerts = [] }) {
   const s = t.stats;
   const admin = me?.role === "admin";
   // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
@@ -872,6 +907,7 @@ ${topTable}
 <div><dt>${s.health.lastWebhook}</dt><dd>${h.lastWebhook ? when(h.lastWebhook) : t.home.noWebhook}</dd></div>
 <div><dt>${s.health.pending}</dt><dd>${num(h.pendingNotifications)}</dd></div>
 </dl>
+${alertList(alerts)}
 ${admin ? accountTiles() : ""}
 </section>
 <section aria-labelledby="h-recent">
@@ -919,7 +955,7 @@ export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbac
   const rows = accounts.map((a) => [
     cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
     cell(a.id === PENDING_ID ? html`<span class="muted">${t.accounts.pendingId}</span>` : a.id, "mono"),
-    cell(html`${tokenBadge(a.tokenState)}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
+    cell(html`${tokenBadge(a.tokenState)}${a.tokenExpiresAt ? html`<div class="muted">${raw(fill(esc(t.accounts.expires), { when: when(a.tokenExpiresAt) }))}</div>` : ""}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
     cell(subscription(a)),
     cell(fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget }), "nowrap"),
     cell(a.queued),

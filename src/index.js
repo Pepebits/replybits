@@ -18,12 +18,16 @@ try {
   console.error(JSON.stringify({ ts: new Date().toISOString(), event: "fatal", error: e.message }));
   process.exit(1);
 }
-const { log, processor, accounts, notifier, store, server, reporter } = app;
+const { log, processor, accounts, notifier, store, server, reporter, alerts } = app;
 const guard = (name, fn) => () => Promise.resolve().then(fn).catch((e) => log(name, { level: "error", error: String(e.message ?? e) }));
+// Every 6 hours: tokens renewed, names filled in, and every account's subscription to its webhook fields asked again
+// when it is missing some (an account that lost it is subscribed again, and the alerts say so if that fails).
 const daily = async () => {
   await accounts.refreshIfDue();
   await accounts.fillUsernames();
   await app.inbox.fillUsernames();
+  await app.inbox.resubscribe();
+  alerts.check();
 };
 
 // The queues: what is due goes out every few seconds. Retries, budgets and pending notifications live in SQLite,
@@ -34,6 +38,8 @@ const timers = [
   setInterval(guard("token_refresh_failed", daily), 6 * HOUR),
   setInterval(guard("prune_error", () => app.prune()), 24 * HOUR),
   setInterval(guard("cleanup_error", () => app.panel.cleanUp()), HOUR),
+  // The owner's alerts: what the data says, every minute.
+  setInterval(guard("alert_error", () => alerts.check()), 60_000),
 ];
 // The panel's live updates (and the browser notifications they set off): the inbox looked at once a second.
 app.live.start();
@@ -42,8 +48,9 @@ guard("tick_error", () => processor.failClaims())();
 guard("cleanup_error", () => app.panel.cleanUp())();
 guard("token_refresh_failed", daily)();
 guard("tick_error", () => processor.tick())();
-// Every account subscribed to comments and messages; one that is already is left alone. Failures show in Cuentas.
-guard("subscribe_error", () => app.inbox.resubscribe())();
+// Every account subscribed to comments and messages; one that is already is left alone. Failures show in Cuentas and
+// as an alert.
+guard("subscribe_error", () => app.inbox.resubscribe().then(() => alerts.check()))();
 guard("prune_error", () => app.prune())();
 
 server.listen(config.port, "0.0.0.0", () => {

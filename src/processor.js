@@ -51,6 +51,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // A clean stop: no new turn starts, and the one running ends after the message it is sending (see stop()).
   let stopping = false;
   let turn = null;
+  // When the last turn of the queue ended (0 before the first one): /healthz and the alerts read it.
+  let lastTick = 0;
   // Messages Meta took whose bookkeeping failed here: never sent again, only written down again on the next turn.
   const unrecordedDm = new Set();
   const unrecordedReply = new Map();
@@ -932,6 +934,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } finally {
       running = false;
       turn = null;
+      lastTick = now();
       done();
     }
     if (!stopping) notifier?.kick();
@@ -962,6 +965,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     tick,
     stop,
     failClaims,
+    lastTick: () => lastTick,
+    // When the oldest message that could go out now was due, or null: neither held by Meta nor over the hourly budget.
+    oldestDue: () => store.oldestDue(now(), blocked()),
     heldUntil: (accountId = null) => (accountId === null ? Math.max(0, ...[...holds.values()].map((h) => h.until)) : holdOf(accountId).until),
     // Kept for the single-account callers: true while every stored token works.
     state: {

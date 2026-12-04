@@ -176,22 +176,22 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });
     },
 
-    // Instagram login tokens only: a new 60-day token.
+    // Instagram login tokens only: a new 60-day token, and how many seconds it lasts (null when Meta does not say).
     async refreshToken(token) {
       const body = await call(`https://graph.instagram.com/refresh_access_token?${new URLSearchParams({ grant_type: "ig_refresh_token", access_token: token })}`);
       if (!body.access_token) throw new Error("token refresh: no access_token in the answer");
-      return body.access_token;
+      return { token: body.access_token, expiresIn: Number(body.expires_in) > 0 ? Number(body.expires_in) : null };
     },
 
     // Unified login: where the owner approves. The configuration carries the permissions, so there is no scope.
     loginUrl: ({ appId, configId, redirectUri, state }) =>
       `https://www.facebook.com/dialog/oauth?${new URLSearchParams({ client_id: appId, config_id: configId, redirect_uri: redirectUri, response_type: "code", state })}`,
 
-    // Unified login: the code gives the final token.
+    // Unified login: the code gives the final token, and how many seconds it lasts when Meta says (null: no end given).
     async exchangeCode({ appId, appSecret, redirectUri, code }) {
       const body = await call(`${FB}/oauth/access_token?${new URLSearchParams({ client_id: appId, client_secret: appSecret, redirect_uri: redirectUri, code })}`);
       if (!body.access_token) throw new Error("oauth: no access_token in the answer");
-      return body.access_token;
+      return { token: body.access_token, expiresIn: Number(body.expires_in) > 0 ? Number(body.expires_in) : null };
     },
 
     // Unified login: the Instagram accounts the login shared. Empty without business_management in the configuration.

@@ -3,6 +3,7 @@ import { isUnifiedToken } from "./meta.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const REFRESH_AFTER_MS = 7 * DAY; // an Instagram login token lasts 60 days
+export const IG_TOKEN_MS = 60 * DAY;
 // An account carried over from a single-account install that never stored its id. It takes the id of the first
 // signed webhook that arrives.
 export const PENDING_ID = "pending";
@@ -42,7 +43,9 @@ export function createAccounts({ store, meta, config, log, now = Date.now }) {
   };
   const list = () => store.accounts().map(known);
 
+  let onRefresh = () => {};
   const accounts = {
+    setRefreshListener: (fn) => (onRefresh = fn),
     list,
     get: (id) => known(store.account(id)),
     // The account a webhook entry belongs to, or null when nobody connected it here.
@@ -55,11 +58,12 @@ export function createAccounts({ store, meta, config, log, now = Date.now }) {
       log("account_identified", { account_id: entryId });
       return accounts.get(entryId);
     },
-    save({ id, username = null, token = null, appId = null }) {
+    // `expiresAt`: when the token stops working, when known.
+    save({ id, username = null, token = null, appId = null, expiresAt = null }) {
       if (token) log.addSecret(token);
       // The same account, now with its real id.
       if (store.account(PENDING_ID) && !store.account(id) && store.accounts().length === 1) store.renameAccount(PENDING_ID, id);
-      store.saveAccount({ id, username, token, appId }, now());
+      store.saveAccount({ id, username, token, appId, expiresAt }, now());
       return accounts.get(id);
     },
     remove: (id) => store.deleteAccount(id),
@@ -67,20 +71,24 @@ export function createAccounts({ store, meta, config, log, now = Date.now }) {
     // "ok" | "invalid" | "missing"
     tokenState: (a) => (!a?.token ? "missing" : a.token_ok ? "ok" : "invalid"),
 
-    // Unified login tokens have no refresh. Instagram login tokens are renewed once they are a week old.
+    // Unified login tokens have no refresh. Instagram login tokens are renewed once they are a week old, in a dry run
+    // too: a renewal sends nothing to anybody, and a token left alone for 60 days stops working. Each renewal stores
+    // when the new token ends, and tells `onRefresh` (the alerts) what came of it.
     async refreshIfDue() {
-      if (config.dryRun) return false;
       let any = false;
       for (const a of list()) {
         if (!a.token || isUnifiedToken(a.token)) continue;
         const age = now() - Number(a.token_at ?? 0);
         if (age < REFRESH_AFTER_MS) continue;
         try {
-          accounts.save({ id: a.id, token: await meta.refreshToken(a.token) });
+          const fresh = await meta.refreshToken(a.token);
+          accounts.save({ id: a.id, token: fresh.token, expiresAt: now() + (fresh.expiresIn ? fresh.expiresIn * 1000 : IG_TOKEN_MS) });
           log("token_refreshed", { account_id: a.id, age_days: Math.floor(age / DAY) });
+          onRefresh(a.id, null);
           any = true;
         } catch (e) {
           log("token_refresh_failed", { level: "error", account_id: a.id, error: String(e.message ?? e) });
+          onRefresh(a.id, e);
         }
       }
       return any;
