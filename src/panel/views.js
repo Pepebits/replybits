@@ -133,7 +133,7 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="${theme === "auto" ? "light dark" : theme}">
 <meta name="robots" content="noindex, nofollow">
-<title>${subtitle ? `${subtitle} · ` : ""}${title} · ${t.brand}</title>
+<title>${error ? `${t.errorPrefix} ` : ""}${subtitle ? `${subtitle} · ` : ""}${title} · ${t.brand}</title>
 <link rel="icon" href="${BASE}/assets/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="${BASE}/manifest.webmanifest">
 <link rel="preload" href="${BASE}/assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
@@ -172,8 +172,8 @@ ${
 ${before}
 ${menu && ctx.alerts?.length ? alertBanner(ctx.alerts) : ""}
 ${dryRun && menu ? html`<p class="notice notice-warn">${admin && nav !== "settings" ? t.dryRun.note : t.dryRun.noteEditor}</p>` : ""}
-${flash ? html`<p class="notice notice-ok" role="status">${flash}</p>` : ""}
-${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : ""}
+${flash ? html`<p class="notice notice-ok" data-page-flash role="status">${flash}</p>` : ""}
+${error ? html`<p class="notice notice-error" tabindex="-1" data-page-error role="alert">${error}</p>` : ""}
 ${body}
 </div>
 </main>
@@ -205,7 +205,7 @@ function alertList(list) {
 <h3 id="h-alerts">${a.title}</h3>
 ${
   list.length
-    ? html`<ul class="alert-list">${list.map(
+    ? html`<ul class="alert-list" role="list">${list.map(
         (x) => html`<li class="alert-item">
 <p class="alert-item-title"><strong>${x.title}</strong></p>
 <p class="muted">${raw(fill(esc(a.since), { when: when(x.startedAt) }))}</p>
@@ -561,6 +561,11 @@ ${askForm(a, csrf, true)}
 </dialog>`;
 }
 
+// What is left of a text's limit: a plain span under the field (read with it, never as a live region, so typing is not
+// interrupted at every key), and a status read only when the text comes near its limit or goes over it.
+const counter = (id) =>
+  html`<span id="${id}" class="hint count" data-left="${t.count.left}" data-over="${t.count.over}"></span><span id="${id}-live" class="sr-only" role="status" data-near="${t.count.near}" data-over="${t.count.overSaid}"></span>`;
+
 // A button's words, after its icon. In a table row (`row`) screen readers also hear which row it acts on.
 const btnContent = (label, iconName = null, row = null) =>
   html`${iconName ? icon(iconName) : ""}<span class="btn-label">${label}</span>${row ? html`<span class="sr-only">${fill(t.confirm.row, { name: row })}</span>` : ""}`;
@@ -598,8 +603,8 @@ ${shown.map(
   (v, i) => html`<div class="variant">
 <div class="field">
 <label for="${key}-text-${i}">${fill(item, { n: i + 1 })}</label>
-<textarea id="${key}-text-${i}" name="${name}" rows="${rows}" maxlength="${maxlength}"${attr("required", required && i === 0)}${i === 0 && required ? raw(` data-count="${key}-count"`) : ""}>${v.text}</textarea>
-${i === 0 && required ? html`<output id="${key}-count" for="${key}-text-0" class="hint"></output>` : ""}
+<textarea id="${key}-text-${i}" name="${name}" rows="${rows}" maxlength="${maxlength}"${attr("required", required && i === 0)}${i === 0 && required ? raw(` data-count="${key}-count" aria-describedby="${key}-count"`) : ""}>${v.text}</textarea>
+${i === 0 && required ? counter(`${key}-count`) : ""}
 </div>
 <div class="field field-weight">
 <label for="${key}-weight-${i}">${t.rules.weight}</label>
@@ -861,7 +866,7 @@ ${
     ? html`<p>${w.allDone}</p>${foot(html`<form method="post" action="${BASE}/guide/hide">${csrfField(csrf)}<button type="submit" class="btn">${w.hide}</button></form>`)}`
     : html`<p>${w.intro}</p>
 <p class="guide-count"><progress max="${total}" value="${done}" aria-labelledby="guide-count"></progress> <span id="guide-count">${fill(w.count, { done: num(done), total: num(total) })}</span></p>
-<ol class="checklist">${g.steps.map(
+<ol class="checklist" role="list">${g.steps.map(
         (s) => html`<li class="check-step${s.done ? " check-done" : ""}">
 <span class="check-mark" aria-hidden="true">${s.done ? icon("check", 18) : ""}</span>
 <div class="check-body">
@@ -1923,9 +1928,9 @@ ${
 <form method="post" action="${BASE}/contacts/${c.id}/note" class="panel-note">
 ${csrfField(csrf)}<input type="hidden" name="back" value="${back}">
 <label for="note-text" class="sr-only">${p.note}</label>
-<textarea id="note-text" name="note" rows="4" maxlength="${NOTE_MAX}" data-count="note-count" aria-describedby="note-hint">${note?.text ?? ""}</textarea>
+<textarea id="note-text" name="note" rows="4" maxlength="${NOTE_MAX}" data-count="note-count" aria-describedby="note-hint note-count">${note?.text ?? ""}</textarea>
 <p class="hint" id="note-hint">${fill(p.noteHint, { n: num(NOTE_MAX) })}${note?.at ? html` ${fill(p.noteEdited, { who: note.by ?? "—" })} ${when(note.at)}.` : ""}</p>
-<p class="panel-note-foot"><output id="note-count" for="note-text" class="hint"></output><button type="submit" class="btn btn-soft">${p.noteSave}</button></p>
+<p class="panel-note-foot">${counter("note-count")}<button type="submit" class="btn btn-soft">${p.noteSave}</button></p>
 </form>
 </section>
 <p class="panel-more"><a href="${BASE}/contacts/${c.id}">${p.full}</a></p>
@@ -1979,10 +1984,10 @@ ${dryRun || c.simulated ? html`<p class="hint compose-sim">${c.simulated ? i.sim
 ${open ? quickBar(c, quick) : ""}
 <div class="compose-row">
 <label for="reply-text" id="h-reply" class="sr-only">${i.reply}</label>
-<textarea id="reply-text" name="text" rows="1" maxlength="1000" required placeholder="${i.placeholder}" data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
+<textarea id="reply-text" name="text" rows="1" maxlength="1000" required placeholder="${i.placeholder}" data-count="reply-count" data-bytes="1000" data-unit="${i.bytes}" aria-describedby="window-note reply-hint reply-count${errors.text ? " err-reply" : ""}"${errors.text ? raw(' aria-invalid="true"') : ""}${attr("disabled", !open)}${attr("autofocus", open && (focus || Boolean(errors.text)))}>${draft}</textarea>
 <button type="submit" class="btn btn-primary compose-send"${attr("disabled", !open)}>${btnContent(i.send, "send")}</button>
 </div>
-<p class="compose-foot">${open ? html`<span id="window-note" class="compose-window"${windowData}>${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</span>` : ""}<output id="reply-count" for="reply-text" class="hint"></output><span id="reply-hint" class="sr-only">${i.textHint}</span><span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
+<p class="compose-foot">${open ? html`<span id="window-note" class="compose-window"${windowData}>${w.kind === "human_agent" ? html`${badge("human", i.windowHumanBadge)} ` : ""}${windowNote(c, w, { humanAgent, refused })}</span>` : ""}${counter("reply-count")}<span id="reply-hint" class="sr-only">${i.textHint}</span><span id="reply-keys" class="hint" hidden>${i.chat.sendKeys}</span></p>
 ${errors.text ? html`<p id="err-reply" class="field-error">${errors.text}</p>` : ""}
 </form>`;
   return page({
@@ -2019,9 +2024,9 @@ ${older ? html`<p class="thread-older"><a class="btn btn-soft" href="${BASE}/inb
 <p class="empty"${attr("hidden", messages.length > 0)}>${i.noMessages}</p>
 ${
   earlier
-    ? html`<ol class="thread" data-convo="${c.id}">${threadItems(views, newest)}</ol>
+    ? html`<ol class="thread" data-convo="${c.id}" role="list">${threadItems(views, newest)}</ol>
 <p class="thread-older"><a class="btn btn-soft" href="${BASE}/inbox/${c.id}">${i.chat.newest}</a></p>`
-    : html`<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-changed="${changed}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}"${attr("hidden", !messages.length)}>${threadItems(views, newest, freshId)}</ol>
+    : html`<ol class="thread" data-thread="${BASE}/inbox/${c.id}/messages" data-convo="${c.id}" data-after="${lastId}" data-changed="${changed}" data-one="${fill(i.live.announceOne, { name: contactName(c) })}" data-many="${i.live.announceMany}" role="list"${attr("hidden", !messages.length)}>${threadItems(views, newest, freshId)}</ol>
 <button type="button" class="btn chat-new" data-one="${i.chat.newOne}" data-many="${i.chat.newMany}" hidden><span></span> <span aria-hidden="true">↓</span></button>`
 }
 </div>
@@ -2056,7 +2061,7 @@ ${err.title ? html`<span id="err-${id}-title" class="field-error">${err.title}</
 <div class="field">
 <label for="${id}-text">${q.text}</label>
 <textarea id="${id}-text" name="text" rows="3" maxlength="1000" required data-count="${id}-count" data-bytes="1000" data-unit="${t.inbox.bytes}" aria-describedby="${id}-text-hint${err.text ? ` err-${id}-text` : ""}"${err.text ? raw(' aria-invalid="true"') : ""}>${v.text}</textarea>
-<span id="${id}-text-hint" class="hint">${q.textHint} <output id="${id}-count" for="${id}-text"></output></span>
+<span id="${id}-text-hint" class="hint">${q.textHint} ${counter(`${id}-count`)}</span>
 ${err.text ? html`<span id="err-${id}-text" class="field-error">${err.text}</span>` : ""}
 </div>`;
   };

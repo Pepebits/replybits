@@ -547,6 +547,7 @@
       if (res.status === 409) return showConflict(body.message);
       if (res.status === 422) {
         saveState.textContent = fill(k.editor.invalid, { error: body.errors?.[0]?.message ?? "" });
+        say(saveState.textContent);
         return;
       }
       if (!res.ok || !body.ok) throw new Error(String(res.status));
@@ -555,7 +556,9 @@
       saveState.textContent = k.editor.saved;
       alertBox.replaceChildren();
     } catch {
+      // Said too: a failed save must not go unnoticed by somebody who cannot see the line under the canvas.
       saveState.textContent = k.editor.failed;
+      say(k.editor.failed);
     } finally {
       saving = false;
       if (again) {
@@ -591,6 +594,7 @@
       draw();
     } catch {
       saveState.textContent = k.editor.failed;
+      say(k.editor.failed);
     } finally {
       if (button) button.disabled = false;
     }
