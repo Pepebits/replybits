@@ -94,8 +94,14 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (!rule) return { decision: "skip", reason: "no_rule_matched", status: "ignored", account };
     // Somebody is answering this conversation by hand: a message typed to them is not the automation's.
     if (trigger === "dm" && c.accountId && store.manualReplySince(c.accountId, c.userId, now() - DAY)) return { decision: "skip", reason: "manual_conversation", rule, account };
-    const since = rule.cooldownDays ? now() - rule.cooldownDays * DAY : null;
-    if (since !== null && store.hasRecent(c.userId, rule.name, since, c.commentId)) return { decision: "skip", reason: "user_cooldown", status: "repeat", rule, account };
+    // Once per post: an answer on this post already went to this person (another post, the same day, is fine). Or the
+    // waiting days, across posts. Either way the daily cap below still counts.
+    if (rule.oncePerPost) {
+      if (c.mediaId && store.answeredOnPost(c.userId, rule.name, c.mediaId, c.commentId)) return { decision: "skip", reason: "once_per_post", status: "repeat", rule, account };
+    } else {
+      const since = rule.cooldownDays ? now() - rule.cooldownDays * DAY : null;
+      if (since !== null && store.hasRecent(c.userId, rule.name, since, c.commentId)) return { decision: "skip", reason: "user_cooldown", status: "repeat", rule, account };
+    }
     if (store.automatedSince(c.accountId ?? null, c.userId, now() - DAY) >= dailyCap()) return { decision: "skip", reason: "daily_cap", status: "limited", rule, account, cap: dailyCap() };
     return { decision: "queue", status: "queued", rule, account };
   }

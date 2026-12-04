@@ -133,6 +133,8 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       const overLimit = trigger === "comment" && (r.over_limit === true || r.over_limit === 1 || r.overLimit === true);
       const overLimitVariants = trigger !== "comment" ? [] : variants(r.over_limit_variants ?? r.overLimitVariants ?? r.over_limit_reply, `rule "${name}": "over_limit_reply"`);
       if (overLimitVariants.some((v) => filledLength(v.text) > MAX_TEXT)) throw new Error(`rule "${name}": "over_limit_reply" is over ${MAX_TEXT} characters`);
+      // Once per post: one answer per person and post, instead of the waiting days. Only where there is a post.
+      const oncePerPost = byComment(trigger) && (r.once_per_post === true || r.once_per_post === 1 || r.oncePerPost === true);
       const cooldown = Number(r.cooldown_days ?? 0);
       if (!Number.isFinite(cooldown) || cooldown < 0) throw new Error(`rule "${name}": "cooldown_days" must be 0 or more`);
       const account = r.account_id == null || r.account_id === "" || r.account_id === "all" ? null : String(r.account_id);
@@ -157,6 +159,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
         overLimit,
         overLimitVariants,
         cooldownDays: cooldown,
+        oncePerPost,
         // Links in the private message are sent through this installation, to count who opens them.
         trackClicks: r.track_clicks === true || r.track_clicks === 1 || r.trackClicks === true,
         enabled: r.enabled !== false,

@@ -1345,11 +1345,16 @@ ${section("posts", errors.posts, postChoice(rule, posts, errors.posts), "comment
 ${section("message", true, steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow/edit">${t.flows.editSteps}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] }))}
 ${section("public", errors.publicWeight || errors.overWeight || errors.overText, html`${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
 ${overLimitChoice(rule, errors, overLimit)}`, "comment")}
-${section("more", errors.cooldown, html`<div class="field">
+${section("more", errors.cooldown, html`<fieldset class="choices repeat-choice">
+<legend>${t.rules.repeat}</legend>
+<label class="check check-block" data-for="comment live_comment mention"><input type="radio" id="repeat-days" name="once_per_post" value="0" aria-describedby="repeat-days-hint"${attr("checked", !rule.once_per_post)}><span>${t.rules.repeatDays}<span id="repeat-days-hint" class="hint">${t.rules.repeatDaysHint}</span></span></label>
+<div class="field repeat-days">
 <label for="cooldown_days">${t.rules.cooldown}</label>
 <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" step="1" value="${rule.cooldown_days}"${bad("cooldown", "cooldown-hint")}>
 <span id="cooldown-hint" class="hint">${t.rules.cooldownHint}</span>${e("cooldown")}
 </div>
+<label class="check check-block" data-for="comment live_comment mention"><input type="radio" id="repeat-post" name="once_per_post" value="1" aria-describedby="repeat-post-hint"${attr("checked", rule.once_per_post)}><span>${t.rules.repeatPost}<span id="repeat-post-hint" class="hint">${t.rules.repeatPostHint}</span></span></label>
+</fieldset>
 <div class="field">
 <label class="check"><input type="checkbox" id="track_clicks" name="track_clicks" value="1" aria-describedby="track-hint${publicUrl ? "" : " track-off"}"${attr("checked", rule.track_clicks)}${attr("disabled", !publicUrl)}><span>${t.rules.track}</span></label>
 <span id="track-hint" class="hint">${fill(t.rules.trackHint, { example: `${publicUrl || "https://…"}/l/…`, days: linkDays })}</span>
@@ -2366,7 +2371,7 @@ ${fact(r.account, rule.account_id == null ? r.allAccounts : a ? accountName(a) :
 ${comment ? fact(r.media, posts) : ""}
 ${comment ? fact(r.publicReplies, rule.public_variants?.length ? fill(f.texts, { n: rule.public_variants.length }) : f.none) : ""}
 ${comment ? fact(r.overLimit.legend, rule.over_limit ? f.yes : f.no) : ""}
-${fact(r.cooldown, String(rule.cooldown_days ?? 0))}
+${rule.once_per_post && byComment(rule.trigger) ? fact(r.repeat, r.repeatPost) : fact(r.cooldown, String(rule.cooldown_days ?? 0))}
 ${fact(r.track, rule.track_clicks ? f.yes : f.no)}
 ${fact(f.state, rule.archived_at ? r.archivedBadge : rule.enabled ? r.on : r.off)}
 </dl>

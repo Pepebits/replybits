@@ -8,7 +8,7 @@ import { copyBeforeMigration } from "./backup.js";
 // The schema this code writes, kept in the file as PRAGMA user_version. 0 is every release before 1.5.0, which never
 // set it. Raised by one with every release that changes a table, so a release can tell a file written by a newer one.
 //   1: 1.5.0 (alerts, a token's expiry, remembered sessions)
-//   2: 1.6.0 (an automation's plurals)
+//   2: 1.6.0 (an automation's plurals and its once per post)
 export const SCHEMA_VERSION = 2;
 // The copies taken before a migration, next to the database: this many, the newest.
 export const MIGRATION_COPIES = 3;
@@ -360,7 +360,9 @@ const ADDED = {
     // texts to draw from ([{ text, weight }], empty for the default one).
     over_limit: "INTEGER NOT NULL DEFAULT 0", over_limit_replies: "TEXT NOT NULL DEFAULT '[]'",
     // Its keywords also match their plural (rules.js: pluralsOf). Off for every automation made before.
-    plurals: "INTEGER NOT NULL DEFAULT 0" },
+    plurals: "INTEGER NOT NULL DEFAULT 0",
+    // One answer per person and post, instead of the waiting days (comments, live comments and mentions).
+    once_per_post: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   // token_expires_at: when the token stops working, when known (Instagram login tokens: 60 days from when they were
   // issued or renewed).
@@ -440,6 +442,10 @@ export const INBOX_FILTERS = ["all", "unread", "window", "unanswered", "closed"]
 // The UTC day of a time, as daily_stats keeps it.
 export const dayOf = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
 
+// How long a row of an automation answering once per post is kept (without its text) after the log's days, so the
+// same person on the same post is still known.
+export const ONCE_PER_POST_DAYS = 365;
+
 // Without a box (tests of the queue alone) values are stored as they come.
 const PLAIN = { seal: (v) => v, open: (v) => v, tryOpen: (v) => v, isSealed: () => true };
 
@@ -460,6 +466,7 @@ const ruleRow = (r) => ({
   first_only: Boolean(r.first_only),
   any_reply: Boolean(r.any_reply),
   plurals: Boolean(r.plurals),
+  once_per_post: Boolean(r.once_per_post),
   media_mode: r.media_mode ?? (r.media_id ? "these" : "all"),
   media_ids: r.media_ids ? JSON.parse(r.media_ids) : r.media_id ? [r.media_id] : [],
   next_since: r.next_since ?? null,
@@ -1260,6 +1267,9 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // `c.trigger`: what set it off, when it was not a comment. Such a row keeps no text: the message is in the inbox.
     insert: (c, rule, status, now) => tx(() => insertComment(c, rule, status, now)),
     get: (id) => q(`SELECT * FROM comments WHERE comment_id = ?`).get(id) ?? null,
+    // Whether this person already got (or is about to get) this automation's answer on this post.
+    answeredOnPost: (userId, rule, mediaId, exceptId) =>
+      Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND media_id = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND test = 0 LIMIT 1`).get(String(userId), rule, String(mediaId), exceptId ?? "")),
     hasRecent: (userId, rule, since, exceptId) =>
       Boolean(q(`SELECT 1 FROM comments WHERE user_id = ? AND rule = ? AND comment_id != ? AND status IN ('sent', 'queued', 'dry_run') AND test = 0 AND created_at >= ? LIMIT 1`).get(userId, rule, exceptId, since)),
     // Automated messages for one person of one account since then, whatever set them off: the loop guard counts them.
@@ -1373,15 +1383,16 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     //  - while it is queued (the queue expires it after 7 days, then it goes like any other);
     //  - for DEDUP_DAYS after it came in, so a webhook delivered again is not answered twice;
     //  - while the waiting period of its rule still counts it: a sent, queued or simulated row of a rule that exists,
-    //    younger than that rule's cooldown_days today. A deleted or renamed rule protects nothing.
+    //    younger than that rule's cooldown_days today, or (a rule answering once per post) younger than
+    //    ONCE_PER_POST_DAYS. A deleted or renamed rule protects nothing.
     // Notifications already delivered or given up go at `days` too. Pending ones carry their own payload.
     // `conversationDays`: how long the inbox keeps a message (a queued reply stays until it is sent or fails).
     // `taggedDays`: how long a contact with a tag is kept after its last message, when that is longer than
     // `conversationDays` (never more than TAGGED_DAYS_MAX).
     prune({ now, days, conversationDays = null, taggedDays = 0 }) {
       const before = now - days * DAY;
-      const needed = `status = 'queued' OR created_at >= ? OR (status IN ('sent', 'queued', 'dry_run') AND EXISTS (SELECT 1 FROM rules r WHERE r.name = comments.rule AND r.cooldown_days > 0 AND comments.created_at >= ? - r.cooldown_days * ${DAY}))`;
-      const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now).changes;
+      const needed = `status = 'queued' OR created_at >= ? OR (status IN ('sent', 'queued', 'dry_run') AND EXISTS (SELECT 1 FROM rules r WHERE r.name = comments.rule AND ((r.cooldown_days > 0 AND comments.created_at >= ? - r.cooldown_days * ${DAY}) OR (r.once_per_post = 1 AND comments.created_at >= ?))))`;
+      const deleted = q(`DELETE FROM comments WHERE created_at < ? AND NOT (${needed})`).run(before, now - DEDUP_DAYS * DAY, now, now - ONCE_PER_POST_DAYS * DAY).changes;
       const stripped = q(`UPDATE comments SET text = NULL, username = NULL, error = NULL WHERE created_at < ? AND status != 'queued' AND (text IS NOT NULL OR username IS NOT NULL OR error IS NOT NULL)`).run(before).changes;
       const notes = q(`DELETE FROM notifications WHERE status != 'pending' AND created_at < ?`).run(before).changes;
       // The figures stay. Who commented is kept PEOPLE_DAYS, and a counted link until it expires.
@@ -1512,7 +1523,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
       rulesVersion++;
       return tx(() => {
         const id = Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known, over_limit, over_limit_replies, plurals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known, over_limit, over_limit_replies, plurals, once_per_post) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1531,6 +1542,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
           ...mediaOf(r, now),
           ...overOf(r),
           r.plurals ? 1 : 0,
+          r.oncePerPost ? 1 : 0,
         ).lastInsertRowid,
         );
         // Its steps: a start and its message. A graph given with it (a copy) is that graph instead.
@@ -1548,7 +1560,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
       if (published && !simple) r = { ...r, dmVariants: firstMessage(published)?.variants?.length ? firstMessage(published).variants : [{ text: "", weight: 1 }] };
       return tx(() => {
         const changed =
-          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ?, over_limit = ?, over_limit_replies = ?, plurals = ? WHERE id = ?`).run(
+          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ?, over_limit = ?, over_limit_replies = ?, plurals = ?, once_per_post = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1566,6 +1578,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
           ...mediaOf(r, now),
           ...overOf(r),
           r.plurals ? 1 : 0,
+          r.oncePerPost ? 1 : 0,
           Number(id),
         ).changes > 0;
         if (changed && r.enabled === false) this.stopRuns(id, now);
