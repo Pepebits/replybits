@@ -1,3 +1,5 @@
+import { filledLength } from "./username.js";
+
 // Lowercase, no accents, anything that is not a letter or a digit becomes a space.
 export const normalize = (s) =>
   String(s ?? "")
@@ -115,7 +117,8 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (needsKeywords(trigger, anyReply) && !keywords.length) throw new Error(`rule "${name}": at least one keyword`);
       const dmVariants = variants(r.dm_variants ?? r.dm_text, `rule "${name}": "dm_text"`);
       if (!dmVariants.length) throw new Error(`rule "${name}": "dm_text" is required`);
-      if (dmVariants.some((v) => v.text.length > MAX_TEXT)) throw new Error(`rule "${name}": "dm_text" is over ${MAX_TEXT} characters`);
+      // {username} counts as the longest name it can take.
+      if (dmVariants.some((v) => filledLength(v.text) > MAX_TEXT)) throw new Error(`rule "${name}": "dm_text" is over ${MAX_TEXT} characters`);
       // A post and a public reply only mean something under a comment. `media_ids` (a list) and `media_mode` are the
       // stored form; `media_id` (one id, or "all") is the rules file's.
       const listed = Array.isArray(r.media_ids) ? r.media_ids : r.media_id == null || r.media_id === "" || r.media_id === "all" ? [] : [r.media_id];
@@ -129,7 +132,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       // default). Its texts, or none for the default one.
       const overLimit = trigger === "comment" && (r.over_limit === true || r.over_limit === 1 || r.overLimit === true);
       const overLimitVariants = trigger !== "comment" ? [] : variants(r.over_limit_variants ?? r.overLimitVariants ?? r.over_limit_reply, `rule "${name}": "over_limit_reply"`);
-      if (overLimitVariants.some((v) => v.text.length > MAX_TEXT)) throw new Error(`rule "${name}": "over_limit_reply" is over ${MAX_TEXT} characters`);
+      if (overLimitVariants.some((v) => filledLength(v.text) > MAX_TEXT)) throw new Error(`rule "${name}": "over_limit_reply" is over ${MAX_TEXT} characters`);
       const cooldown = Number(r.cooldown_days ?? 0);
       if (!Number.isFinite(cooldown) || cooldown < 0) throw new Error(`rule "${name}": "cooldown_days" must be 0 or more`);
       const account = r.account_id == null || r.account_id === "" || r.account_id === "all" ? null : String(r.account_id);

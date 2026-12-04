@@ -1265,7 +1265,7 @@ function overLimitChoice(rule, errors, { minutes = 30, budget = 20 } = {}) {
 <legend>${o.legend}</legend>
 <label class="check"><input type="checkbox" id="over_limit" name="over_limit" value="1" aria-describedby="over-limit-hint"${attr("checked", rule.over_limit)}><span>${o.toggle}</span></label>
 <p id="over-limit-hint" class="hint">${fill(o.toggleHint, { minutes, budget })}</p>
-${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: fill(o.textsHint, { default: o.defaultText, keyword: "{keyword}" }), item: o.item, add: o.add, list: rule.over_limit_variants ?? [], required: false, maxlength: 1000, rows: 2, errors: [errors.overWeight, errors.overText] })}
+${variantGroup({ key: "over", name: "over_limit_reply", legend: o.texts, hint: fill(o.textsHint, { default: o.defaultText, keyword: "{keyword}", username: "{username}" }), item: o.item, add: o.add, list: rule.over_limit_variants ?? [], required: false, maxlength: 1000, rows: 2, errors: [errors.overWeight, errors.overText] })}
 </fieldset>`;
 }
 
@@ -1449,7 +1449,7 @@ function draws(list, show = (text) => text) {
 }
 
 // `preview(text)`: the private message as it would go out, its counted links included.
-export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null, steps = null, preview = (text) => text }) {
+export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, result = null, steps = null, preview = (text) => text, named = (text) => text }) {
   const s = t.simulator;
   const outcome = () => {
     if (!result) return "";
@@ -1465,7 +1465,7 @@ ${draws(result.rule.dmVariants, preview)}
 ${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
 ${result.rule.trigger === "live_comment" ? html`<p class="hint">${s.liveNote}</p>` : result.rule.trigger === "mention" ? html`<p class="hint">${s.mentionNote}</p>` : !byComment(result.rule.trigger) ? html`<p class="hint">${s.messageNote}</p>` : ""}
 ${steps && steps.steps.length > 2 ? html`<h3>${t.flows.simulatorSteps}</h3>${flowList(steps, { id: "sim-steps", rule: { trigger: result.rule.trigger } })}` : ""}
-${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants)}` : ""}`
+${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants, named)}` : ""}`
     : ""
 }
 </section>`;
@@ -1507,6 +1507,11 @@ ${accounts.map((a) => html`<option value="${a.id}"${attr("selected", input.accou
 <label for="user">${s.user}</label>
 <input type="text" id="user" name="user" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" value="${input.user ?? ""}" aria-describedby="sim-user-hint">
 <span id="sim-user-hint" class="hint">${s.userHint}</span>
+</div>
+<div class="field">
+<label for="sim-username">${s.username}</label>
+<input type="text" id="sim-username" name="username" maxlength="31" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${input.username ?? ""}" aria-describedby="sim-username-hint">
+<span id="sim-username-hint" class="hint">${fill(s.usernameHint, { username: "{username}", sample: `@${s.sampleUsername}` })}</span>
 </div>
 ${foot(html`<button type="submit" class="btn btn-primary">${s.submit}</button>`)}
 </form>
@@ -2261,7 +2266,7 @@ ${errs.map((e) => html`<p class="field-error">${e}</p>`)}
 
 // An error of a graph, in words, with the step it is about.
 export const flowError = (e, graph = null) => {
-  const msg = fill(Object.hasOwn(t.flows.err, e.code) ? t.flows.err[e.code] : t.flows.err.malformed, { n: e.n });
+  const msg = fill(Object.hasOwn(t.flows.err, e.code) ? t.flows.err[e.code] : t.flows.err.malformed, { n: e.n, username: "{username}" });
   const s = e.step && graph ? graph.steps.find((x) => x.id === e.step) : null;
   return s ? fill(t.flows.err.where, { step: stepName(s), error: msg }) : msg;
 };

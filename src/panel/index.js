@@ -14,6 +14,7 @@ import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
 import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
+import { USERNAME_OK, fillUsername, filledLength } from "../username.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
@@ -648,12 +649,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (needsKeywords(trigger, raw.any_reply) && !raw.keywords.some((k) => normalize(k))) errors.keywords = trigger === "story_reply" ? t.rules.err.keywordsReply : t.rules.err.keywords;
     if (locked) raw.dm_variants = (store.flow(currentId ?? copyId)?.graph?.steps ?? []).find((s) => s.type === "message")?.variants ?? [];
     else if (!raw.dm_variants.length) errors.dm = t.rules.err.dm;
-    else if (raw.dm_variants.some((v) => v.text.length > 1000)) errors.dm = t.rules.err.dmLong;
+    else if (raw.dm_variants.some((v) => filledLength(v.text) > 1000)) errors.dm = t.rules.err.dmLong;
     if (!locked && badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
     if (raw.enabled && notWritten(currentId ?? copyId)) errors.enabled = t.rules.err.unwritten;
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
     if (badWeight(raw.over_limit_variants)) errors.overWeight = t.rules.err.weight;
-    if (raw.over_limit_variants.some((v) => v.text.length > 1000)) errors.overText = t.rules.err.dmLong;
+    if (raw.over_limit_variants.some((v) => filledLength(v.text) > 1000)) errors.overText = t.rules.err.dmLong;
     if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
     if (raw.media_mode === "these") {
       if (!raw.media_ids.length) errors.posts = t.rules.err.posts;
@@ -1384,10 +1385,12 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/simulator" && form) {
       const typedTrigger = String(form.get("trigger") ?? "comment");
       const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
-      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: NO_KEYWORDS.includes(trigger) ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
+      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: NO_KEYWORDS.includes(trigger) ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim(), username: String(form.get("username") ?? "").trim().replace(/^@/, "").slice(0, 30) };
+      // {username} as it would be filled: the name typed, or an example.
+      const named = (text) => fillUsername(text, USERNAME_OK.test(input.username) ? input.username : t.simulator.sampleUsername);
       // Nothing is stored: decide() only reads.
       const result = processor.decide({ trigger, first: input.first, accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
-      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, steps: result.rule?.id ? (store.flow(result.rule.id)?.graph ?? null) : null, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
+      return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, steps: result.rule?.id ? (store.flow(result.rule.id)?.graph ?? null) : null, preview: (text) => (result.rule ? processor.preview(result.rule, named(text)) : named(text)), named }));
     }
 
     // An incoming message, made up: stored as a real one from a made-up person, marked simulated, then shown.
