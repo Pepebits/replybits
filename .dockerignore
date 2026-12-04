@@ -10,3 +10,4 @@ docs
 README.md
 docker-compose.yml
 .DS_Store
+scripts/migration-fixture.js
