@@ -44,12 +44,14 @@ test("webhook setup: message_echoes refused, the same fields go without it; the 
   assert.deepEqual([before.ok, before.found, before.missing.length > 0], [true, false, true]);
   const out = await configureWebhook({ meta, app, publicUrl: "https://dm.example.test" });
   assert.equal(out.ok, true);
-  assert.equal(out.fields, CANDIDATES[1]);
-  assert.ok(!out.fields.includes("message_echoes"));
+  // Meta named message_echoes: the next set without it, the extra fields kept.
+  const noEchoes = CANDIDATES.find((c) => !c.includes("message_echoes"));
+  assert.equal(out.fields, noEchoes);
+  assert.ok(!out.fields.includes("message_echoes") && out.fields.includes("live_comments") && out.fields.includes("mentions"));
   assert.match(out.refused[0].error, /message_echoes/);
-  assert.deepEqual(fetch.state.posts, [CANDIDATES[0], CANDIDATES[1]]);
+  assert.deepEqual(fetch.state.posts, [CANDIDATES[0], noEchoes]);
   const after = await checkWebhook({ meta, app, publicUrl: "https://dm.example.test" });
-  assert.deepEqual([after.found, after.sameUrl, after.active, after.missing, after.echoes], [true, true, true, [], false]);
+  assert.deepEqual([after.found, after.sameUrl, after.active, after.missing, after.extrasMissing, after.echoes], [true, true, true, [], [], false]);
   assert.equal((await configureWebhook({ meta, app, publicUrl: "" })).reason, "no_public_url");
 });
 
@@ -78,7 +80,7 @@ test("webhook setup: Ajustes shows what to paste with the token masked, checks, 
   assert.match(ask, /¿Configurar el webhook de «default» en Meta\?/);
   const set = await p.post("/panel/settings/apps/1/webhook/set");
   assert.equal(set.status, 200);
-  assert.match(set.text, /Webhook configurado en Meta con los campos: comments, messages, messaging_seen/);
+  assert.match(set.text, /Webhook configurado en Meta con los campos: comments, live_comments, mentions, messages, messaging_seen/);
   assert.match(set.text, /Están todos los campos necesarios\./);
   assert.ok(!fetch.state.sub.fields.some((f) => f.name === "message_echoes"));
   assert.equal(p.app.store.events(5, 0)[0].kind, "apps.webhook_set");
@@ -113,7 +115,7 @@ test("webhook setup: an account is subscribed again from Cuentas, its fields lis
   assert.equal(p.app.alerts.active()[0].kind, "not_subscribed");
   const done = await p.post(`/panel/accounts/${ACCOUNT}/subscribe`);
   assert.equal(done.location, "/panel/accounts?m=accounts.subscribed");
-  assert.equal(fetch.state.accountFields, "comments,messages,messaging_seen,messaging_postbacks,message_reactions,message_edit");
+  assert.equal(fetch.state.accountFields, "comments,live_comments,mentions,messages,messaging_seen,messaging_postbacks,message_reactions,message_edit");
   const page = (await p.request(done.location)).text;
   assert.match(page, /Cuenta suscrita otra vez a sus campos\./);
   assert.match(page, /<summary>Campos suscritos<\/summary><ul class="field-list"><li class="mono">comments<\/li>/);

@@ -14,6 +14,7 @@ export const ALERT_KINDS = {
   messaging_disabled: { audience: "all", account: true, href: "/accounts" },
   blocked: { audience: "all", account: true, href: "/log" },
   not_subscribed: { audience: "all", account: true, href: "/accounts" },
+  fields_missing: { audience: "all", account: true, href: "/settings/apps" },
   queue_stuck: { audience: "all", account: false, href: "/log" },
   webhook_silent: { audience: "all", account: false, href: "/settings/apps" },
   token_refresh_failed: { audience: "admin", account: true, href: "/accounts" },
@@ -32,6 +33,9 @@ const EVENT_ALERT_MS = DAY;
 const PUSH_FAILURES = 3;
 // An outgoing notification still failing at its third try.
 const NOTIFY_ATTEMPTS = 3;
+
+// The webhook field each of these triggers needs, besides comments.
+const TRIGGER_FIELD = { live_comment: "live_comments", mention: "mentions" };
 
 const keyOf = (kind, account) => (ALERT_KINDS[kind]?.account ? `${kind}:${account ?? ""}` : kind);
 const short = (s) => (s == null ? null : String(s).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
@@ -127,6 +131,10 @@ export function createAlerts({ store, config, log, now = Date.now, accounts, get
       // has not got to yet.
       const tried = a.subscribed_at != null || a.subscribe_error != null;
       set(has && a.token_ok && tried && !fields.includes("messages"), "not_subscribed", { account: a.id, detail: a.subscribe_error ?? null });
+      // An automation for live comments or mentions that covers this account, while the account does not get that field.
+      const wanted = new Set(getRules().filter((r) => r.enabled !== false && !r.archived_at && (r.accountId == null || r.accountId === a.id)).map((r) => TRIGGER_FIELD[r.trigger]).filter(Boolean));
+      const lacking = [...wanted].filter((f) => !fields.includes(f));
+      set(has && a.token_ok && tried && fields.includes("comments") && lacking.length > 0, "fields_missing", { account: a.id, detail: lacking.join(", ") });
     }
     for (const row of store.alerts()) {
       if (row.resolved_at != null) continue;

@@ -376,9 +376,11 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .check-block > span { display: grid; gap: 2px; }
 /* An automation's form shows the fields its trigger uses: each field says which triggers it is for (data-for). */
 .rule-form:has(input[name="trigger"][value="comment"]:checked) [data-for]:not([data-for~="comment"]),
+.rule-form:has(input[name="trigger"][value="live_comment"]:checked) [data-for]:not([data-for~="live_comment"]),
 .rule-form:has(input[name="trigger"][value="dm"]:checked) [data-for]:not([data-for~="dm"]),
 .rule-form:has(input[name="trigger"][value="story_reply"]:checked) [data-for]:not([data-for~="story_reply"]),
-.rule-form:has(input[name="trigger"][value="story_mention"]:checked) [data-for]:not([data-for~="story_mention"]) { display: none; }
+.rule-form:has(input[name="trigger"][value="story_mention"]:checked) [data-for]:not([data-for~="story_mention"]),
+.rule-form:has(input[name="trigger"][value="mention"]:checked) [data-for]:not([data-for~="mention"]) { display: none; }
 
 /* The posts of an automation: the list only while "these posts" is picked (without :has() it always shows). */
 .rule-form:not(:has(input[name="media_mode"][value="these"]:checked)) [data-posts] { display: none; }

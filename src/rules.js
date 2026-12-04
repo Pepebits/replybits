@@ -40,15 +40,22 @@ export function pickVariant(list, random = Math.random) {
   return list.at(-1).text;
 }
 
-// What sets an automation off. comment: a comment with a keyword (the only one before). dm: a direct message with a
-// keyword. story_reply: a reply to one of the account's stories, with a keyword or any. story_mention: a story that
-// mentions the account; it has no words to match.
-export const TRIGGERS = ["comment", "dm", "story_reply", "story_mention"];
+// What sets an automation off. comment: a comment with a keyword (the only one before). live_comment: a comment with a
+// keyword on a live video of the account. dm: a direct message with a keyword. story_reply: a reply to one of the
+// account's stories, with a keyword or any. story_mention: a story that mentions the account; it has no words to match.
+// mention: another account mentions this one in a post or in a comment (not in a story); no words to match either.
+export const TRIGGERS = ["comment", "live_comment", "dm", "story_reply", "story_mention", "mention"];
+// The triggers answered with a private reply to a comment (by its id), never inside a conversation's 24-hour window.
+// Only "comment" may also have a public reply, posts to pick and the over-limit ask.
+export const COMMENT_TRIGGERS = ["comment", "live_comment", "mention"];
+// The triggers without words to match.
+export const NO_KEYWORDS = ["story_mention", "mention"];
+export const byComment = (trigger) => COMMENT_TRIGGERS.includes(trigger ?? "comment");
 // The trigger as the figures keep it (daily_stats.trigger).
-export const STAT_TRIGGER = { comment: "comment_keyword", dm: "dm_keyword", story_reply: "story_reply", story_mention: "story_mention" };
+export const STAT_TRIGGER = { comment: "comment_keyword", live_comment: "live_comment", dm: "dm_keyword", story_reply: "story_reply", story_mention: "story_mention", mention: "mention" };
 export const statTrigger = (trigger) => STAT_TRIGGER[TRIGGERS.includes(trigger) ? trigger : "comment"];
 // Whether a trigger matches words: a story mention never does, a story reply may match any reply.
-export const needsKeywords = (trigger, anyReply = false) => trigger === "comment" || trigger === "dm" || (trigger === "story_reply" && !anyReply);
+export const needsKeywords = (trigger, anyReply = false) => trigger === "comment" || trigger === "live_comment" || trigger === "dm" || (trigger === "story_reply" && !anyReply);
 
 // Which posts a comment automation answers on: every post, these posts (a list of ids), or the next post published
 // after it was saved (it waits, then binds to the first post it sees and becomes "these").
@@ -74,7 +81,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (!TRIGGERS.includes(trigger)) throw new Error(`rule "${name}": "trigger" must be one of ${TRIGGERS.join(", ")}`);
       const anyReply = trigger === "story_reply" && (r.any_reply === true || r.any_reply === 1 || r.anyReply === true);
       const firstOnly = trigger === "dm" && (r.first_only === true || r.first_only === 1 || r.firstOnly === true);
-      const keywords = trigger === "story_mention" ? [] : (Array.isArray(r.keywords) ? r.keywords : [r.keywords]).map((k) => String(k ?? "").trim()).filter((k) => normalize(k));
+      const keywords = NO_KEYWORDS.includes(trigger) ? [] : (Array.isArray(r.keywords) ? r.keywords : [r.keywords]).map((k) => String(k ?? "").trim()).filter((k) => normalize(k));
       if (needsKeywords(trigger, anyReply) && !keywords.length) throw new Error(`rule "${name}": at least one keyword`);
       const dmVariants = variants(r.dm_variants ?? r.dm_text, `rule "${name}": "dm_text"`);
       if (!dmVariants.length) throw new Error(`rule "${name}": "dm_text" is required`);
@@ -128,7 +135,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
 // first. `first`: a direct message from someone who never wrote before; a "first message only" rule needs it, and
 // wins over the others when it matches. A rule waiting for the next post matches nothing until it is bound to one.
 export function findRule(rules, { text, mediaId, accountId = null, trigger = "comment", first = false }) {
-  const words = (r) => (r.trigger === "story_mention" || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text)));
+  const words = (r) => (NO_KEYWORDS.includes(r.trigger) || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text)));
   const mine = rules.filter((r) => r.enabled !== false && (r.trigger ?? "comment") === trigger && (r.accountId == null || r.accountId === accountId) && (!r.firstOnly || first) && r.mediaMode !== "next" && words(r));
   const ids = (r) => r.mediaIds ?? (r.mediaId != null ? [r.mediaId] : []);
   const post = (r) => mediaId != null && ids(r).includes(mediaId);

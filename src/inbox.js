@@ -16,13 +16,43 @@ export const typedText = (v) => String(v ?? "").replace(/\r\n?/g, "\n").trim();
 // there: it is not one of the fields that call takes, so it is only switched on for the app (APP_FIELDS).
 // Reactions (message_reactions) and edits (message_edit) are asked for too; an app that refuses those two still gets
 // the rest, and failing that its comments.
-export const FIELDS = "comments,messages,messaging_seen,messaging_postbacks,message_reactions,message_edit";
-export const FIELDS_MESSAGES = "comments,messages,messaging_seen,messaging_postbacks";
+// Comments on live videos (live_comments) and mentions of the account in a post or a comment (mentions) are asked for
+// with every set: an app that refuses one of them keeps the other and everything else. Meta's table has no "mentions"
+// field for Instagram login (mentions come inside "comments" there), so such an app may refuse it.
+// https://developers.facebook.com/documentation/instagram-platform/webhooks/fields
+export const EXTRA_FIELDS = ["live_comments", "mentions"];
+const withExtras = (list, extras = EXTRA_FIELDS) => ["comments", ...extras, ...list.split(",").filter((f) => f !== "comments")].join(",");
+const BASE_ALL = "comments,messages,messaging_seen,messaging_postbacks,message_reactions,message_edit";
+const BASE_MESSAGES = "comments,messages,messaging_seen,messaging_postbacks";
+export const FIELDS = withExtras(BASE_ALL);
+export const FIELDS_MESSAGES = withExtras(BASE_MESSAGES);
 export const FIELDS_COMMENTS = "comments";
+// Every set tried, biggest first: with both extra fields, with one, with none, at each of the three levels.
+const extraSets = [EXTRA_FIELDS, ["live_comments"], ["mentions"], []];
+export const FIELD_SETS = [BASE_ALL, BASE_MESSAGES, FIELDS_COMMENTS].flatMap((base) => extraSets.map((x) => withExtras(base, x)));
 // The fields `set-webhook` switches on for the app itself. Echoes are the account's own messages, sent from here or
 // from the Instagram app; without them a reply typed in the app does not show in the inbox.
-export const APP_FIELDS = "comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit";
-export const APP_FIELDS_MESSAGES = "comments,messages,message_echoes,messaging_seen,messaging_postbacks";
+export const APP_FIELDS = withExtras("comments,messages,message_echoes,messaging_seen,messaging_postbacks,message_reactions,message_edit");
+export const APP_FIELDS_MESSAGES = withExtras("comments,messages,message_echoes,messaging_seen,messaging_postbacks");
+// The field a refusal names, when Meta's words say which one ("Param subscribed_fields[2] must be one of ...",
+// "Param fields[2] ... got "message_echoes""), or null. `fields`: the list that was asked for.
+export function refusedField(fields, error) {
+  const text = String(error ?? "");
+  const list = String(fields).split(",");
+  const got = text.match(/got \\?"([a-z_]{1,40})\\?"/)?.[1];
+  if (got && list.includes(got)) return got;
+  const i = text.match(/fields\[(\d{1,2})\]/)?.[1];
+  return i != null && Number(i) < list.length ? list[Number(i)] : null;
+}
+// The next set to try after one was refused: the first smaller one that has none of the fields Meta named.
+export function nextFieldSet(sets, tried, named) {
+  return sets.find((f) => !tried.has(f) && !f.split(",").some((n) => named.has(n))) ?? null;
+}
+// What an account's subscription has: messages, reactions and edits, and each extra field.
+export const subscriptionOf = (fields) => {
+  const list = String(fields ?? "").split(",").filter(Boolean);
+  return { comments: list.includes("comments"), messages: list.includes("messages"), extras: list.includes("message_reactions"), live: list.includes("live_comments"), mentions: list.includes("mentions") };
+};
 // A reply typed in the panel that failed for good may be sent again by its user, unless its error says it may have
 // gone out (processor.js: MAY_HAVE_BEEN_SENT) or there is nobody to send it to any more.
 export const RETRY_UNSAFE = ["may_have_been_sent", "contact deleted", "account removed"];
@@ -220,19 +250,30 @@ export function createInbox({ store, accounts, meta, config, log, now = Date.now
 
   // Each account told to send its comments and messages here. An account whose app does not have the message fields
   // ticked yet keeps at least its comments. Nothing here stops the service: what failed is shown under Accounts.
+  // A refusal that names a field drops that field from every set tried after it; one that names none goes to the next
+  // smaller set.
   async function subscribe(account) {
     let error = null;
-    for (const fields of [FIELDS, FIELDS_MESSAGES, FIELDS_COMMENTS]) {
+    const tried = new Set();
+    const named = new Set();
+    let fields = FIELDS;
+    while (fields) {
+      tried.add(fields);
       try {
         await meta.subscribeAccount(account.token, account.id, fields);
         store.setSubscription(account.id, fields, error, now());
-        // Without reactions and edits the inbox still works: only the comments alone count as a failure here.
-        return fields !== FIELDS_COMMENTS;
+        // Without reactions, edits, live comments or mentions the inbox still works: only the comments without the
+        // messages count as a failure here.
+        return fields.split(",").includes("messages");
       } catch (err) {
         const why = log.redact(String(err.message ?? err)).slice(0, 300);
         error ??= why;
-        if (fields === FIELDS_COMMENTS) store.setSubscription(account.id, null, why, now());
-        else log("subscribe", { level: "warn", account_id: account.id, decision: "fallback", fields: fields === FIELDS ? FIELDS_MESSAGES : FIELDS_COMMENTS, error: why });
+        const refused = refusedField(fields, why);
+        if (refused && refused !== "comments") named.add(refused);
+        const next = nextFieldSet(FIELD_SETS, tried, named);
+        if (!next) store.setSubscription(account.id, null, why, now());
+        else log("subscribe", { level: "warn", account_id: account.id, decision: "fallback", fields: next, ...(refused ? { refused } : {}), error: why });
+        fields = next;
       }
     }
     return false;

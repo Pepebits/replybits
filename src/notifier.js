@@ -47,8 +47,10 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
       `${p.dry_run ? "ReplyBits (dry run)" : "ReplyBits"}: ${p.rule}\n` +
       line("Account", p.account.username ? `@${p.account.username}` : p.account.id) +
       line("From", p.commenter?.username ? `@${p.commenter.username}` : p.commenter?.id) +
-      // A message, a story reply or a mention has no comment: its text stays in the inbox.
-      (p.comment ? line("Comment", p.comment.text) : line("Trigger", p.trigger));
+      // A message, a story reply or a story mention has no comment: its text stays in the inbox. A live comment or a
+      // mention has one, and says what it was.
+      (p.trigger && p.trigger !== "comment" ? line("Trigger", p.trigger) : "") +
+      (p.comment ? line("Comment", p.comment.text) : "");
     const res = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
