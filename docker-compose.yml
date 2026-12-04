@@ -1,8 +1,9 @@
 services:
   replybits:
-    # 1.2.x only: patches arrive with `docker compose pull`, a new minor version is a change made on purpose (take a
-    # backup first: see "Backups and restore" in the README).
-    image: pepebits/replybits:1.2
+    # 1.5.x only: patches arrive with `docker compose pull`, a new minor version is a change made on purpose (take a
+    # backup first: see "Backups and restore" in the README; a newer release also keeps a copy of the database next to
+    # it before it changes its tables).
+    image: pepebits/replybits:1.5
     # To build from this folder instead of pulling the image:
     # build: .
     restart: unless-stopped
