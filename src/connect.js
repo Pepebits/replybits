@@ -58,7 +58,8 @@ export function createConnector({ config, store, meta, accounts, apps, box, log,
       if (!code) return { ok: false, status: 400, reason: "missing_code" };
       store.setSetting("login_states", JSON.stringify([...used, state].slice(-200))); // a state works once
       try {
-        const token = await meta.exchangeCode({ appId: app.app_id, appSecret: app.app_secret, redirectUri: redirectUri(), code });
+        const { token, expiresIn } = await meta.exchangeCode({ appId: app.app_id, appSecret: app.app_secret, redirectUri: redirectUri(), code });
+        const expiresAt = expiresIn ? now() + expiresIn * 1000 : null;
         log.addSecret(token);
         const shared = await meta.assignedAccounts(token);
         if (!shared.length) {
@@ -70,7 +71,7 @@ export function createConnector({ config, store, meta, accounts, apps, box, log,
         const partial = [];
         for (const a of shared) {
           const id = String(a.id);
-          accounts.save({ id, username: a.username ?? null, token, appId: app.id });
+          accounts.save({ id, username: a.username ?? null, token, appId: app.id, expiresAt });
           // Comments and messages; an app without the message fields ticked keeps at least the comments.
           if (!(await subscribe(accounts.get(id)))) {
             const fields = store.account(id)?.subscribed_fields;

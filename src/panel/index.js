@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { LANGS, t, fill, withRequest, requestContext, validLang, DEFAULT_LANG } from "./strings/index.js";
 import { HUMAN_AGENT_MS, RETRY_UNSAFE, WEBHOOK_SEEN, replyTooLong, retryable, typedText } from "../inbox.js";
 import { PENDING_ID } from "../accounts.js";
+import { ALERT_KINDS } from "../alerts.js";
 import { Busy, PASSWORD_MIN, ROLES, USERNAME, cleanUsername, createAuth } from "./auth.js";
 import { createUsers } from "./users.js";
 import { THEMES, deviceLabel, convoView, messageView, quickRepliesPage, contactPage, contactsPage, flowEditorPage, flowError, flowFormPage, flowViewPage, inboxPage, threadPage, accountPage, accountsPage, appFormPage, asks, confirmPage, forcedPasswordPage, historyPage, homePage, userPage, usersPage, logPage, loginCodePage, loginPage, messagePage, recoveryCodesPage, ruleFormPage, ruleStartPage, rulesPage, settingsAppsPage, settingsLogPage, settingsNotifyPage, settingsPage, setupPage, simulatorPage } from "./views.js";
@@ -254,7 +255,7 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null }) {
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null, alerts = null }) {
   const auth = createAuth({ config, store, box, log, now });
   // A live stream lasts as long as its session, judged as a request would judge it.
   live?.setAlive(auth.alive);
@@ -337,7 +338,18 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       subscribedFields: a.subscribed_fields ?? null,
       subscribeError: a.subscribe_error ?? null,
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
+      tokenExpiresAt: a.token ? (a.token_expires_at ?? null) : null,
     }));
+  // The alerts this user sees, in the page's language: an editor only the ones about their work, and a link only to a
+  // page their role opens. The details Meta gave are only for the kinds that come from Meta or a receiver.
+  const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "blocked", "not_subscribed", "token_refresh_failed", "notify_failing", "push_failing"]);
+  const alertsFor = (user) =>
+    (alerts?.active({ role: user.role }) ?? []).map((row) => {
+      const w = alerts.words(row, t.lang);
+      const href = ALERT_KINDS[row.kind]?.href ?? null;
+      const path = href ? href.split("#")[0] : null;
+      return { key: row.key, kind: row.kind, title: w.title, fix: w.fix, startedAt: row.started_at, detail: WITH_DETAIL.has(row.kind) ? row.detail : null, href: path && RANK[user.role] >= RANK[needs("GET", path)] ? href : null };
+    });
   const view = (session) => ({ csrf: session.csrf, dryRun: config.dryRun, me: { id: session.user.id, username: session.user.username, role: session.user.role } });
   // What the log shows: the days it keeps, and the queue.
   const since = () => now() - config.retentionDays * DAY;
@@ -781,8 +793,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     const me = session.user;
     let m;
-    // The number next to the inbox in the menu, for every page of this request.
+    // The number next to the inbox in the menu, and the alerts, for every page of this request.
     requestContext().unread = store.inboxState().unread;
+    requestContext().alerts = alertsFor(me);
 
     if (path === "/logout" && form) return logout(req, res, session);
     if (path === "/login" || path === "/login/code" || path === "/setup" || path === "/password") return redirect(res, BASE);
@@ -802,7 +815,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(
         res,
         200,
-        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), overLimit: all.some((r) => r.over_limit && !r.archived_at), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows }),
+        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), overLimit: all.some((r) => r.over_limit && !r.archived_at), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows, alerts: requestContext().alerts }),
       );
     }
 

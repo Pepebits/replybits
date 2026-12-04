@@ -48,6 +48,9 @@ for (const release of FIXTURES) {
       copy.close();
       // A release with an inbox kept its message.
       if (release !== "1.0.0") assert.equal(app.store.contactCount(), 1);
+      // The new tables work on the old file.
+      app.alerts.raise("token_invalid", { account: ACCOUNT });
+      assert.equal(app.alerts.active().length, 1);
     } finally {
       app.store.close();
     }

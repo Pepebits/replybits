@@ -305,6 +305,19 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   last_ok_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions (user_id);
+-- The owner's alerts (alerts.js): one row per condition (its kind, and the account when it is about one). A row stays
+-- once resolved, so a condition that comes back within a day is not delivered again. detail: Meta's words, cut short.
+-- notified_at: when it was last delivered (Telegram, the webhook, browser notifications).
+CREATE TABLE IF NOT EXISTS alerts (
+  key         TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  account_id  TEXT,
+  detail      TEXT,
+  started_at  INTEGER NOT NULL,
+  seen_at     INTEGER NOT NULL,
+  resolved_at INTEGER,
+  notified_at INTEGER
+);
 -- Quick replies: texts the business saves to put in the composer with one tap, at most QUICK_MAX of them. Its own
 -- words, not anybody's personal data: stored as they are. position: their order in the bar.
 CREATE TABLE IF NOT EXISTS quick_replies (
@@ -346,7 +359,9 @@ const ADDED = {
     // texts to draw from ([{ text, weight }], empty for the default one).
     over_limit: "INTEGER NOT NULL DEFAULT 0", over_limit_replies: "TEXT NOT NULL DEFAULT '[]'" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
-  accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER" },
+  // token_expires_at: when the token stops working, when known (Instagram login tokens: 60 days from when they were
+  // issued or renewed).
+  accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER", token_expires_at: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
   // run_id: a message sent by a step of a run after its first one.
   // rev: moves on with every change, so a change made over a run read before another one is refused (a tap that came
@@ -364,7 +379,8 @@ const ADDED = {
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
-  sessions: { user_id: "INTEGER" },
+  // remember: 1 when "Recordar este navegador" was ticked at sign-in: the session lasts 30 days, not 12 hours.
+  sessions: { user_id: "INTEGER", remember: "INTEGER NOT NULL DEFAULT 0" },
   // theme: light | dark | auto, NULL meaning auto. lang: a panel language, NULL meaning the installation's.
   // push_preview: 1 when the user's browser notifications may show who wrote and the start of the message.
   users: { must_change_until: "INTEGER", theme: "TEXT", lang: "TEXT", push_preview: "INTEGER NOT NULL DEFAULT 0" },
@@ -1405,14 +1421,33 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     accounts: () => q(`SELECT * FROM accounts ORDER BY connected_at, id`).all().map(accountRow),
     account: (id) => accountRow(q(`SELECT * FROM accounts WHERE id = ?`).get(String(id)) ?? null),
     // New account, or a new token / username for one we have. Empty values keep what was stored.
-    saveAccount({ id, username = null, token = null, appId = null }, now) {
-      q(`INSERT INTO accounts (id, username, token, token_at, token_ok, connected_at, app_id) VALUES (?, ?, ?, ?, 1, ?, ?)
+    // `expiresAt`: when that token stops working, when known; a new token without one has no known expiry.
+    saveAccount({ id, username = null, token = null, appId = null, expiresAt = null }, now) {
+      q(`INSERT INTO accounts (id, username, token, token_at, token_ok, connected_at, app_id, token_expires_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            username = COALESCE(excluded.username, username),
            app_id = COALESCE(excluded.app_id, app_id),
            token_at = CASE WHEN excluded.token IS NULL THEN token_at ELSE excluded.token_at END,
            token_ok = CASE WHEN excluded.token IS NULL THEN token_ok ELSE 1 END,
-           token = COALESCE(excluded.token, token)`).run(String(id), username, token ? box.seal(token) : null, token ? now : null, now, appId);
+           token_expires_at = CASE WHEN excluded.token IS NULL THEN token_expires_at ELSE excluded.token_expires_at END,
+           token = COALESCE(excluded.token, token)`).run(String(id), username, token ? box.seal(token) : null, token ? now : null, now, appId, token && Number.isFinite(expiresAt) ? expiresAt : null);
+    },
+    // ---------- the owner's alerts (alerts.js) ----------
+    alert: (key) => q(`SELECT * FROM alerts WHERE key = ?`).get(String(key)) ?? null,
+    alerts: () => q(`SELECT * FROM alerts ORDER BY started_at, key`).all(),
+    saveAlert: (a) =>
+      q(`INSERT INTO alerts (key, kind, account_id, detail, started_at, seen_at, resolved_at, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET detail = excluded.detail, started_at = excluded.started_at, seen_at = excluded.seen_at, resolved_at = excluded.resolved_at, notified_at = excluded.notified_at`).run(
+        a.key, a.kind, a.account_id ?? null, a.detail ?? null, a.started_at, a.seen_at, a.resolved_at ?? null, a.notified_at ?? null),
+    deleteAlert: (key) => q(`DELETE FROM alerts WHERE key = ?`).run(String(key)).changes > 0,
+    // The oldest message due to go out (a private reply or a reply typed in the inbox), of an account that may send now:
+    // when it was due, or null. A queue that works keeps this within seconds of now.
+    oldestDue(now, blocked = []) {
+      const skip = (col) => (blocked.length ? `AND (${col} IS NULL OR ${col} NOT IN (${blocked.map(() => "?").join(",")}))` : "");
+      const a = db.prepare(`SELECT MIN(COALESCE(retry_at, created_at)) AS at FROM comments WHERE status = 'queued' AND claimed_at IS NULL AND COALESCE(retry_at, created_at) <= ? ${skip("account_id")}`).get(now, ...blocked).at;
+      const b = db.prepare(`SELECT MIN(retry_at) AS at FROM messages WHERE status = 'queued' AND claimed_at IS NULL AND retry_at <= ? ${skip("account_id")}`).get(now, ...blocked).at;
+      const both = [a, b].filter((v) => v != null);
+      return both.length ? Math.min(...both) : null;
     },
     setTokenOk: (id, ok) => q(`UPDATE accounts SET token_ok = ? WHERE id = ?`).run(ok ? 1 : 0, String(id)),
     // An account kept from an older install without its id takes the id of the first webhook it gets.

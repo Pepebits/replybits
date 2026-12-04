@@ -131,6 +131,8 @@ Two kinds of values. Secrets are never logged.
 | `HEALTH_TOKEN` | | 16 characters or more (`openssl rand -base64 24`). With `Authorization: Bearer <it>`, `/healthz` gives the details; without, only `{"ok":true}` |
 | `REPLYBITS_ENVIRONMENT` | `production` | The environment name sent with error reports |
 | `NOTIFY_MAX_ATTEMPTS` | `6` | Tries per notification |
+| `ALERT_QUEUE_MINUTES` | `15` | Minutes a message that could go out (not held by Meta, not over the hourly budget) may wait before the "queue stuck" alert. See [Alerts](#alerts) |
+| `ALERT_WEBHOOK_HOURS` | `48` | Hours without a webhook, while automations are on, before the "nothing comes from Meta" alert |
 | `SEND_GAP_MS` | `1000` | Pause between two sends |
 | `MAX_ATTEMPTS` | `12` | Tries per private reply |
 | `GRAPH_VERSION` | `v26.0` | Version of Meta's API |
@@ -193,6 +195,25 @@ The server checks the role on every request; an editor gets "No permitido" for a
 - **Lost phone:** use a recovery code. Each one works once.
 - **Lost phone and recovery codes:** an administrator removes the second step under **Ajustes → Usuarios**, or `docker compose exec replybits node src/cli.js reset-2fa <username>` (without a name: `admin`). Turn it on again from the panel.
 - **Lost password:** an administrator sets a new one under **Ajustes → Usuarios**. Locked out of every administrator: put a new value in `PANEL_PASSWORD` (and the name in `PANEL_USERNAME` if it is not `admin`) and restart. That user gets the password, becomes an active administrator if they were not, and their sessions end; the second step stays as it was. `node src/cli.js users` lists the users and `node src/cli.js set-role <username> admin|editor` changes a role.
+
+### Alerts
+
+ReplyBits tells the owner when something stops working, without waiting for a customer to say so. Each condition is checked every minute and when it happens:
+
+| Alert | When | Who sees it |
+| --- | --- | --- |
+| Token refused | Meta answers a send with code 190, or the account's token is marked as not working | everyone |
+| Messages turned off in Instagram | Meta answers `403 code 200: ... disabled access to Instagram Direct Messaging Outside of Instagram App`. The fix: in the account's Instagram app, **Settings and activity → Messages and story replies → Connected tools → Allow access to messages** | everyone |
+| Meta block | code 368, a temporary block under Meta's rules | everyone |
+| Not subscribed to messages | the account's last subscription did not include `messages` (or failed) | everyone |
+| Queue stuck | a message that could go out has waited more than `ALERT_QUEUE_MINUTES` | everyone |
+| Nothing from Meta | no webhook for `ALERT_WEBHOOK_HOURS` while automations are on and an account is connected | everyone |
+| Token renewal failed | renewing an Instagram login token failed (tried again every 6 hours) | administrators |
+| Token about to expire | the token ends in less than 7 days | administrators |
+| Notifications failing | an outgoing notification (Telegram or webhook) failed 3 times or for good | administrators |
+| Browser notifications failing | a push service refused 3 deliveries in a row | administrators |
+
+An alert shows as a banner at the top of every page of the panel and in **Resumen → Estado del servicio → Avisos del servicio**, with since when, how to fix it and a link to where. It clears by itself when the condition does: the next message that goes out ends a block or "messages turned off", a working token ends "token refused", and a block nothing repeats for a day is taken as over. It is delivered through the outgoing notifications (an `alert.raised` or `alert.resolved` event to the webhook, a line to Telegram) and as a browser notification to every administrator who has them on: once when it starts and once when it ends, and never more than once a day for the same condition, however often it comes and goes. Failing outgoing notifications are only told through browser notifications, and failing browser notifications only through the outgoing ones. Instagram login tokens are renewed every week, in a dry run too, and their end date is kept and shown in **Cuentas**. The 6-hour task also subscribes again any account that lost its webhook fields. The log puts a plain explanation next to Meta's known refusals.
 
 ### Error reporting
 
@@ -373,6 +394,19 @@ With `NOTIFY_WEBHOOK_URL` set, each private reply (or each one a dry run would h
 const expected = "sha256=" + createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex");
 const ok = timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
 ```
+
+The same receiver gets the owner's [alerts](#alerts), with `X-ReplyBits-Event: alert.raised` or `alert.resolved`:
+
+```json
+{
+  "event": "alert.raised",
+  "alert": { "kind": "messaging_disabled", "state": "raised", "title": "...", "fix": "...", "started_at": "2026-12-04T10:00:00.000Z" },
+  "account": { "id": "17841400000000000", "username": "yourshop" },
+  "text": "Aviso: ..."
+}
+```
+
+`kind` is one of `token_invalid`, `messaging_disabled`, `blocked`, `not_subscribed`, `queue_stuck`, `webhook_silent`, `token_refresh_failed`, `token_expiring`, `notify_failing` (never sent through itself) and `push_failing`; `account` is `null` for the ones about the whole service; `title`, `fix` and `text` are in the installation's language. Telegram gets `text`.
 
 Answer with any `2xx`. Anything else is retried after 1, 2, 4, 8 and 16 minutes, then given up. [scripts/notify-receiver.js](scripts/notify-receiver.js) is a complete receiver to try it locally.
 

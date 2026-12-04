@@ -131,7 +131,8 @@ export function notification({ lang, preview, contact, message }) {
 
 // `post`: how a message reaches a push service (tests pass their own). `resolve`: name to addresses, as dns.lookup
 // with { all: true } answers.
-export function createPush({ store, config, log, post = pinnedPost, resolve = systemResolve, now = Date.now, watching = () => false }) {
+// `onResult(ok, error)`: what came of each delivery that reached a push service (the alerts listen).
+export function createPush({ store, config, log, post = pinnedPost, resolve = systemResolve, now = Date.now, watching = () => false, onResult = () => {} }) {
   const hosts = () => (Array.isArray(config.pushHosts) && config.pushHosts.length ? config.pushHosts : PUSH_HOSTS);
   // The server's key, made on the first start and kept sealed with the other secrets.
   let jwk = null;
@@ -170,7 +171,10 @@ export function createPush({ store, config, log, post = pinnedPost, resolve = sy
       const job = queue.shift();
       busy++;
       deliver(job)
-        .catch((e) => log("push", { level: "warn", decision: "fail", error: String(e.message ?? e).slice(0, 200) }))
+        .catch((e) => {
+          log("push", { level: "warn", decision: "fail", error: String(e.message ?? e).slice(0, 200) });
+          onResult(false, String(e.message ?? e).slice(0, 200));
+        })
         .finally(() => {
           busy--;
           pump();
@@ -208,6 +212,7 @@ export function createPush({ store, config, log, post = pinnedPost, resolve = sy
     await res.body?.cancel?.().catch(() => {});
     if (res.status >= 200 && res.status < 300) {
       store.pushDelivered(target.id, now());
+      onResult(true);
       return;
     }
     if (res.status === 404 || res.status === 410) {
@@ -216,6 +221,7 @@ export function createPush({ store, config, log, post = pinnedPost, resolve = sy
       return;
     }
     log("push", { level: "warn", decision: "fail", status: res.status });
+    onResult(false, `push service answered ${res.status}`);
   }
 
   // From the live check: the new messages people wrote, already stored. One notification per conversation and user.
@@ -247,5 +253,21 @@ export function createPush({ store, config, log, post = pinnedPost, resolve = sy
     return targets.length;
   }
 
-  return { publicKey, subscribe, notify, test, settled: () => (busy || queue.length ? new Promise((r) => idle.push(r)) : Promise.resolve()) };
+  // An alert to the owner: to every browser of every active administrator. Never personal data, so whatever their
+  // preview setting.
+  function alert({ lead, title, body = "", tag, url = "/panel" }) {
+    if (!store.hasPushSubscriptions()) return 0;
+    let n = 0;
+    for (const userId of store.pushUsers()) {
+      const user = store.user(userId);
+      if (!user || user.disabled || user.role !== "admin") continue;
+      for (const target of store.pushTargets(userId)) {
+        enqueue({ target, payload: { title: `${lead}: ${title}`, body, url, tag }, topic: "alert" });
+        n++;
+      }
+    }
+    return n;
+  }
+
+  return { publicKey, subscribe, notify, test, alert, setOnResult: (fn) => (onResult = fn), settled: () => (busy || queue.length ? new Promise((r) => idle.push(r)) : Promise.resolve()) };
 }

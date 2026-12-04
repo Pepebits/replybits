@@ -66,6 +66,10 @@ export function loadConfig(env = process.env) {
     telegramBotToken: str(env.NOTIFY_TELEGRAM_BOT_TOKEN),
     telegramChatId: str(env.NOTIFY_TELEGRAM_CHAT_ID),
     notifyMaxAttempts: int(env.NOTIFY_MAX_ATTEMPTS, 6),
+    // The owner's alerts: a message due to go out that waited this many minutes (and could have gone: neither held by
+    // Meta nor over the hourly budget), and no webhook for this many hours while automations are on.
+    alertQueueMinutes: int(env.ALERT_QUEUE_MINUTES, 15),
+    alertWebhookHours: int(env.ALERT_WEBHOOK_HOURS, 48),
     // /healthz answers only { "ok": true } to anybody; with "Authorization: Bearer <this>" (or an administrator's panel
     // session) it gives the state of every account, the queues and the webhook.
     healthToken: str(env.HEALTH_TOKEN),
