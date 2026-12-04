@@ -445,6 +445,7 @@ export default {
     noApps: "Add a Meta app before connecting an account.",
     goSettings: "Go to Settings",
     missingFor: "The app “{name}” is missing: {names}.",
+    editApp: "Complete the app",
     step2: "2. If the return page does not load, paste its address here",
     step2Body: "When you finish, Meta sends you back to {callback}. If your network cannot reach this server you will see a browser error: copy the full address from the address bar and paste it here.",
     pasteLabel: "Return address",
@@ -1417,6 +1418,26 @@ export default {
     title: "Instagram connection",
     ok: "Connected: {names}. You can close this page now.",
     panel: "Go to the panel",
+  },
+  // The first steps, in Resumen, until they are all done.
+  guide: {
+    title: "First steps",
+    intro: "Follow these steps so ReplyBits answers on Instagram. Each one is ticked by itself once it is done.",
+    count: "{done} of {total} done",
+    done: "Done",
+    todo: "To do",
+    go: "Go",
+    allDone: "All set. ReplyBits now answers on Instagram.",
+    hide: "Hide this list",
+    hidden: "First steps list hidden.",
+    steps: {
+      keys: { title: "Add your Meta app", hint: "The App ID, the secret and the verify token, in Settings → Meta apps." },
+      webhook: { title: "Verify the webhook", hint: "Meta checks the address when the webhook is saved. Use “Set up” on the app's card." },
+      account: { title: "Connect your Instagram account", hint: "With Meta's sign-in button, in Accounts." },
+      subscribed: { title: "Subscribe the account to its messages", hint: "It happens by itself when you connect. If it fails, press “Subscribe again” in Accounts." },
+      automation: { title: "Publish your first automation", hint: "A keyword and the message you want to send." },
+      test: { title: "Run a test", hint: "Ask for a test code in the automation and send it by private message to your account from another account." },
+    },
   },
   // The owner's alerts (src/alerts.js): a title and how to fix it. {account}: @name or id.
   alerts: {

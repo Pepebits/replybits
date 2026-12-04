@@ -141,6 +141,8 @@ test("periods: only 7, 30, 90 and all; anything else is 30, and the page says wh
 
   const p = await panel(t);
   await p.login();
+  // Meta has sent something: the figures (and their periods) show, not the first steps alone.
+  p.app.store.setSetting("webhook_at", String(p.app.clock.t));
   for (const [q, open] of [["", "30"], ["?period=7", "7"], ["?period=all", "all"], ["?period=%3Cscript%3E", "30"], ["?period=7&period=90", "7"]]) {
     const page = await p.request(`/panel${q}`);
     assert.equal(page.status, 200, q);

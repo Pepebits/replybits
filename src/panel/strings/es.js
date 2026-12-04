@@ -445,6 +445,7 @@ export default {
     noApps: "Antes de conectar una cuenta hay que añadir una app de Meta.",
     goSettings: "Ir a Ajustes",
     missingFor: "A la app «{name}» le falta: {names}.",
+    editApp: "Completar la app",
     step2: "2. Si la página de vuelta no carga, pega aquí su dirección",
     step2Body: "Al terminar, Meta te devuelve a {callback}. Si tu red no llega a este servidor verás un error del navegador: copia la dirección completa de la barra y pégala aquí.",
     pasteLabel: "Dirección de vuelta",
@@ -1417,6 +1418,26 @@ export default {
     title: "Conexión con Instagram",
     ok: "Conectada: {names}. Ya puedes cerrar esta página.",
     panel: "Ir al panel",
+  },
+  // The first steps, in Resumen, until they are all done.
+  guide: {
+    title: "Primeros pasos",
+    intro: "Sigue estos pasos para que ReplyBits responda en Instagram. Cada uno se marca solo cuando está hecho.",
+    count: "{done} de {total} hechos",
+    done: "Hecho",
+    todo: "Pendiente",
+    go: "Ir",
+    allDone: "Todo listo. ReplyBits ya responde en Instagram.",
+    hide: "Ocultar esta lista",
+    hidden: "Lista de primeros pasos ocultada.",
+    steps: {
+      keys: { title: "Añade tu app de Meta", hint: "El App ID, el secreto y el token de verificación, en Ajustes → Apps de Meta." },
+      webhook: { title: "Verifica el webhook", hint: "Meta comprueba la dirección cuando guardas el webhook. Usa «Configurar» en la tarjeta de la app." },
+      account: { title: "Conecta tu cuenta de Instagram", hint: "Con el botón de inicio de sesión de Meta, en Cuentas." },
+      subscribed: { title: "Suscribe la cuenta a sus mensajes", hint: "Se hace sola al conectar. Si falla, pulsa «Volver a suscribir» en Cuentas." },
+      automation: { title: "Publica tu primera automatización", hint: "Una palabra clave y el mensaje que quieres mandar." },
+      test: { title: "Haz una prueba", hint: "Pide un código de prueba en la automatización y escríbelo por privado a tu cuenta desde otra cuenta." },
+    },
   },
   // The owner's alerts (src/alerts.js): a title and how to fix it. {account}: @name or id.
   alerts: {

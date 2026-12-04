@@ -32,6 +32,8 @@ export const ACCESS = [
   { method: "POST", path: /^\/logout$/, role: "editor", sample: "/logout" },
   { method: "GET", path: /^\/(login|login\/code|setup|password)$/, role: "editor", sample: "/login" },
   { method: "GET", path: /^\/$/, role: "editor", sample: "/" },
+  // Hiding the first steps in Resumen once they are all done: administrators, who are the ones who see them.
+  { method: "POST", path: /^\/guide\/hide$/, role: "admin", sample: "/guide/hide" },
   { method: "GET", path: /^\/automations$/, role: "editor", sample: "/automations" },
   { method: "POST", path: /^\/automations$/, role: "editor", sample: "/automations" },
   { method: "GET", path: /^\/automations\/new$/, role: "editor", sample: "/automations/new" },
@@ -350,6 +352,24 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
       tokenExpiresAt: a.token ? (a.token_expires_at ?? null) : null,
     }));
+  // The first steps in Resumen, each read from real data: { steps: [{ key, done, href }], done, empty }. `empty`: there
+  // is nothing to count yet (no account, or nothing ever came in), so the figures give way to the list.
+  const guide = () => {
+    const list = apps.list();
+    const connected = accounts.list().filter((a) => a.id !== PENDING_ID && a.token);
+    const heard = Boolean(store.getSetting("webhook_at"));
+    const verified = heard || list.some((a) => store.getSetting(`webhook_verified:${a.id}`));
+    const first = list[0];
+    const steps = [
+      { key: "keys", done: list.some((a) => a.app_secret && a.verify_token), href: first ? `/settings/apps/${first.id}` : "/settings/apps/new" },
+      { key: "webhook", done: verified, href: first ? `/settings/apps#webhook-${first.id}` : "/settings/apps" },
+      { key: "account", done: connected.length > 0, href: "/accounts#connect" },
+      { key: "subscribed", done: connected.some((a) => String(a.subscribed_fields ?? "").split(",").includes("messages")), href: "/accounts" },
+      { key: "automation", done: store.rules().some((r) => r.enabled && !r.archived_at), href: "/automations/new" },
+      { key: "test", done: store.anyTestRun(), href: "/automations" },
+    ];
+    return { steps, done: steps.every((s) => s.done), empty: !connected.length || (!heard && !store.anyComment()) };
+  };
   // The alerts this user sees, in the page's language: an editor only the ones about their work, and a link only to a
   // page their role opens. The details Meta gave are only for the kinds that come from Meta or a receiver.
   const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "blocked", "not_subscribed", "token_refresh_failed", "notify_failing", "push_failing"]);
@@ -375,6 +395,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "rules.restored": () => t.rules.restoredOk,
     "accounts.removed": () => t.accounts.removed,
     "accounts.subscribed": () => t.accounts.resubscribed,
+    "guide.hidden": () => t.guide.hidden,
     "apps.checked": () => t.apps.webhook.checked,
     "settings.saved": () => t.settings.saved,
     "settings.same": () => t.settings.same,
@@ -422,7 +443,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
-  const links = () => apps.list().map((a) => ({ name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
+  const links = () => apps.list().map((a) => ({ id: a.id, name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
   const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
   // A path segment as it was typed, or null when it is not valid percent-encoding (a 404, never a 500).
   const safeDecode = (v) => {
@@ -855,10 +876,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       return page(
         res,
         200,
-        homePage({ ...view(session), twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), overLimit: all.some((r) => r.over_limit && !r.archived_at), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows, alerts: requestContext().alerts }),
+        homePage({ ...view(session), flash: flashOf(url), guide: me.role === "admin" && !store.getSetting("guide_hidden") ? guide() : null, twoStep: auth.totp.enabled(me.id), figures: figures(store, { period, now: now() }), top, triggers: byTrigger(store, { period, now: now() }), overview, countsClicks: all.some((r) => r.track_clicks), overLimit: all.some((r) => r.over_limit && !r.archived_at), health, accounts: accountRows(), recent: store.search({ since: since() }, 8).rows, alerts: requestContext().alerts }),
       );
     }
 
+    if (path === "/guide/hide" && form) {
+      if (guide().done) store.setSetting("guide_hidden", String(now()));
+      return redirect(res, `${BASE}?m=guide.hidden`);
+    }
     if (path === "/accounts" && get) return showAccounts(res, session, { flash: flashOf(url), error: errorOf(url) });
     if (path === "/accounts/connect" && form) {
       const pasted = String(form.get("callback") ?? "");

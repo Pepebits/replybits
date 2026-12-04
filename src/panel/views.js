@@ -843,7 +843,34 @@ function askedCard(f) {
 const rangeLine = (f) => fill(t.stats.range, { from: longDay(f.range.current.from), to: longDay(f.range.current.to) });
 const plural = (n, one, many) => fill(Number(n) === 1 ? one : many, { n: num(n) });
 
-export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, overLimit = false, health, accounts, recent, alerts = [] }) {
+// The first steps, until they are all done (then one line and a button to hide it). An ordered list: each step says
+// in words whether it is done, and the first one still to do carries the main button.
+function guideCard(g, csrf) {
+  const w = t.guide;
+  const total = g.steps.length;
+  const done = g.steps.filter((s) => s.done).length;
+  const next = g.steps.find((s) => !s.done)?.key ?? null;
+  return html`<section id="guide" class="card guide" aria-labelledby="h-guide">
+<h2 id="h-guide">${titled(w.title)}</h2>
+${
+  g.done
+    ? html`<p>${w.allDone}</p>${foot(html`<form method="post" action="${BASE}/guide/hide">${csrfField(csrf)}<button type="submit" class="btn">${w.hide}</button></form>`)}`
+    : html`<p>${w.intro}</p>
+<p class="guide-count"><progress max="${total}" value="${done}" aria-labelledby="guide-count"></progress> <span id="guide-count">${fill(w.count, { done: num(done), total: num(total) })}</span></p>
+<ol class="checklist">${g.steps.map(
+        (s) => html`<li class="check-step${s.done ? " check-done" : ""}">
+<span class="check-mark" aria-hidden="true">${s.done ? icon("check", 18) : ""}</span>
+<div class="check-body">
+<p class="check-title"><strong>${w.steps[s.key].title}</strong> ${s.done ? badge("on", w.done) : badge("off", w.todo)}</p>
+${s.done ? "" : html`<p class="hint">${w.steps[s.key].hint}</p><p><a class="btn${s.key === next ? " btn-primary" : ""}" href="${BASE}${s.href}">${btnContent(w.go, null, w.steps[s.key].title)}</a></p>`}
+</div>
+</li>`,
+      )}</ol>`
+}
+</section>`;
+}
+
+export function homePage({ csrf, dryRun, me = null, twoStep = true, figures: f, top = [], triggers = {}, overview, countsClicks = false, overLimit = false, health, accounts, recent, alerts = [], guide = null, flash = null }) {
   const s = t.stats;
   const admin = me?.role === "admin";
   // An editor does not see the accounts: their tokens and the way to connect them are an administrator's.
@@ -875,15 +902,19 @@ ${
     : html`<p class="empty">${s.top.none}</p>`;
   const h = health;
   const o = overview;
+  // Nothing to count yet, with steps still to do: the list takes the place of the figures.
+  const quiet = Boolean(guide && !guide.done && guide.empty);
   return page({
     title: t.home.title,
     nav: "home",
     csrf,
     dryRun,
     me,
-    actions: periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`),
+    flash,
+    actions: quiet ? "" : periodNav(f.period, (p) => `${BASE}${p === "30" ? "" : `?period=${p}`}`),
     body: html`${twoStep ? "" : html`<p class="notice notice-warn">${t.security.twoOffNote} <a href="${BASE}/account#two-step">${t.security.twoOffLink}</a></p>`}
-<p class="overview"><a href="${BASE}/contacts">${plural(o.contacts, s.overview.contactsOne, s.overview.contacts)}</a><span aria-hidden="true"> · </span><a href="${BASE}/automations">${plural(o.active, s.overview.activeOne, s.overview.active)}</a><span aria-hidden="true"> · </span><a href="${BASE}/inbox?filter=window">${plural(o.replyable, s.overview.replyableOne, s.overview.replyable)}</a></p>
+${guide ? guideCard(guide, csrf) : ""}
+${quiet ? "" : html`<p class="overview"><a href="${BASE}/contacts">${plural(o.contacts, s.overview.contactsOne, s.overview.contacts)}</a><span aria-hidden="true"> · </span><a href="${BASE}/automations">${plural(o.active, s.overview.activeOne, s.overview.active)}</a><span aria-hidden="true"> · </span><a href="${BASE}/inbox?filter=window">${plural(o.replyable, s.overview.replyableOne, s.overview.replyable)}</a></p>
 <section aria-labelledby="h-figures" class="figures">
 <h2 id="h-figures" class="sr-only">${s.title}</h2>
 <p class="muted">${rangeLine(f)}</p>
@@ -901,6 +932,7 @@ ${overLimit || f.asked?.asked ? askedCard(f) : ""}
 ${topTable}
 <p><a href="${BASE}/automations">${s.top.all}</a></p>
 </section>
+`}
 <section aria-labelledby="h-health" class="card">
 <h2 id="h-health">${titled(s.health.title)}</h2>
 <dl class="facts">
@@ -911,11 +943,11 @@ ${topTable}
 ${alertList(alerts)}
 ${admin ? accountTiles() : ""}
 </section>
-<section aria-labelledby="h-recent">
+${quiet ? "" : html`<section aria-labelledby="h-recent">
 <h2 id="h-recent">${t.home.recent}</h2>
 ${logTable(recent, accounts, "cap-recent")}
 <p><a href="${BASE}/log">${t.home.seeAll}</a></p>
-</section>`,
+</section>`}`,
   });
 }
 
@@ -992,7 +1024,11 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
 ${
   !links.length
     ? html`<p>${t.accounts.noApps}</p>${foot(html`<a class="btn btn-primary" href="${BASE}/settings/apps/new">${t.accounts.goSettings}</a>`)}`
-    : html`${links.filter((l) => !l.url).map((l) => html`<p class="hint">${fill(t.accounts.missingFor, { name: l.name, names: l.missing.join(", ") })}</p>`)}
+    : html`${links.filter((l) => !l.url).map((l) => {
+        // The fields by the names the app's form gives them, and a link to that form (PUBLIC_URL is in the environment).
+        const names = l.missing.map((k) => ({ "App ID": t.apps.appId, "Login configuration ID": t.apps.loginConfigId })[k] ?? k);
+        return html`<p class="hint">${fill(t.accounts.missingFor, { name: l.name, names: names.join(", ") })}${l.missing.some((k) => k !== "PUBLIC_URL") ? html` <a href="${BASE}/settings/apps/${l.id}">${t.accounts.editApp}</a>` : ""}</p>`;
+      })}
 ${
   ready.length
     ? html`<h3>${t.accounts.step1}</h3>

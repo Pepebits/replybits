@@ -1955,6 +1955,9 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     setSetting: (key, value) => q(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(key, String(value)),
     deleteSetting: (key) => q(`DELETE FROM settings WHERE key = ?`).run(key),
     compact,
+    anyComment: () => Boolean(q(`SELECT 1 FROM comments LIMIT 1`).get()),
+    // Whether a test code has ever set an automation off here (the first steps in Resumen).
+    anyTestRun: () => Boolean(q(`SELECT 1 FROM settings WHERE key = 'first_test_at'`).get() || q(`SELECT 1 FROM comments WHERE test = 1 LIMIT 1`).get() || q(`SELECT 1 FROM events WHERE kind = 'rules.tested' LIMIT 1`).get()),
     // A small write, for /healthz: throws when the database cannot be written (a full disk, a read-only file).
     probe: (at) => q(`INSERT INTO settings (key, value) VALUES ('health_probe', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(String(at)),
     // The schema brought up to date at this start ({ from, to, copy }), or null.
