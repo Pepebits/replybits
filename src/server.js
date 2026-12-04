@@ -25,7 +25,12 @@ function readBody(req) {
   });
 }
 
-export function createServer({ config, processor, inbox = null, live = null, store, accounts, apps, connector, panel, log, getRules, now = Date.now }) {
+// A queue that ticks every 5 seconds: no turn ended for this long (or one running this long) means it stopped.
+export const TICK_STALE_MS = 2 * 60_000;
+export const TURN_STALE_MS = 15 * 60_000;
+const PROBE_MS = 10_000;
+
+export function createServer({ config, processor, inbox = null, live = null, store, accounts, apps, connector, panel, log, getRules, now = Date.now, alerts = null, version = null }) {
   const send = (res, status, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(status, { "Content-Type": type, "X-Content-Type-Options": "nosniff" });
     res.end(body);
@@ -117,7 +122,28 @@ export function createServer({ config, processor, inbox = null, live = null, sto
     const session = panel?.enabled?.() ? panel.auth?.session?.(req, { touch: false }) : null;
     return Boolean(session && session.stage === "full" && session.user?.role === "admin");
   };
-  function health() {
+  // What is wrong, for /healthz: "database" (it cannot be written) and "queue" (the queue stopped turning, or a message
+  // that could go out has waited too long). An empty list is healthy. The write is tried at most every 10 seconds.
+  let probed = { at: 0, ok: true };
+  const problems = () => {
+    const out = [];
+    if (now() - probed.at >= PROBE_MS || !probed.ok) {
+      try {
+        store.probe(now());
+        probed = { at: now(), ok: true };
+      } catch (e) {
+        if (probed.ok) log("health", { level: "error", decision: "fail", reason: "database", error: String(e.message ?? e) });
+        probed = { at: now(), ok: false };
+      }
+    }
+    if (!probed.ok) out.push("database");
+    const last = processor.lastTick?.() ?? 0;
+    const started = processor.turnStarted?.() ?? null;
+    const stale = last > 0 && (started != null ? now() - started > TURN_STALE_MS : now() - last > TICK_STALE_MS);
+    if (stale || alerts?.active().some((a) => a.kind === "queue_stuck")) out.push("queue");
+    return out;
+  };
+  function health(wrong) {
     const list = accounts.list().map((a) => {
       const held = processor.heldUntil(a.id);
       return {
@@ -132,7 +158,9 @@ export function createServer({ config, processor, inbox = null, live = null, sto
     });
     // The top-level `token` sums the accounts up: one bad token is enough to say so.
     const token = !list.some((a) => a.token !== "missing") ? "missing" : list.some((a) => a.token === "invalid") ? "invalid" : "ok";
-    const body = { ok: true, dry_run: config.dryRun, rules: getRules().length, apps: apps.list().length, token, queued: store.queued(), accounts: list, notifications_pending: store.pendingNotifications() };
+    const oldest = processor.oldestDue?.() ?? null;
+    const last = processor.lastTick?.() ?? 0;
+    const body = { ok: !wrong.length, ...(wrong.length ? { problems: wrong } : {}), ...(version ? { version } : {}), ...(last ? { last_tick: new Date(last).toISOString() } : {}), oldest_due_s: oldest != null ? Math.max(0, Math.round((now() - oldest) / 1000)) : null, dry_run: config.dryRun, rules: getRules().length, apps: apps.list().length, token, queued: store.queued(), accounts: list, notifications_pending: store.pendingNotifications() };
     const at = Number(store.getSetting("webhook_at") ?? 0);
     if (at) body.last_webhook = new Date(at).toISOString();
     if (processor.heldUntil() > now()) body.held_until = new Date(processor.heldUntil()).toISOString();
@@ -142,9 +170,12 @@ export function createServer({ config, processor, inbox = null, live = null, sto
   const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
+      // 503 when something is wrong, so an outside monitor (or Docker's health check) notices; still only { ok } to
+      // anybody without the token.
       if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/healthz") {
-        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-        return res.end(req.method === "HEAD" ? undefined : JSON.stringify(mayReadHealth(req) ? health() : { ok: true }));
+        const wrong = problems();
+        res.writeHead(wrong.length ? 503 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        return res.end(req.method === "HEAD" ? undefined : JSON.stringify(mayReadHealth(req) ? health(wrong) : { ok: !wrong.length }));
       }
       if (url.pathname === "/webhook" && req.method === "GET") {
         // Meta's check when the webhook is saved: echo hub.challenge if the verify token is ours.

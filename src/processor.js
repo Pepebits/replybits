@@ -48,6 +48,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     return holds.get(id);
   };
   let running = false;
+  // When the turn running now started, or null.
+  let turnStarted = null;
   // A clean stop: no new turn starts, and the one running ends after the message it is sending (see stop()).
   let stopping = false;
   let turn = null;
@@ -879,6 +881,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   async function tick() {
     if (running || stopping) return;
     running = true;
+    turnStarted = now();
     let done;
     turn = new Promise((r) => (done = r));
     try {
@@ -934,6 +937,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } finally {
       running = false;
       turn = null;
+      turnStarted = null;
       lastTick = now();
       done();
     }
@@ -966,6 +970,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     stop,
     failClaims,
     lastTick: () => lastTick,
+    turnStarted: () => turnStarted,
     // When the oldest message that could go out now was due, or null: neither held by Meta nor over the hourly budget.
     oldestDue: () => store.oldestDue(now(), blocked()),
     heldUntil: (accountId = null) => (accountId === null ? Math.max(0, ...[...holds.values()].map((h) => h.until)) : holdOf(accountId).until),

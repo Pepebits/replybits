@@ -55,7 +55,9 @@ guard("prune_error", () => app.prune())();
 
 server.listen(config.port, "0.0.0.0", () => {
   log("started", {
-    port: config.port,
+    version: app.version,
+    schema: store.schemaVersion(),
+    port: server.address()?.port ?? config.port,
     dry_run: config.dryRun,
     rules: app.getRules().length,
     accounts: accounts.list().map((a) => ({ id: a.id, token: accounts.tokenState(a) })),

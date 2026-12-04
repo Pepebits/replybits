@@ -1955,6 +1955,8 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     setSetting: (key, value) => q(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(key, String(value)),
     deleteSetting: (key) => q(`DELETE FROM settings WHERE key = ?`).run(key),
     compact,
+    // A small write, for /healthz: throws when the database cannot be written (a full disk, a read-only file).
+    probe: (at) => q(`INSERT INTO settings (key, value) VALUES ('health_probe', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(String(at)),
     // The schema brought up to date at this start ({ from, to, copy }), or null.
     migration,
     schemaVersion: () => db.prepare("PRAGMA user_version").get().user_version,
