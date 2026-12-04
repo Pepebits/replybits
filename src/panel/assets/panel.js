@@ -1469,6 +1469,79 @@
     }
   }
 
+  // Copy buttons: <button command="--copy" commandfor="id">, the text of that element; with data-copy-url, a value the
+  // server gives only when asked (POST with the page's CSRF token), never kept in the page. The bubble beside the button
+  // is the live region: it says "Copied" or that it failed, then empties.
+  {
+    const timers = new WeakMap();
+    let lastMessage = "";
+    const report = (button, ok) => {
+      const tip = button.nextElementSibling;
+      clearTimeout(timers.get(button));
+      button.removeAttribute("data-done");
+      button.removeAttribute("data-error");
+      let message = (ok ? button.dataset.copiedText : button.dataset.failedText) ?? "";
+      // VoiceOver skips a message equal to the one before: a no-break space makes it differ.
+      if (message === lastMessage) message += "\u00A0";
+      lastMessage = message;
+      if (tip) tip.textContent = "";
+      void button.offsetWidth;
+      button.setAttribute(ok ? "data-done" : "data-error", "");
+      requestAnimationFrame(() => tip && (tip.textContent = message));
+      timers.set(
+        button,
+        setTimeout(() => {
+          button.removeAttribute("data-done");
+          button.removeAttribute("data-error");
+          if (tip) tip.textContent = "";
+        }, 2500),
+      );
+    };
+    const fetchValue = async (url) => {
+      const csrf = document.querySelector('input[name="csrf"]')?.value ?? "";
+      const res = await fetch(url, { method: "POST", body: new URLSearchParams({ csrf }), credentials: "same-origin", cache: "no-store", redirect: "error", headers: { Accept: "application/json" } });
+      const data = await res.json();
+      if (!res.ok || data.ok !== true || typeof data.value !== "string") throw new Error("refused");
+      return data.value;
+    };
+    const copy = async (button, target) => {
+      const url = button.dataset.copyUrl;
+      try {
+        if (url) {
+          // Safari only lets a page write to the clipboard during the click: a ClipboardItem that waits for the value
+          // keeps that permission while the server answers.
+          if (typeof ClipboardItem === "function" && navigator.clipboard?.write) {
+            const blob = fetchValue(url).then((v) => new Blob([v], { type: "text/plain" }));
+            await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+          } else await navigator.clipboard.writeText(await fetchValue(url));
+        } else {
+          const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
+          if (!text) return;
+          await navigator.clipboard.writeText(text);
+        }
+        report(button, true);
+      } catch {
+        report(button, false);
+      }
+    };
+    if ("CommandEvent" in window) {
+      document.addEventListener(
+        "command",
+        (e) => {
+          if (e.command === "--copy" && e.source instanceof HTMLButtonElement) copy(e.source, e.target);
+        },
+        true,
+      );
+    } else {
+      document.addEventListener("click", (e) => {
+        if (e.defaultPrevented) return;
+        const button = e.target instanceof Element ? e.target.closest('button[command="--copy"]') : null;
+        const target = button && document.getElementById(button.getAttribute("commandfor"));
+        if (target) copy(button, target);
+      });
+    }
+  }
+
   // A form sent once is not sent twice.
   document.addEventListener("submit", (e) => {
     const form = e.target;

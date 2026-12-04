@@ -64,8 +64,9 @@ docker compose up -d --force-recreate
 
 ## 6. El webhook
 
-Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`). Es `META_VERIFY_TOKEN` en el `.env` (reinicia al cambiarlo) o el campo **Token de verificación** de la app en el panel. Después elige una de las dos:
+Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`). Es `META_VERIFY_TOKEN` en el `.env` (reinicia al cambiarlo) o el campo **Token de verificación** de la app en el panel. Después elige una:
 
+- Desde el panel: **Ajustes → Apps de Meta**, la tarjeta **Webhook** de la app, **Configurar** (pregunta antes). La tarjeta también enseña la dirección de retorno y el token de verificación con botones para copiarlos, los campos que hay que marcar, cuándo comprobó Meta la dirección por última vez y el último aviso, y **Comprobar** lee lo que tiene Meta (`GET /<app id>/subscriptions`) y dice qué campos están activos y cuáles faltan.
 - Desde el servidor:
   ```bash
   docker compose exec replybits node src/cli.js set-webhook
@@ -82,7 +83,7 @@ Inventa el token de verificación si aún no lo tienes (`openssl rand -hex 16`).
   | `message_reactions` | Reacciones a un mensaje (un corazón en tu respuesta), que salen junto a él en la conversación |
   | `message_edit` | Un mensaje que la persona editó: la conversación muestra el texto nuevo, marcado como editado |
 
-  `set-webhook` activa los mismos siete en la app; si Meta rechaza los dos últimos, activa los otros cinco y lo dice. Después cada cuenta se suscribe a los mismos campos salvo `message_echoes`, que Meta no acepta para una cuenta (`subscribed_apps`), y **Cuentas** dice cuándo una tiene los mensajes sin reacciones ni ediciones. Meta incluye `message_reactions` entre los campos de webhook de Instagram y muestra un ejemplo de `message_edit`, pero no lo pone en la lista de campos que se marcan: si el panel no lo ofrece, déjalo fuera. Sin los cuatro que van después de `comments` las automatizaciones de comentarios funcionan, la bandeja se queda vacía y los demás disparadores no saltan nunca; **Cuentas** dice qué cuentas solo reciben comentarios.
+  `set-webhook` (y **Configurar**) pide los siete. Meta no deja tener `message_echoes` a todos los tipos de app (una app de la API de Instagram con inicio de sesión de Instagram lo rechaza), así que entonces pide los otros seis, y después sin reacciones ni ediciones, y dice cuáles ha puesto. Sin `message_echoes` lo que escribes en la app de Instagram no aparece en la bandeja. Después cada cuenta se suscribe a los mismos campos salvo `message_echoes`, que Meta no acepta para una cuenta (`subscribed_apps`), y **Cuentas** dice cuándo una tiene los mensajes sin reacciones ni ediciones. Meta incluye `message_reactions` entre los campos de webhook de Instagram y muestra un ejemplo de `message_edit`, pero no lo pone en la lista de campos que se marcan: si el panel no lo ofrece, déjalo fuera. Sin los cuatro que van después de `comments` las automatizaciones de comentarios funcionan, la bandeja se queda vacía y los demás disparadores no saltan nunca; **Cuentas** dice qué cuentas solo reciben comentarios.
 
   **Respuestas hasta 7 días (agente humano).** La bandeja puede responder entre 24 horas y 7 días después del último mensaje de una persona, marcando la respuesta como de agente humano, solo para lo que escribe una persona a mano. Meta exige que la app tenga aprobada la función **Human Agent** (revisión de la app, con verificación del negocio). **Ajustes → General → Respuestas hasta 7 días** viene activado; si tu app no tiene la función, Meta rechaza la primera respuesta así y el ajuste se desactiva solo, con la respuesta de Meta en esa página.
 

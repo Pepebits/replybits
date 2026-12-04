@@ -100,7 +100,7 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   live.setIncoming(push.notify);
   const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune, live, push, alerts });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune, live, push, alerts, meta });
   const server = createServer({ config, processor, inbox, live, store, accounts, apps, connector, panel, log, getRules, now, alerts, version: VERSION });
   return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, live, push, alerts, getRules, prune, version: VERSION };
 }

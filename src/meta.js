@@ -211,6 +211,18 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       await call(`${base(token)}${me(token, accountId)}/subscribed_apps?${new URLSearchParams({ subscribed_fields: fields })}`, { method: "POST", headers: auth(token) });
     },
 
+    // The webhooks an app has (GET /<app id>/subscriptions with the app's own token): [{ object, callbackUrl, active,
+    // fields: [names] }]. Nothing in the answer is trusted: names are kept as short words.
+    async appSubscriptions({ appId, appSecret }) {
+      const body = await call(`${FB}/${appId}/subscriptions?${new URLSearchParams({ access_token: `${appId}|${appSecret}` })}`);
+      return (Array.isArray(body.data) ? body.data : []).map((s) => ({
+        object: String(s?.object ?? ""),
+        callbackUrl: typeof s?.callback_url === "string" ? s.callback_url.slice(0, 300) : null,
+        active: s?.active !== false,
+        fields: (Array.isArray(s?.fields) ? s.fields : []).map((f) => String(f?.name ?? f ?? "")).filter((n) => /^[a-z_]{1,40}$/.test(n)),
+      }));
+    },
+
     // Unified login: sets the app's webhook with the app's own token (App ID|App secret). Meta calls the callback
     // URL to check the verify token, so the service has to be reachable first.
     async setAppWebhook({ appId, appSecret, callbackUrl, verifyToken, fields = "comments" }) {

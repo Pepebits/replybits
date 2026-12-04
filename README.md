@@ -166,6 +166,8 @@ A secret typed in the panel is never shown again: the page only says that one is
 
 One install can answer for more than one Meta app, each with its own App ID, secret, verify token and login configuration. Add them under **Ajustes → Apps de Meta**. They all use the same webhook address, `PUBLIC_URL/webhook`: the signature of each delivery tells which app sent it. **Cuentas** shows one login button per app, and every account remembers its app. An app with accounts cannot be removed.
 
+**The webhook from the panel.** Each app has a **Webhook** card under **Ajustes → Apps de Meta**: the callback URL and the verify token to paste in Meta (the token shows only its last characters; its copy button asks the server for it, so it is never in the page), the fields to tick, when Meta last checked the address and the last delivery from that app. **Comprobar** reads what Meta has for the app (`GET /<app id>/subscriptions` with the app's own token) and lists the active and the missing fields. **Configurar** asks first, then does what `set-webhook` does: every field, then without `message_echoes` (Meta refuses it for some app types), then without reactions and edits; the history keeps who did it. Under **Cuentas** each account lists the fields it is subscribed to and has **Volver a suscribir**. Administrators only.
+
 From the command line, `apps` lists them, and `login-url` and `set-webhook` take the app's name:
 
 ```bash

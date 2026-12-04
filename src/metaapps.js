@@ -97,9 +97,13 @@ export function createMetaApps({ store, config, log, now = Date.now }) {
     forSignature: (raw, header) => list().find((a) => verifySignature(a.app_secret, raw, header)) ?? null,
     // Meta's check when a webhook is saved: any app's verify token is good.
     knowsVerifyToken(token) {
-      let ok = false;
-      for (const a of list()) if (safeEqual(token ?? "", a.verify_token)) ok = true; // every app is compared, whatever the result
-      return ok;
+      return this.verifyTokenOwner(token) !== null;
+    },
+    // The app whose verify token it is, or null.
+    verifyTokenOwner(token) {
+      let hit = null;
+      for (const a of list()) if (safeEqual(token ?? "", a.verify_token)) hit ??= a; // every app is compared, whatever the result
+      return hit;
     },
   };
 }

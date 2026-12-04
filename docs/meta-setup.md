@@ -66,6 +66,7 @@ docker compose up -d --force-recreate
 
 Make up the verify token if you have not yet (`openssl rand -hex 16`). It is `META_VERIFY_TOKEN` in `.env` (restart after changing it) or the **Token de verificación** field of the app in the panel. Then choose one:
 
+- From the panel: **Ajustes → Apps de Meta**, the app's **Webhook** card, **Set up** (it asks first). The card also shows the callback URL and the verify token with copy buttons, the fields to tick, when Meta last checked the address and the last delivery, and **Check** reads what Meta has (`GET /<app id>/subscriptions`) and lists the active and missing fields.
 - From the server:
   ```bash
   docker compose exec replybits node src/cli.js set-webhook
@@ -82,7 +83,7 @@ Make up the verify token if you have not yet (`openssl rand -hex 16`). It is `ME
   | `message_reactions` | Reactions to a message (a heart on your reply), shown beside it in the conversation |
   | `message_edit` | A message the person edited: the conversation shows the new text, marked as edited |
 
-  `set-webhook` switches on the same seven for the app; if Meta refuses the last two, it sets the other five and says so. Each account is then subscribed to the same fields except `message_echoes`, which Meta does not take for an account (`subscribed_apps`), and **Cuentas** says when one has the messages without reactions or edits. Meta lists `message_reactions` among the Instagram webhook fields and shows a `message_edit` payload, but does not list `message_edit` as a field to tick: if the dashboard does not offer it, leave it out. Without the four after `comments` the comment automations work, the inbox stays empty and the other triggers never fire; **Cuentas** says which accounts only get comments.
+  `set-webhook` (and **Set up**) asks for the seven; Meta does not let every app type have `message_echoes` (an app made for Instagram API with Instagram login refuses it), so it then asks for the other six, and without reactions and edits after that, and says what it set. Without `message_echoes` what you type in the Instagram app does not show in the inbox. Each account is then subscribed to the same fields except `message_echoes`, which Meta does not take for an account (`subscribed_apps`), and **Cuentas** says when one has the messages without reactions or edits. Meta lists `message_reactions` among the Instagram webhook fields and shows a `message_edit` payload, but does not list `message_edit` as a field to tick: if the dashboard does not offer it, leave it out. Without the four after `comments` the comment automations work, the inbox stays empty and the other triggers never fire; **Cuentas** says which accounts only get comments.
 
   **Replies up to 7 days (human agent).** The inbox can reply between 24 hours and 7 days after a person's last message, tagged as human agent, only for answers typed by a person. Meta requires the **Human Agent** feature to be approved for the app (App Review, with business verification). **Ajustes → General → Respuestas hasta 7 días** is on by default; if your app does not have the feature, the first such reply is refused and the setting switches itself off with Meta's answer on that page.
 

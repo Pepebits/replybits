@@ -414,6 +414,18 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .notice-warn { background: var(--warn-bg); border-color: var(--warn-edge); }
 .notice-error { background: var(--danger-bg); border-color: var(--danger-edge); color: var(--error-text); font-weight: 600; }
 .notice a { font-weight: 600; }
+/* Copy buttons and the bubble that says it worked (a live region, shown with opacity so it stays readable). */
+.copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.copy-row .url { overflow-wrap: anywhere; }
+.copy { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+.copy .tip { font-size: 0.875rem; font-weight: 600; color: var(--muted); opacity: 0; transition: opacity 0.15s; }
+.copy-button[data-done] + .tip, .copy-button[data-error] + .tip { opacity: 1; }
+.copy-button[data-error] + .tip { color: var(--error-text); }
+@media (prefers-reduced-motion: reduce) { .copy .tip { transition: none; } }
+.facts-stack { grid-template-columns: 1fr; }
+.field-list { margin: 4px 0 12px; padding-inline-start: 1.25rem; }
+.inline-form { margin-top: 8px; }
+.fields-more summary { min-block-size: 44px; display: flex; align-items: center; cursor: pointer; }
 /* The owner's alerts: a compact banner on every page, and the list in Resumen. */
 .alert-banner { display: grid; gap: 4px; }
 .alert-banner > * { margin: 0; }
