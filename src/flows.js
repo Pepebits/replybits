@@ -1,4 +1,5 @@
 import { cleanTag } from "./tags.js";
+import { filledLength } from "./username.js";
 
 // An automation's steps: a small graph, stored as JSON with a version number. Two editors send it (the canvas as JSON,
 // the form as fields); both end here, in normalizeGraph(), which refuses what is malformed and returns the one
@@ -186,7 +187,8 @@ export function normalizeGraph(input) {
         buttons.push(button);
       }
       const max = buttons.length ? TEXT_BUTTONS_MAX : TEXT_MAX;
-      if (variants.some((v) => [...v.text].length > max)) bad(id, "variants", buttons.length ? "text_long_buttons" : "text_long", max);
+      // {username} counts as the longest name it can take.
+      if (variants.some((v) => filledLength(v.text) > max)) bad(id, "variants", buttons.length ? "text_long_buttons" : "text_long", max);
       Object.assign(s, { variants, buttons, next: ref(raw.next) });
     } else if (type === "wait") {
       const minutes = int(raw.minutes);

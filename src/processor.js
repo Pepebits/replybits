@@ -1,11 +1,12 @@
 import { byComment, findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
 import { parseComments, parseMentions } from "./webhook.js";
 import { MetaError, classify, mayHaveArrived, tagRefused } from "./meta.js";
-import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
+import { MAX_STEPS, TAP_WAIT_MS, TEXT_BUTTONS_MAX, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
 import { strings } from "./panel/strings/index.js";
 import { replyWindow } from "./inbox.js";
+import { fillUsername, fitUsername } from "./username.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -153,10 +154,10 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
 
   // The public reply that asks for a private message: one of the automation's texts, or the default one, with
   // {keyword} as its first keyword.
-  function askText(rule) {
+  function askText(rule, username = null) {
     const keyword = rule.keywords[0] ?? "";
     const text = pickVariant(rule.overLimitVariants ?? [], random) ?? strings(config.language).rules.overLimit.defaultText;
-    return text.replaceAll("{keyword}", keyword);
+    return fillUsername(text.replaceAll("{keyword}", keyword), username);
   }
 
   // Over the hourly budget: a comment of an automation that allows it, queued longer than the threshold, gets a public
@@ -189,7 +190,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
         const base = { account_id: a.id, comment_id: row.comment_id, user_id: row.user_id, media_id: row.media_id, rule: row.rule };
         left--;
         try {
-          await meta.publicReply(a.token, row.comment_id, askText(rule));
+          await meta.publicReply(a.token, row.comment_id, askText(rule, row.username));
         } catch (e) {
           const kind = classify(e);
           const error = log.redact(String(e.message ?? e)).slice(0, 300);
@@ -454,8 +455,13 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const first = flow?.first ?? null;
     const step = flow ? { ruleId: flow.ruleId, step: first.id } : null;
     // A rule can hold several messages: one is drawn for each comment, by weight. Only a comment gets a public reply.
-    const dm = pickVariant(first ? first.variants : rule.dmVariants, random);
-    const reply = job.trigger ? null : pickVariant(rule.publicVariants, random);
+    // {username}: the commenter's name from the webhook, or the contact's for a message. Filled before anything else,
+    // and only while the message stays inside Instagram's limit; otherwise the placeholder goes.
+    const who = message ? (contact?.username ?? job.username) : job.username;
+    const drawn = pickVariant(first ? first.variants : rule.dmVariants, random);
+    const dm = drawn && fitUsername(drawn, who, { chars: first?.buttons?.length ? TEXT_BUTTONS_MAX : Infinity });
+    const drawnReply = job.trigger ? null : pickVariant(rule.publicVariants, random);
+    const reply = drawnReply && fillUsername(drawnReply, job.username);
     // A run is kept when there is something after the first message: a next step, or a button that continues.
     const more = Boolean(first && (first.next || first.buttons.some((b) => b.kind === "continue")));
     // Dry run holds everything but a test: a test is the one way to send while it is on.
@@ -779,7 +785,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     }
     const parsed = getRules().find((r) => r.id === rule.id) ?? { trackClicks: rule.track_clicks, name: rule.name };
     const job = { comment_id: run.comment_id ?? `r:${run.id}`, rule_id: run.rule_id, rule: rule.name, account_id: run.account_id, user_id: contact.user_id };
-    const variant = pickVariant(s.variants, random);
+    const variant = fitUsername(pickVariant(s.variants, random), contact.username, { chars: s.buttons?.length ? TEXT_BUTTONS_MAX : Infinity });
     const sentSteps = [...new Set([...run.sent_steps, s.id])];
     const after = afterMessage(s, run.taps, sentSteps, at, graph);
     if (run.dry || (config.dryRun && !run.test) || contact.simulated) {
