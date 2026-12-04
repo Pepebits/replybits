@@ -385,7 +385,7 @@ test("apps page: add, edit keeping the secrets, refuse a bad one, remove", async
   await p.post(`/panel/settings/apps/${id}`, { name: "tienda 2", app_id: "7654321", app_secret: "", verify_token: "", login_config_id: "" });
   assert.deepEqual([p.app.apps.get(id).name, p.app.apps.get(id).app_secret, p.app.apps.get(id).verify_token], ["tienda 2", SECOND.app_secret, SECOND.verify_token]);
   const accounts = (await p.request("/panel/accounts")).text;
-  assert.ok(accounts.includes("A la app «tienda 2» le falta: Login configuration ID."));
+  assert.ok(accounts.includes("A la app «tienda 2» le falta: Id de la configuración de inicio de sesión."));
   assert.equal((await p.post(`/panel/settings/apps/${id}/delete`)).location, "/panel/settings/apps?m=apps.removed");
   assert.equal(p.app.apps.list().length, 1);
   assert.deepEqual(p.app.store.events().filter((e) => e.kind.startsWith("apps.")).map((e) => e.kind).reverse(), ["apps.added", "apps.changed", "apps.removed"]);

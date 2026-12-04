@@ -504,7 +504,7 @@ test("accounts: state of each one, the login link, a pasted callback address and
 
   const noEnv = await panel(t, { env: { appId: "", loginConfigId: "" } });
   await noEnv.login();
-  assert.ok((await noEnv.request("/panel/accounts")).text.includes("A la app «default» le falta: App ID, Login configuration ID."));
+  assert.ok((await noEnv.request("/panel/accounts")).text.includes("A la app «default» le falta: App ID, Id de la configuración de inicio de sesión."));
 });
 
 test("the login callback page works without a session and says what happened", async (t) => {
