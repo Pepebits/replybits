@@ -7,10 +7,38 @@ export const normalize = (s) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
-// Whole word (or whole phrase): DEMO matches "demo", "Démo!!" and "quiero la DEMO", not "demos".
-export function matchesKeyword(keyword, text) {
+// The plurals a word may take, Spanish and English, written as normalize() leaves it (no accents, lowercase): a vowel
+// or a "y" takes -s (demo, demos; cafe, cafes; day, days); s, x, z, ch and sh take -es (mes, meses; box, boxes; bus,
+// buses); any other consonant takes -s or -es (pdf, pdfs; color, colores; flor, flores). A z also becomes -ces (voz,
+// voces; luz, luces) and a y after a consonant -ies (city, cities) or -yes (ley, leyes). Irregular plurals (man, men)
+// and changes inside the word are not known. Words of one or two letters ("no", "me") never take a plural: "no" must
+// not match "nos", nor "me" match "mes".
+export const PLURAL_MIN = 3;
+export function pluralsOf(word) {
+  const w = String(word);
+  if (w.length < PLURAL_MIN || !/^\p{L}+$/u.test(w)) return [];
+  const last = w.at(-1);
+  if ("aeiou".includes(last)) return [`${w}s`];
+  if (last === "y") return /[aeiou]y$/.test(w) ? [`${w}s`, `${w}es`] : [`${w}s`, `${w}es`, `${w.slice(0, -1)}ies`];
+  if (last === "z") return [`${w}es`, `${w.slice(0, -1)}ces`];
+  if (last === "s" || last === "x" || /(ch|sh)$/.test(w)) return [`${w}es`];
+  return [`${w}s`, `${w}es`];
+}
+// One word of a keyword against one word of a text, plurals counted: the same word, the keyword's plural, or (a
+// keyword written in plural) its singular.
+const sameWord = (k, t) => k === t || pluralsOf(k).includes(t) || pluralsOf(t).includes(k);
+
+// Whole word (or whole phrase): DEMO matches "demo", "Démo!!" and "quiero la DEMO", not "demos". With `plurals`, each
+// word of the keyword also matches its plural or its singular (see pluralsOf): "demo" matches "demos", "precio final"
+// matches "precios finales". Still whole words: "mes" never matches "mesa".
+export function matchesKeyword(keyword, text, plurals = false) {
   const kw = normalize(keyword);
-  return kw !== "" && ` ${normalize(text)} `.includes(` ${kw} `);
+  if (kw === "") return false;
+  if (!plurals) return ` ${normalize(text)} `.includes(` ${kw} `);
+  const want = kw.split(" ");
+  const words = normalize(text).split(" ");
+  for (let i = 0; i + want.length <= words.length; i++) if (want.every((k, j) => sameWord(k, words[i + j]))) return true;
+  return false;
 }
 
 const MAX_TEXT = 1000; // Instagram's limit for a text message without buttons
@@ -81,6 +109,8 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (!TRIGGERS.includes(trigger)) throw new Error(`rule "${name}": "trigger" must be one of ${TRIGGERS.join(", ")}`);
       const anyReply = trigger === "story_reply" && (r.any_reply === true || r.any_reply === 1 || r.anyReply === true);
       const firstOnly = trigger === "dm" && (r.first_only === true || r.first_only === 1 || r.firstOnly === true);
+      // Keywords also match their plural (and their singular). Off unless said: whole words as written.
+      const plurals = !NO_KEYWORDS.includes(trigger) && (r.plurals === true || r.plurals === 1);
       const keywords = NO_KEYWORDS.includes(trigger) ? [] : (Array.isArray(r.keywords) ? r.keywords : [r.keywords]).map((k) => String(k ?? "").trim()).filter((k) => normalize(k));
       if (needsKeywords(trigger, anyReply) && !keywords.length) throw new Error(`rule "${name}": at least one keyword`);
       const dmVariants = variants(r.dm_variants ?? r.dm_text, `rule "${name}": "dm_text"`);
@@ -109,6 +139,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
         trigger,
         firstOnly,
         anyReply,
+        plurals,
         keywords,
         mediaId: media,
         mediaIds: mediaMode === "these" ? mediaIds : [],
@@ -135,7 +166,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
 // first. `first`: a direct message from someone who never wrote before; a "first message only" rule needs it, and
 // wins over the others when it matches. A rule waiting for the next post matches nothing until it is bound to one.
 export function findRule(rules, { text, mediaId, accountId = null, trigger = "comment", first = false }) {
-  const words = (r) => (NO_KEYWORDS.includes(r.trigger) || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text)));
+  const words = (r) => (NO_KEYWORDS.includes(r.trigger) || (r.trigger === "story_reply" && r.anyReply) ? true : r.keywords.some((k) => matchesKeyword(k, text, r.plurals)));
   const mine = rules.filter((r) => r.enabled !== false && (r.trigger ?? "comment") === trigger && (r.accountId == null || r.accountId === accountId) && (!r.firstOnly || first) && r.mediaMode !== "next" && words(r));
   const ids = (r) => r.mediaIds ?? (r.mediaId != null ? [r.mediaId] : []);
   const post = (r) => mediaId != null && ids(r).includes(mediaId);

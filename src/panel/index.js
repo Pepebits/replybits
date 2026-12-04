@@ -618,6 +618,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       trigger,
       first_only: trigger === "dm" && form.get("first_only") === "1",
       any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
+      plurals: !NO_KEYWORDS.includes(trigger) && form.get("plurals") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
       keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
       // Which posts: every one, the ones ticked in the list plus any id typed, or the next one published.
@@ -667,7 +668,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const nextKnown = raw.media_mode === "next" ? (waiting ? before.next_known : (media?.knownIds(accounts.list().map((a) => a.id)) ?? [])) : [];
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, overLimit: raw.over_limit, overLimitVariants: raw.over_limit_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
+    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, plurals: raw.plurals, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, overLimit: raw.over_limit, overLimitVariants: raw.over_limit_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
     if (copyId !== null) rule.graph = store.flow(copyId).graph;
     return { raw: { ...raw, copy_of: copyId }, rule, errors, locked };
   }
@@ -681,6 +682,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       name: String(form.get("name") ?? "").trim().slice(0, 80),
       trigger,
       any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
+      plurals: !NO_KEYWORDS.includes(trigger) && form.get("plurals") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
       keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
     };
@@ -690,7 +692,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     else if (store.ruleByName(raw.name)) errors.name = t.rules.err.nameTaken;
     if (needsKeywords(trigger, raw.any_reply) && !raw.keywords.some((k) => normalize(k))) errors.keywords = trigger === "story_reply" ? t.rules.err.keywordsReply : t.rules.err.keywords;
     if (raw.account_id && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, trigger, firstOnly: false, anyReply: raw.any_reply, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: [], mediaMode: "all", nextSince: null, nextKnown: [], dmVariants: [], publicVariants: [], overLimit: false, overLimitVariants: [], cooldownDays: 0, trackClicks: false, enabled: false };
+    const rule = { name: raw.name, trigger, firstOnly: false, anyReply: raw.any_reply, plurals: raw.plurals, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: [], mediaMode: "all", nextSince: null, nextKnown: [], dmVariants: [], publicVariants: [], overLimit: false, overLimitVariants: [], cooldownDays: 0, trackClicks: false, enabled: false };
     return { raw, rule, errors };
   }
   // Whether an automation's message is in its steps only: more than one message, buttons, a draft, or steps that were

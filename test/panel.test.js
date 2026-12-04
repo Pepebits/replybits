@@ -239,6 +239,7 @@ test("rules: create, edit, switch off and delete from the panel", async (t) => {
       trigger: "comment",
       first_only: false,
       any_reply: false,
+      plurals: false,
       media_mode: "all",
       media_ids: [],
       next_since: null,

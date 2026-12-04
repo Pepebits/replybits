@@ -8,7 +8,8 @@ import { copyBeforeMigration } from "./backup.js";
 // The schema this code writes, kept in the file as PRAGMA user_version. 0 is every release before 1.5.0, which never
 // set it. Raised by one with every release that changes a table, so a release can tell a file written by a newer one.
 //   1: 1.5.0 (alerts, a token's expiry, remembered sessions)
-export const SCHEMA_VERSION = 1;
+//   2: 1.6.0 (an automation's plurals)
+export const SCHEMA_VERSION = 2;
 // The copies taken before a migration, next to the database: this many, the newest.
 export const MIGRATION_COPIES = 3;
 
@@ -357,7 +358,9 @@ const ADDED = {
     flow_version: "INTEGER", flow_draft: "TEXT", flow_rev: "INTEGER NOT NULL DEFAULT 0",
     // Comments only: over the hourly budget, ask in a public reply for a private message (over_limit), with these
     // texts to draw from ([{ text, weight }], empty for the default one).
-    over_limit: "INTEGER NOT NULL DEFAULT 0", over_limit_replies: "TEXT NOT NULL DEFAULT '[]'" },
+    over_limit: "INTEGER NOT NULL DEFAULT 0", over_limit_replies: "TEXT NOT NULL DEFAULT '[]'",
+    // Its keywords also match their plural (rules.js: pluralsOf). Off for every automation made before.
+    plurals: "INTEGER NOT NULL DEFAULT 0" },
   // The webhook fields the account was last subscribed to, and why the last try failed.
   // token_expires_at: when the token stops working, when known (Instagram login tokens: 60 days from when they were
   // issued or renewed).
@@ -456,6 +459,7 @@ const ruleRow = (r) => ({
   trigger: r.trigger ?? "comment",
   first_only: Boolean(r.first_only),
   any_reply: Boolean(r.any_reply),
+  plurals: Boolean(r.plurals),
   media_mode: r.media_mode ?? (r.media_id ? "these" : "all"),
   media_ids: r.media_ids ? JSON.parse(r.media_ids) : r.media_id ? [r.media_id] : [],
   next_since: r.next_since ?? null,
@@ -1508,7 +1512,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
       rulesVersion++;
       return tx(() => {
         const id = Number(
-        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known, over_limit, over_limit_replies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        q(`INSERT INTO rules (name, account_id, keywords, media_id, dm_text, dm_variants, public_replies, cooldown_days, enabled, created_at, updated_at, track_clicks, trigger, first_only, any_reply, media_mode, media_ids, next_since, next_known, over_limit, over_limit_replies, plurals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1526,6 +1530,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
           ...overOf(r),
+          r.plurals ? 1 : 0,
         ).lastInsertRowid,
         );
         // Its steps: a start and its message. A graph given with it (a copy) is that graph instead.
@@ -1543,7 +1548,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
       if (published && !simple) r = { ...r, dmVariants: firstMessage(published)?.variants?.length ? firstMessage(published).variants : [{ text: "", weight: 1 }] };
       return tx(() => {
         const changed =
-          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ?, over_limit = ?, over_limit_replies = ? WHERE id = ?`).run(
+          q(`UPDATE rules SET name = ?, account_id = ?, keywords = ?, media_id = ?, dm_text = ?, dm_variants = ?, public_replies = ?, cooldown_days = ?, enabled = ?, updated_at = ?, track_clicks = ?, trigger = ?, first_only = ?, any_reply = ?, media_mode = ?, media_ids = ?, next_since = ?, next_known = ?, over_limit = ?, over_limit_replies = ?, plurals = ? WHERE id = ?`).run(
           r.name,
           r.accountId ?? null,
           JSON.stringify(r.keywords),
@@ -1560,6 +1565,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
           r.anyReply ? 1 : 0,
           ...mediaOf(r, now),
           ...overOf(r),
+          r.plurals ? 1 : 0,
           Number(id),
         ).changes > 0;
         if (changed && r.enabled === false) this.stopRuns(id, now);
