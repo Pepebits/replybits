@@ -24,7 +24,7 @@ jobs:
   announce:
     permissions:
       contents: read
-    uses: Pepebits/release-announce/.github/workflows/announce.yml@v1
+    uses: Pepebits/release-announce/.github/workflows/announce.yml@6cc37df053991768501f24cb215bca7a85805437 # v1.5.1
     with:
       tag: ${{ inputs.tag }}
       chat: ${{ inputs.chat }}
@@ -37,4 +37,8 @@ jobs:
         [{"text": "📝 Changelog", "url": "{repo_url}/blob/{tag}/CHANGELOG.md"},
          {"text": "🐳 Docker Hub", "url": "https://hub.docker.com/r/pepebits/replybits/tags"}]
       footer: 🏷️ Also tagged {minor} and latest
-    secrets: inherit
+    # Only what the announcement uses: never the Docker Hub token.
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_TEST_CHAT_ID: ${{ secrets.TELEGRAM_TEST_CHAT_ID }}

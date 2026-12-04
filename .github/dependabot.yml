@@ -1,0 +1,11 @@
+# Proposes updates of the pinned actions (by commit, with the version as a comment) and of the base image, once a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

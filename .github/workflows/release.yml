@@ -1,7 +1,8 @@
 name: Release
 
-# A version tag (v1.2.3) runs the tests, pushes pepebits/replybits:1.2.3, :1.2 and :latest to Docker Hub,
-# and announces the release. The notes come from the version's section in CHANGELOG.md, grouped as
+# A version tag (v1.2.3) on main runs the tests, builds the image and starts it (/healthz), then pushes
+# pepebits/replybits:1.2.3 and :1.2 to Docker Hub, and :latest when it is the highest version, and announces the
+# release. Every action is pinned by its commit, with the version beside it. The notes come from the version's section in CHANGELOG.md, grouped as
 # Added / Changed / Fixed / Security / Upgrade, so write that section before tagging.
 on:
   push:
@@ -14,8 +15,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
       - run: npm test
@@ -24,26 +25,60 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - name: The tag matches the version in package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - name: CHANGELOG.md has a section for this version
         run: grep -q "^## \[${GITHUB_REF_NAME#v}\] - " CHANGELOG.md
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: The tag is on main
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # latest moves only with the highest plain version: a patch of an older line or a pre-release never takes it.
+      - id: latest
+        name: Is this the highest version?
+        run: |
+          git fetch --quiet --tags --force
+          highest=$(git tag -l 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "highest: $highest"
+          if [ "$highest" = "$GITHUB_REF_NAME" ]; then echo "is=true" >> "$GITHUB_OUTPUT"; else echo "is=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # The image is built and started before anything is pushed: it must answer /healthz on a read-only file system.
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: replybits:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: The built image starts and answers /healthz
+        run: |
+          docker run -d --name smoke --read-only --tmpfs /tmp -v smoke-data:/data -p 8787:8787 \
+            -e META_APP_SECRET=smoke-secret-0123456789 -e META_VERIFY_TOKEN=smoke-token-0123456789 -e DRY_RUN=true replybits:smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/healthz; then docker rm -f smoke; exit 0; fi
+            sleep 1
+          done
+          docker logs smoke
+          exit 1
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: pepebits/replybits
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is == 'true' }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -57,7 +92,7 @@ jobs:
     needs: publish
     permissions:
       contents: read
-    uses: Pepebits/release-announce/.github/workflows/announce.yml@v1
+    uses: Pepebits/release-announce/.github/workflows/announce.yml@6cc37df053991768501f24cb215bca7a85805437 # v1.5.1
     with:
       tag: ${{ github.ref_name }}
       project_name: ReplyBits
@@ -68,4 +103,8 @@ jobs:
         [{"text": "📝 Changelog", "url": "{repo_url}/blob/{tag}/CHANGELOG.md"},
          {"text": "🐳 Docker Hub", "url": "https://hub.docker.com/r/pepebits/replybits/tags"}]
       footer: 🏷️ Also tagged {minor} and latest
-    secrets: inherit
+    # Only what the announcement uses: never the Docker Hub token.
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_TEST_CHAT_ID: ${{ secrets.TELEGRAM_TEST_CHAT_ID }}
