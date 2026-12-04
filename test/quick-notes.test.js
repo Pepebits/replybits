@@ -151,7 +151,7 @@ test("notes: written from the contact's panel, sealed in the database file, neve
   let page = (await p.request(`/panel/inbox/${c.id}`)).text;
   assert.match(page, /<aside id="contact-panel" class="contact-panel" popover aria-labelledby="h-panel">/);
   assert.match(page, new RegExp(`<form method="post" action="/panel/contacts/${c.id}/note" class="panel-note">`));
-  assert.match(page, /<textarea id="note-text" name="note" rows="4" maxlength="2000" data-count="note-count" aria-describedby="note-hint"><\/textarea>/);
+  assert.match(page, /<textarea id="note-text" name="note" rows="4" maxlength="2000" data-count="note-count" aria-describedby="note-hint note-count"><\/textarea>/);
   const res = await p.post(`/panel/contacts/${c.id}/note`, { note: `  ${SECRET_NOTE}\r\n `, back: `/panel/inbox/${c.id}` });
   assert.equal(res.location, `/panel/inbox/${c.id}?m=contacts.noted`);
   assert.equal(p.app.store.noteOf(c.id).text, SECRET_NOTE);

@@ -6,6 +6,8 @@ export default {
   // Each language by its own name, the same in every language.
   langNames: { es: "Español", en: "English" },
   tagline: "Comment → message",
+  // Before the window's title when the page answers a form with an error.
+  errorPrefix: "Error:",
   skip: "Skip to content",
   nav: {
     home: "Summary",
@@ -1423,6 +1425,8 @@ export default {
     ok: "Connected: {names}. You can close this page now.",
     panel: "Go to the panel",
   },
+  // What is left of a text's limit (a message's 1000 bytes: an emoji takes more than a letter).
+  count: { left: "{n} of {max} left", over: "{n} too many. The limit is {max}", near: "{n} left.", overSaid: "Over the limit by {n}." },
   // The first steps, in Resumen, until they are all done.
   guide: {
     title: "First steps",

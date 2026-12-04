@@ -273,10 +273,16 @@
       live.hidden = false;
     };
     // Said once to screen readers: the region is emptied first, so the same words said again are heard again.
+    // Screen readers (VoiceOver above all) skip a message equal to the one before, even with the region emptied in
+    // between: a repeat gets a no-break space at the end, which is not read but makes it differ.
+    let lastSaid = "";
     const say = (region, text) => {
       if (!region) return;
+      let message = String(text ?? "");
+      if (message === lastSaid) message += "\u00A0";
+      lastSaid = message;
       region.textContent = "";
-      setTimeout(() => (region.textContent = text), 60);
+      setTimeout(() => (region.textContent = message), 60);
     };
     // The number next to the inbox in the menu.
     const badge = (n) => {
@@ -422,6 +428,7 @@
       const follow = atBottom();
       let added = 0;
       let theirs = 0;
+      let lastText = "";
       keep(
         () => {
           for (const id of gone) document.getElementById(`msg-${Number(id)}`)?.remove();
@@ -436,7 +443,10 @@
             } else if (id > after && fresh.includes(v)) {
               thread.append(li);
               added++;
-              if (!mine.has(id)) theirs++;
+              if (!mine.has(id)) {
+                theirs++;
+                if (v.side === "in" && typeof v.body === "string") lastText = v.body;
+              }
             }
             if (id > after && fresh.includes(v)) after = id;
             told(v);
@@ -452,7 +462,9 @@
           unseen += theirs;
           drawPill();
         }
-        say(announce, theirs === 1 ? thread.dataset.one : thread.dataset.many.replace("{n}", String(theirs)));
+        // One new message is said with its start (100 characters), so two in a row are both heard.
+        const start = theirs === 1 && lastText ? ` ${[...lastText.replace(/\s+/g, " ").trim()].slice(0, 100).join("")}` : "";
+        say(announce, theirs === 1 ? `${thread.dataset.one}${start}` : thread.dataset.many.replace("{n}", String(theirs)));
       }
       return !body.more;
     };
@@ -1374,7 +1386,19 @@
     // the whitespace around the whole text, as the server counts it.
     const bytes = area.dataset.bytes ? Number(area.dataset.bytes) : 0;
     const utf8 = new TextEncoder();
-    const show = () => (out.textContent = bytes ? `${utf8.encode(area.value.replace(/\r\n?/g, "\n").trim()).length} / ${bytes} ${area.dataset.unit ?? ""}`.trim() : `${area.value.length} / ${area.maxLength}`);
+    const live = document.getElementById(`${area.dataset.count}-live`);
+    const max = bytes || area.maxLength;
+    // Said once when the text comes within 10% of its limit, and once when it goes over: never at every key.
+    let band = "ok";
+    const show = () => {
+      const used = bytes ? utf8.encode(area.value.replace(/\r\n?/g, "\n").trim()).length : area.value.length;
+      const left = max - used;
+      out.textContent = (left >= 0 ? out.dataset.left : out.dataset.over).replace("{n}", String(Math.abs(left))).replace("{max}", String(max));
+      const now = left < 0 ? "over" : left <= Math.ceil(max / 10) ? "near" : "ok";
+      if (live && now !== band && now !== "ok") live.textContent = (now === "over" ? live.dataset.over : live.dataset.near).replace("{n}", String(Math.abs(left)));
+      if (now === "ok" && live) live.textContent = "";
+      band = now;
+    };
     area.addEventListener("input", show);
     show();
   }
@@ -1390,7 +1414,8 @@
       const n = all.length;
       for (const el of copy.querySelectorAll("[id]")) el.id = el.id.replace(/\d+$/, String(n));
       for (const el of copy.querySelectorAll("label[for]")) el.htmlFor = el.htmlFor.replace(/\d+$/, String(n));
-      for (const el of copy.querySelectorAll("output, .field-weight .hint")) el.remove();
+      for (const el of copy.querySelectorAll(".count, [role=status], .field-weight .hint")) el.remove();
+      copy.querySelector("textarea")?.removeAttribute("aria-describedby");
       const area = copy.querySelector("textarea");
       area.value = "";
       area.required = false;
@@ -1494,6 +1519,20 @@
           // offline for a moment: the next one tries again
         }
       }, 30_000);
+    }
+  }
+
+  // After a form. An error takes the focus, on its first wrong field or on the notice itself, unless the page already
+  // puts it somewhere (autofocus). A success notice is a status region from the start, which many screen readers do
+  // not read at load: its words are put back a moment later, so they are said once.
+  {
+    const error = document.querySelector("main [data-page-error]");
+    if (error && !document.querySelector("[autofocus]")) (document.querySelector('main [aria-invalid="true"]') ?? error).focus();
+    const done = document.querySelector("main [data-page-flash]");
+    if (done) {
+      const text = done.textContent;
+      done.textContent = "";
+      setTimeout(() => (done.textContent = text), 150);
     }
   }
 
