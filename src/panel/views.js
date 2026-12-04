@@ -150,7 +150,7 @@ ${editor ? html`<script src="${BASE}/assets/flow-editor.js?v=${V}" defer></scrip
 </div>
 ${
   menu
-    ? html`<nav id="side-nav" aria-label="${t.nav.label}" data-events="${BASE}/events" data-unread-label="${t.inbox.unreadNav}"><ul>
+    ? html`<nav id="side-nav" aria-label="${t.nav.label}" data-events="${BASE}/events" data-alive="${BASE}/session/alive" data-idle="${ctx.idleMs ?? ""}" data-unread-label="${t.inbox.unreadNav}"><ul>
 ${NAV.map(link)}
 </ul></nav>
 <div class="side-foot">
@@ -241,7 +241,7 @@ const settingsTab = (tab, opts) => page({ title: t.settings.title, subtitle: t.s
 // ---------- pages without a session ----------
 
 // The name comes back after a failed attempt, so only the password is typed again.
-export const loginPage = ({ formToken, error = null, username = "" }) =>
+export const loginPage = ({ formToken, error = null, username = "", remember = false }) =>
   page({
     title: t.login.title,
     narrow: true,
@@ -255,6 +255,10 @@ export const loginPage = ({ formToken, error = null, username = "" }) =>
 <div class="field">
 <label for="password">${t.login.password}</label>
 <input type="password" id="password" name="password" autocomplete="current-password" required enterkeyhint="go"${attr("autofocus", Boolean(username))}>
+</div>
+<div class="field">
+<label class="check"><input type="checkbox" id="remember" name="remember" value="1" aria-describedby="remember-hint"${attr("checked", remember)}><span>${t.login.remember}</span></label>
+<span id="remember-hint" class="hint">${t.login.rememberHint}</span>
 </div>
 ${foot(html`<button type="submit" class="btn btn-primary">${t.login.submit}</button>`)}
 </form>`,
@@ -2707,6 +2711,15 @@ ${refused && !values.humanAgent.value ? html`<p class="notice notice-error">${ra
 ${foot(html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(csrf)}<input type="hidden" name="humanAgent" value="${values.humanAgent.value ? "0" : "1"}"><button type="submit" class="btn${values.humanAgent.value ? "" : " btn-primary"}">${values.humanAgent.value ? s.humanAgent.turnOff : s.humanAgent.turnOn}</button></form>`)}
 </section>
 
+<section id="session" class="card card-measure" aria-labelledby="h-session">
+<h2 id="h-session">${titled(s.session.title)}</h2>
+<form method="post" action="${BASE}/settings/behaviour" class="form">
+${csrfField(csrf)}
+${input({ id: "sessionIdleMinutes", label: s.session.idle, type: "number", value: v("sessionIdleMinutes"), hint: s.session.idleHint, error: errors.sessionIdleMinutes, extra: ' min="5" max="720" step="1" inputmode="numeric"', required: true })}
+${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
+</form>
+</section>
+
 <section id="language" class="card card-measure">
 <h2>${titled(s.language.title)}</h2>
 <form method="post" action="${BASE}/settings/behaviour" class="form">
@@ -3005,11 +3018,11 @@ ${rows.length ? html`<form method="post" action="${BASE}/account/push/test">${cs
 }
 
 // Mi cuenta: the signed-in user's own language, theme, password, second step and sessions. Editors too.
-export function accountPage({ csrf, dryRun, me = null, notifications = { key: null, preview: false, browsers: [] }, twoStep = true, sessions, currentKey, recoveryLeft, prefs = { lang: null, theme: "auto" }, defaultLang = "es", errors = {}, flash = null, error = null }) {
+export function accountPage({ csrf, dryRun, me = null, notifications = { key: null, preview: false, browsers: [] }, twoStep = true, sessions, currentKey, recoveryLeft, prefs = { lang: null, theme: "auto" }, defaultLang = "es", idleMinutes = 30, errors = {}, flash = null, error = null }) {
   const s = t.security;
   const sessionRows = sessions.map((x) => [
     cell(html`${x.ip ?? ""}${x.key === currentKey ? html` ${badge("on", s.thisSession)}` : ""}`, "mono"),
-    cell(browser(x.userAgent)),
+    cell(html`${browser(x.userAgent)}${x.rememberedUntil ? html`<div class="muted">${raw(fill(esc(s.rememberedUntil), { when: when(x.rememberedUntil) }))}</div>` : ""}`),
     cell(when(x.createdAt), "nowrap"),
     cell(when(x.lastSeen), "nowrap"),
     cell(html`<div class="row-actions">${askTrigger(asks.closeSession(x.key, x.key === currentKey), { label: s.close, iconName: "signOut", row: [x.ip, deviceLabel(x.userAgent)].filter(Boolean).join(" · ") })}</div>
@@ -3088,7 +3101,7 @@ ${askDialog(off, csrf)}
 <section id="sessions" class="card">
 <h2 id="h-sessions">${titled(s.sessionsTitle)}</h2>
 ${dataTable({ id: "cap-sessions", caption: s.sessionsTitle, cols: [s.sessionFrom, s.sessionBrowser, s.sessionStarted, s.sessionSeen, t.accounts.actions], rows: sessionRows })}
-<p class="hint">${s.sessionsNote}</p>
+<p class="hint">${fill(s.sessionsNote, { minutes: num(idleMinutes) })}</p>
 ${sessions.length > 1 ? html`${foot(askTrigger(asks.closeOthers(), { label: s.closeOthers }))}${askDialog(asks.closeOthers(), csrf)}` : ""}
 </section>`,
   });

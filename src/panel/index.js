@@ -32,6 +32,8 @@ export const ACCESS = [
   { method: "POST", path: /^\/logout$/, role: "editor", sample: "/logout" },
   { method: "GET", path: /^\/(login|login\/code|setup|password)$/, role: "editor", sample: "/login" },
   { method: "GET", path: /^\/$/, role: "editor", sample: "/" },
+  // An open tab that somebody is using says so now and then (panel.js): the request itself counts as using the session.
+  { method: "POST", path: /^\/session\/alive$/, role: "editor", sample: "/session/alive" },
   // Hiding the first steps in Resumen once they are all done: administrators, who are the ones who see them.
   { method: "POST", path: /^\/guide\/hide$/, role: "admin", sample: "/guide/hide" },
   { method: "GET", path: /^\/automations$/, role: "editor", sample: "/automations" },
@@ -508,7 +510,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const id = session.userId;
     const prefs = { lang: validLang(session.user.lang), theme: THEMES.includes(session.user.theme) ? session.user.theme : "auto" };
     const notifications = { key: push?.publicKey ?? null, preview: Boolean(session.user.push_preview), browsers: store.pushSubscriptionsOf(id), mine: store.pushHashesOf(id) };
-    return page(res, status, accountPage({ ...view(session), notifications, twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), prefs, defaultLang: defaultLang(), ...extra }));
+    return page(res, status, accountPage({ ...view(session), notifications, twoStep: auth.totp.enabled(id), sessions: auth.sessions(id), currentKey: session.idHash.slice(0, 16), recoveryLeft: auth.totp.recoveryLeft(id), prefs, defaultLang: defaultLang(), idleMinutes: Math.round(auth.idleMs() / 60_000), ...extra }));
   };
   const settingErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.settings.err[code] ?? t.settings.err.invalid]));
   const appErrors = (errors) => Object.fromEntries(Object.entries(errors).map(([k, code]) => [k, t.apps.err[code] ?? t.apps.err.name]));
@@ -857,6 +859,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     // The number next to the inbox in the menu, and the alerts, for every page of this request.
     requestContext().unread = store.inboxState().unread;
     requestContext().alerts = alertsFor(me);
+    requestContext().idleMs = auth.idleMs();
 
     if (path === "/logout" && form) return logout(req, res, session);
     if (path === "/login" || path === "/login/code" || path === "/setup" || path === "/password") return redirect(res, BASE);
@@ -880,6 +883,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       );
     }
 
+    if (path === "/session/alive" && form) {
+      res.writeHead(204, { ...SECURITY, "Cache-Control": "no-store" });
+      return res.end();
+    }
     if (path === "/guide/hide" && form) {
       if (guide().done) store.setSetting("guide_hidden", String(now()));
       return redirect(res, `${BASE}?m=guide.hidden`);
@@ -1398,13 +1405,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "humanAgent", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "humanAgent", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language", "sessionIdleMinutes"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
       const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays", "taggedContactDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
-      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("humanAgent") ? "human-agent" : keys.includes("language") ? "language" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
+      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("humanAgent") ? "human-agent" : keys.includes("language") ? "language" : keys.includes("sessionIdleMinutes") ? "session" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
       // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
       // saved or deleted until the answer comes back with `confirm`.
@@ -1553,7 +1560,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         return showAccount(res, session, { errors: { replace: on ? t.security.err.replace : t.security.err.current } }, 422);
       }
       auth.totp.forgetPending(me.id); // a secret somebody else may have looked at is never offered again
-      return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll", me.id) });
+      return redirect(res, `${BASE}/setup`, { "Set-Cookie": auth.begin(req, "enroll", me.id, { remember: session.remember }) });
     }
     if (path === "/account/two-step/off" && get) return auth.totp.enabled(me.id) ? ask(res, session, asks.twoStepOff()) : redirect(res, `${BASE}/account`);
     if (path === "/account/two-step/off" && form) {
@@ -1718,9 +1725,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const HOME = { pending: "/login/code", enroll: "/setup", change: "/password" };
   // After both steps: the panel, or first a password of one's own when somebody else chose the current one.
   // The session cookie, and the copies of the user's theme and language for the next sign-in page.
-  const afterSignIn = (req, user) => {
+  const afterSignIn = (req, user, { remember = false } = {}) => {
     store.updateUser(user.id, { last_login: now() }, now());
-    return [auth.begin(req, user.must_change ? "change" : "full", user.id), ...userPrefCookies(req, user)];
+    return [auth.begin(req, user.must_change ? "change" : "full", user.id, { remember }), ...userPrefCookies(req, user)];
   };
 
   // Between the password and the panel: the code of the authenticator app, setting that app up, or replacing a
@@ -1737,7 +1744,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     } else if (req.method !== "GET") return notFound(res);
     if (path === "/logout" && form) return logout(req, res, session);
     // Leaving the setup: only a full session starts one, so it goes back to being one.
-    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/account`, { "Set-Cookie": auth.begin(req, "full", user.id) });
+    if (path === "/setup/cancel" && form && session.stage === "enroll") return redirect(res, `${BASE}/account`, { "Set-Cookie": auth.begin(req, "full", user.id, { remember: session.remember }) });
     if (path !== home && !(path === "/login/recovery" && session.stage === "pending" && form)) return redirect(res, `${BASE}${home}`);
 
     if (session.stage === "change") {
@@ -1756,7 +1763,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       auth.endUser(user.id);
       record(req, "auth.password_forced");
       log("panel", { decision: "password_changed", reason: "first_sign_in" });
-      return redirect(res, BASE, { "Set-Cookie": auth.begin(req, "full", user.id) });
+      return redirect(res, BASE, { "Set-Cookie": auth.begin(req, "full", user.id, { remember: session.remember }) });
     }
 
     const second = { userId: user.id };
@@ -1777,7 +1784,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       auth.succeed(req, user);
       record(req, recovery ? "auth.recovery_used" : "auth.login", recovery ? { left: auth.totp.recoveryLeft(user.id) } : {});
       log("panel", { decision: "login", second_step: recovery ? "recovery_code" : "totp" });
-      const cookie = afterSignIn(req, user);
+      const cookie = afterSignIn(req, user, { remember: session.remember });
       return redirect(res, user.must_change ? `${BASE}/password` : recovery ? `${BASE}/account` : BASE, { "Set-Cookie": cookie });
     }
 
@@ -1794,7 +1801,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     auth.succeed(req, user);
     // A new app: this user's other sessions end, and this one starts again.
     auth.endUser(user.id);
-    const cookie = auth.begin(req, "full", user.id);
+    const cookie = auth.begin(req, "full", user.id, { remember: session.remember });
     record(req, replaced ? "auth.totp_replaced" : "auth.totp_enabled");
     log("panel", { decision: replaced ? "totp_replaced" : "totp_enabled" });
     return page(res, 200, recoveryCodesPage({ codes, first: true }), { "Set-Cookie": cookie });
@@ -1809,7 +1816,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (req.method !== "POST") return notFound(res);
     const form = await readForm(req);
     const name = cleanUsername(form.get("username")).slice(0, 64);
-    const again = (status, error, headers = {}) => page(res, status, loginPage({ formToken: auth.formToken(), error, username: name }), headers);
+    // "Recordar este navegador": carried through the second step, never instead of it.
+    const remember = form.get("remember") === "1";
+    const again = (status, error, headers = {}) => page(res, status, loginPage({ formToken: auth.formToken(), error, username: name, remember }), headers);
     const wait = auth.blockedFor(req, "password", { name });
     if (wait) {
       log("panel", { level: "warn", decision: "reject", reason: "login_rate_limited" });
@@ -1824,11 +1833,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     }
     req.actor = { id: user.id, username: user.username };
     // With the second step on, the failures are only forgotten once it is passed too.
-    if (auth.totp.enabled(user.id)) return redirect(res, `${BASE}/login/code`, { "Set-Cookie": auth.begin(req, "pending", user.id) });
+    if (auth.totp.enabled(user.id)) return redirect(res, `${BASE}/login/code`, { "Set-Cookie": auth.begin(req, "pending", user.id, { remember }) });
     auth.succeed(req, user);
     record(req, "auth.login");
     log("panel", { decision: "login", second_step: "off" });
-    return redirect(res, user.must_change ? `${BASE}/password` : BASE, { "Set-Cookie": afterSignIn(req, user) });
+    return redirect(res, user.must_change ? `${BASE}/password` : BASE, { "Set-Cookie": afterSignIn(req, user, { remember }) });
   }
 
   // A request, with its session (or none), inside its request context.

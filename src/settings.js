@@ -24,6 +24,8 @@ export const FIELDS = [
   { key: "telegramChatId", env: "NOTIFY_TELEGRAM_CHAT_ID", type: "text", pattern: /^-?\d{1,20}$|^@\w{4,64}$/ },
   { key: "errorDsn", env: "ERROR_REPORTING_DSN", type: "secret", dsn: true },
   { key: "language", env: "PANEL_LANGUAGE", type: "choice", choices: ["es", "en"] },
+  // Minutes a panel session may go unused: 5 minutes to 12 hours.
+  { key: "sessionIdleMinutes", env: "SESSION_IDLE_MINUTES", type: "int", min: 5, max: 720 },
 ];
 const BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
 

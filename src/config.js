@@ -78,6 +78,8 @@ export function loadConfig(env = process.env) {
     // Optional: a Sentry or GlitchTip project that receives this service's errors.
     errorDsn: str(env.ERROR_REPORTING_DSN),
     environment: str(env.REPLYBITS_ENVIRONMENT) || "production",
+    // A panel session nobody uses ends after this many minutes (5 to 720). Then changed under Settings.
+    sessionIdleMinutes: int(env.SESSION_IDLE_MINUTES, 30),
     // The panel's language for anyone who has not picked one: es or en. Then changed under Settings.
     language: str(env.PANEL_LANGUAGE).toLowerCase() || "es",
   };
@@ -100,6 +102,7 @@ export function loadConfig(env = process.env) {
     telegramChatId: c.telegramChatId,
     errorDsn: c.errorDsn,
     language: str(env.PANEL_LANGUAGE),
+    sessionIdleMinutes: str(env.SESSION_IDLE_MINUTES),
   };
   if (Boolean(c.appSecret) !== Boolean(c.verifyToken)) throw new Error("META_APP_SECRET and META_VERIFY_TOKEN go together: set both, or neither and add the app in the panel");
   if (c.panelPassword && c.panelPassword.length < 12) throw new Error("PANEL_PASSWORD must have at least 12 characters");

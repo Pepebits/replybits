@@ -1782,13 +1782,15 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // ---------- panel sessions ----------
     // Every session belongs to one user. The queries below that take a user never reach another user's sessions.
     insertSession: (s) =>
-      q(`INSERT INTO sessions (id_hash, stage, csrf, created_at, last_seen, ip, user_agent, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(s.idHash, s.stage, s.csrf, s.now, s.now, s.ip ?? null, s.userAgent ?? null, s.userId),
+      q(`INSERT INTO sessions (id_hash, stage, csrf, created_at, last_seen, ip, user_agent, user_id, remember) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(s.idHash, s.stage, s.csrf, s.now, s.now, s.ip ?? null, s.userAgent ?? null, s.userId, s.remember ? 1 : 0),
     session: (idHash) => q(`SELECT * FROM sessions WHERE id_hash = ?`).get(idHash) ?? null,
     touchSession: (idHash, now) => q(`UPDATE sessions SET last_seen = ? WHERE id_hash = ?`).run(now, idHash),
     deleteSession: (idHash) => q(`DELETE FROM sessions WHERE id_hash = ?`).run(idHash).changes > 0,
     // A user's sessions, all of them or all but one (`keep`, an id hash).
     deleteUserSessions: (userId, keep = null) => q(`DELETE FROM sessions WHERE user_id = ? AND id_hash != ?`).run(userId, keep ?? "").changes,
-    deleteSessionsBefore: (lastSeen, created) => q(`DELETE FROM sessions WHERE last_seen < ? OR created_at < ? OR user_id IS NULL`).run(lastSeen, created).changes,
+    // Sessions unused since `lastSeen`, or older than `created` (`rememberedCreated` for a remembered browser's).
+    deleteSessionsBefore: (lastSeen, created, rememberedCreated = created) =>
+      q(`DELETE FROM sessions WHERE last_seen < ? OR (remember = 0 AND created_at < ?) OR created_at < ? OR user_id IS NULL`).run(lastSeen, created, rememberedCreated).changes,
     // Signed-in sessions: of one user, or of everybody (`null`).
     sessions: (userId = null) =>
       userId === null ? q(`SELECT * FROM sessions WHERE stage = 'full' ORDER BY last_seen DESC`).all() : q(`SELECT * FROM sessions WHERE stage = 'full' AND user_id = ? ORDER BY last_seen DESC`).all(userId),
