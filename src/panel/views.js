@@ -10,6 +10,7 @@ import { PENDING_ID } from "../accounts.js";
 import { retryable, subscriptionOf } from "../inbox.js";
 import { NO_KEYWORDS, TRIGGERS, byComment } from "../rules.js";
 import { causeOf } from "../causes.js";
+import { fillUsername } from "../username.js";
 import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, ROW_TEXT, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
 // Server-rendered HTML. Everything interpolated into html`...` is escaped unless it is already html`...` or raw().
@@ -1185,6 +1186,64 @@ ${Object.entries(r.triggerWhy).map(([k, why]) => html`<p class="trigger-why" dat
 </fieldset>`;
 }
 
+// ---------- the preview beside an automation's form ----------
+// "Así lo verá la persona": what the person writes, the public reply under it (comments only) and the private message
+// with its first button, from the same data the simulator uses (the automation's first texts, {username} filled with
+// an example name). The page's script builds the same markup from the form as the owner types (buildPreview in
+// panel.js; a test compares the two). Without the script it shows what is saved. It is not a live region: nothing is
+// read out while typing.
+// `input`: { trigger, keyword, anyReply, message, reply, button, account }. `w`: t.rules.preview.
+export function previewModel(input, w) {
+  const trigger = TRIGGERS.includes(input.trigger) ? input.trigger : "comment";
+  const name = w.sample;
+  const account = input.account || w.yourAccount;
+  const keyword = String(input.keyword ?? "").trim();
+  const said =
+    trigger === "story_mention"
+      ? w.storyMention
+      : trigger === "mention"
+        ? fill(w.mentionText, { account })
+        : keyword || (trigger === "story_reply" && input.anyReply ? w.anyText : w.noKeyword);
+  const reply = trigger === "comment" && String(input.reply ?? "").trim() ? fillUsername(String(input.reply).trim(), name) : null;
+  const message = String(input.message ?? "").trim() ? fillUsername(String(input.message).trim(), name) : null;
+  return {
+    where: w.where[trigger],
+    who: `@${name}`,
+    said,
+    replyWho: reply ? account : null,
+    reply,
+    dmWhere: w.dmWhere,
+    message: message ?? (input.later ? w.messageLater : w.noMessage),
+    empty: !message,
+    button: message && input.button ? String(input.button) : null,
+  };
+}
+export const previewBody = (m) =>
+  html`<p class="preview-where">${m.where}</p><div class="preview-in"><p class="preview-who">${m.who}</p><p class="bubble preview-bubble">${m.said}</p></div>${m.reply ? html`<div class="preview-reply"><p class="preview-who">${m.replyWho}</p><p class="bubble preview-bubble">${m.reply}</p></div>` : ""}<p class="preview-where">${m.dmWhere}</p><div class="preview-out"><p class="bubble preview-bubble${m.empty ? " bubble-note" : ""}">${m.message}</p>${m.button ? html`<p class="preview-button">${m.button}</p>` : ""}</div>`;
+function previewCard(rule, accounts, { steps = null, later = false } = {}) {
+  const w = t.rules.preview;
+  const a = rule.account_id ? accounts.find((x) => x.id === rule.account_id) : accounts.length === 1 ? accounts[0] : null;
+  const locked = Boolean(steps?.locked);
+  const input = {
+    trigger: rule.trigger ?? "comment",
+    keyword: rule.keywords?.[0] ?? "",
+    anyReply: Boolean(rule.any_reply),
+    message: locked ? (steps.first?.text ?? "") : (rule.dm_variants?.[0]?.text ?? ""),
+    reply: rule.public_variants?.[0]?.text ?? "",
+    button: steps?.first?.button ?? null,
+    account: a ? accountName(a) : "",
+    later,
+  };
+  // What the script needs to build it again: the words, and what the form does not hold (a message kept in the steps,
+  // the first button, the one account there is).
+  const data = { words: w, locked, message: locked ? input.message : null, button: input.button, account: accounts.length === 1 ? accountName(accounts[0]) : "", later };
+  return html`<aside class="card preview" aria-labelledby="h-preview" data-preview="${JSON.stringify(data)}">
+<h2 id="h-preview">${w.title}</h2>
+<p class="hint">${fill(w.note, { name: `@${w.sample}` })}</p>
+<div class="preview-body" data-preview-body>${previewBody(previewModel(input, w))}</div>
+</aside>`;
+}
+
 // The automation's steps, from its page: how many, and the way to see and edit them.
 const stepsCard = (rule, steps) =>
   html`<section id="steps" class="card card-measure" aria-labelledby="h-steps">
@@ -1325,6 +1384,7 @@ export function ruleFormPage({ csrf, dryRun, me = null, rule, accounts, errors =
     }
 ${!isNew && f ? ruleFigures(rule, f, links) : ""}
 ${!isNew ? html`<p class="flow-nav"><a class="btn" href="${BASE}/automations/${rule.id}/flow/edit">${btnContent(t.flows.editSteps, "edit")}</a></p>` : ""}
+<div class="with-preview">
 <form method="post" action="${isNew ? `${BASE}/automations` : `${BASE}/automations/${rule.id}`}" class="card card-measure form rule-form" id="settings" aria-label="${isNew ? t.rules.new : t.rules.edit}">
 ${csrfField(csrf)}${copyId ? html`<input type="hidden" name="copy_of" value="${copyId}">` : ""}
 ${section("basics", true, html`<div class="field">
@@ -1369,6 +1429,8 @@ ${foot(html`<a class="btn" href="${BASE}/automations${rule.archived_at ? "?view=
 ${!isNew ? html`<a class="btn" href="${BASE}/automations/${rule.id}/duplicate">${btnContent(t.rules.duplicate, "copy")}</a>` : ""}
 <button type="submit" class="btn btn-primary">${isNew ? t.rules.create : t.rules.save}</button>`)}
 </form>
+${previewCard(rule, accounts, { steps })}
+</div>
 ${!isNew && steps ? stepsCard(rule, steps) : ""}
 ${!isNew && test && rule.id && !rule.archived_at ? testPanel(rule, test, csrf) : ""}`,
   });
@@ -1395,6 +1457,7 @@ export function ruleStartPage({ csrf, dryRun, me = null, rule, accounts, errors 
 <li aria-current="step"><span class="progress-n" aria-hidden="true">1</span>${r.start.stepBasics}</li>
 <li><span class="progress-n" aria-hidden="true">2</span>${r.start.stepSteps}</li>
 </ol>
+<div class="with-preview">
 <form method="post" action="${BASE}/automations" class="card card-measure form rule-form rule-start" aria-labelledby="h-rule-start">
 <h2 id="h-rule-start">${r.start.title}</h2>
 <p class="hint">${r.start.intro}</p>
@@ -1412,7 +1475,9 @@ ${triggerChoice(rule.trigger ?? "comment", errors.trigger)}
 ${keywordsField(rule, bad("keywords", "keywords-hint"), e("keywords"))}
 ${accountField(rule, accounts, bad("account", ""), e("account"))}
 ${foot(html`<a class="btn" href="${BASE}/automations">${r.cancel}</a><a class="btn" href="${BASE}/automations/new?form=full">${t.flows.editForm}</a><button type="submit" class="btn btn-primary">${r.start.create}</button>`)}
-</form>`,
+</form>
+${previewCard(rule, accounts, { later: true })}
+</div>`,
   });
 }
 

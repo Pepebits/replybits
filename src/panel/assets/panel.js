@@ -59,6 +59,80 @@
   }
   // </trigger-change>
 
+  // <preview-builder>
+  // The preview beside an automation's form, from what the form holds now: the same model and the same markup the
+  // server writes (previewModel and previewBody in views.js; a test compares the two). Every field goes in as text.
+  // `input`: { trigger, keyword, anyReply, message, reply, button, account, later }. `w`: the page's words.
+  const previewModel = (input, w) => {
+    const put = (s, o) => String(s ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in o ? String(o[k]) : ""));
+    const trigger = Object.hasOwn(w.where, input.trigger) ? input.trigger : "comment";
+    const name = w.sample;
+    const named = (text) => text.replace(/@?\{username\}/g, `@${name}`);
+    const account = input.account || w.yourAccount;
+    const keyword = String(input.keyword ?? "").trim();
+    const said = trigger === "story_mention" ? w.storyMention : trigger === "mention" ? put(w.mentionText, { account }) : keyword || (trigger === "story_reply" && input.anyReply ? w.anyText : w.noKeyword);
+    const reply = trigger === "comment" && String(input.reply ?? "").trim() ? named(String(input.reply).trim()) : null;
+    const message = String(input.message ?? "").trim() ? named(String(input.message).trim()) : null;
+    return { where: w.where[trigger], who: `@${name}`, said, replyWho: reply ? account : null, reply, dmWhere: w.dmWhere, message: message ?? (input.later ? w.messageLater : w.noMessage), empty: !message, button: message && input.button ? String(input.button) : null };
+  };
+  const buildPreview = (doc, m) => {
+    const node = (tag, cls, text) => {
+      const n = doc.createElement(tag);
+      n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    };
+    const said = (cls, who, text, extra = "") => {
+      const box = node("div", cls);
+      if (who != null) box.append(node("p", "preview-who", who));
+      box.append(node("p", `bubble preview-bubble${extra}`, text));
+      return box;
+    };
+    const out = [node("p", "preview-where", m.where), said("preview-in", m.who, m.said)];
+    if (m.reply) out.push(said("preview-reply", m.replyWho, m.reply));
+    out.push(node("p", "preview-where", m.dmWhere));
+    const dm = said("preview-out", null, m.message, m.empty ? " bubble-note" : "");
+    if (m.button) dm.append(node("p", "preview-button", m.button));
+    out.push(dm);
+    return out;
+  };
+  // </preview-builder>
+
+  // Redrawn as the owner types, changes the trigger or picks an account. Not a live region: a screen reader finds it
+  // when it gets there, and nothing is read out while typing.
+  for (const aside of document.querySelectorAll("[data-preview]")) {
+    const form = aside.previousElementSibling?.matches("form.rule-form") ? aside.previousElementSibling : null;
+    const body = aside.querySelector("[data-preview-body]");
+    if (!form || !body) continue;
+    let data;
+    try {
+      data = JSON.parse(aside.dataset.preview);
+    } catch {
+      continue;
+    }
+    const value = (sel) => form.querySelector(sel)?.value ?? "";
+    const firstFilled = (name) => [...form.querySelectorAll(`textarea[name="${name}"]`)].map((x) => x.value.trim()).find(Boolean) ?? "";
+    const draw = () => {
+      const select = form.querySelector('select[name="account_id"]');
+      const account = select?.value ? (select.selectedOptions[0]?.textContent ?? "") : data.account;
+      const input = {
+        trigger: form.querySelector('input[name="trigger"]:checked')?.value ?? "comment",
+        keyword: value('textarea[name="keywords"]').split("\n").map((k) => k.trim()).find(Boolean) ?? "",
+        anyReply: Boolean(form.querySelector('input[name="any_reply"]')?.checked),
+        message: data.locked ? data.message : firstFilled("dm_text"),
+        reply: firstFilled("public_reply"),
+        button: data.button,
+        account,
+        later: data.later,
+      };
+      body.replaceChildren(...buildPreview(document, previewModel(input, data.words)));
+    };
+    form.addEventListener("input", draw);
+    form.addEventListener("change", draw);
+    form.addEventListener("rb:trigger", draw);
+    draw();
+  }
+
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 

@@ -491,6 +491,21 @@ export default {
       story_mention: "Someone mentions the account in their story. There are no words to match.",
       mention: "Another account mentions yours in a post or in a comment, not in a story. In a comment, you answer them privately. In a post's caption there is nothing to answer, and it only stays in the log.",
     },
+    // The preview beside the form.
+    preview: {
+      title: "What the person will see",
+      note: "With an example user, {name}, and the first text of each part.",
+      sample: "jane.smith",
+      yourAccount: "your account",
+      where: { comment: "Comments on your post", live_comment: "Comments on your live video", dm: "Writes to you privately", story_reply: "Replies to your story", story_mention: "Mentions you in their story", mention: "Mentions you in a comment" },
+      noKeyword: "(your keyword)",
+      anyText: "Love it!",
+      mentionText: "Look at this {account}",
+      storyMention: "(their story, with your account mentioned)",
+      dmWhere: "Privately",
+      noMessage: "Your message goes here.",
+      messageLater: "You write the message in the next step.",
+    },
     // One line per trigger: what it cannot have and why. The form takes it out when the trigger changes.
     triggerWhy: {
       live_comment: "A live video only has a private reply: no public reply and no posts to pick.",
