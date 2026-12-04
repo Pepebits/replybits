@@ -91,7 +91,7 @@ CLIENT_IP_HEADER=X-Real-IP
 
 Open `https://replybits.example.com/panel`, sign in, connect your Instagram account under **Cuentas** and create an automation under **Automatizaciones**. Comment the keyword from another account: the log shows the comment and what would have been sent. When that looks right, set `DRY_RUN=false` and run `docker compose up -d --force-recreate`.
 
-`/healthz` answers `{"ok":true}` with a 200 to anybody, which is what Docker's health check and an uptime monitor need. The state of every account (token, sent in the last hour, queue, holds), dry run, pending notifications and the last webhook come only with `Authorization: Bearer <HEALTH_TOKEN>`, or to an administrator signed in to the panel. Only `/webhook`, `/auth/callback`, `/l/` and `/panel` have to be reachable from outside.
+`/healthz` answers `{"ok":true}` with a 200 to anybody, which is what Docker's health check and an uptime monitor need. It answers `{"ok":false}` with a 503 when something is wrong: the database cannot be written (a full disk, a read-only file), or the queue stopped (no turn ended for 2 minutes, one has run for 15, or a message that could go out has waited more than `ALERT_QUEUE_MINUTES`). Docker then marks the container unhealthy. The state of every account (token, sent in the last hour, queue, holds), dry run, pending notifications, the last webhook, the version, `last_tick`, `oldest_due_s` and, when it fails, `problems` (`database`, `queue`) come only with `Authorization: Bearer <HEALTH_TOKEN>`, or to an administrator signed in to the panel. Only `/webhook`, `/auth/callback`, `/l/` and `/panel` have to be reachable from outside.
 
 ### Try it without Meta
 
