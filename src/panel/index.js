@@ -15,7 +15,7 @@ import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
 import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
 import { USERNAME_OK, fillUsername, filledLength } from "../username.js";
-import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
+import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, byComment, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
@@ -631,6 +631,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       over_limit: comment && form.get("over_limit") === "1",
       over_limit_variants: comment ? variants("over_limit_reply", "over_weight") : [],
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
+      // Once per post instead of the waiting days: only where there is a post.
+      once_per_post: byComment(trigger) && form.get("once_per_post") === "1",
       enabled: form.get("enabled") === "1",
       // Without PUBLIC_URL the box is off and not sent: what was stored stays.
       track_clicks: config.publicUrl ? form.get("track_clicks") === "1" : Boolean(currentId !== null && store.rule(currentId)?.track_clicks),
@@ -655,7 +657,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
     if (badWeight(raw.over_limit_variants)) errors.overWeight = t.rules.err.weight;
     if (raw.over_limit_variants.some((v) => filledLength(v.text) > 1000)) errors.overText = t.rules.err.dmLong;
-    if (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0) errors.cooldown = t.rules.err.cooldown;
+    if (!raw.once_per_post && (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0)) errors.cooldown = t.rules.err.cooldown;
+    if (raw.once_per_post && (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0)) raw.cooldown_days = 0;
     if (raw.media_mode === "these") {
       if (!raw.media_ids.length) errors.posts = t.rules.err.posts;
       else if (raw.media_ids.some((id) => !POST_ID.test(id))) errors.posts = t.rules.err.postId;
@@ -669,7 +672,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     const nextKnown = raw.media_mode === "next" ? (waiting ? before.next_known : (media?.knownIds(accounts.list().map((a) => a.id)) ?? [])) : [];
     const previous = currentId === null ? null : store.rule(currentId)?.account_id;
     if (raw.account_id && raw.account_id !== previous && !accounts.get(raw.account_id)) errors.account = t.rules.err.account;
-    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, plurals: raw.plurals, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, overLimit: raw.over_limit, overLimitVariants: raw.over_limit_variants, cooldownDays: raw.cooldown_days, trackClicks: raw.track_clicks, enabled: raw.enabled };
+    const rule = { name: raw.name, trigger, firstOnly: raw.first_only, anyReply: raw.any_reply, plurals: raw.plurals, accountId: raw.account_id, keywords: raw.keywords.filter((k) => normalize(k)), mediaIds: raw.media_ids, mediaMode: raw.media_mode, nextSince, nextKnown, dmVariants: raw.dm_variants, publicVariants: raw.public_variants, overLimit: raw.over_limit, overLimitVariants: raw.over_limit_variants, cooldownDays: raw.cooldown_days, oncePerPost: raw.once_per_post, trackClicks: raw.track_clicks, enabled: raw.enabled };
     if (copyId !== null) rule.graph = store.flow(copyId).graph;
     return { raw: { ...raw, copy_of: copyId }, rule, errors, locked };
   }

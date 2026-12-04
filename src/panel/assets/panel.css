@@ -381,6 +381,9 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .rule-form:has(input[name="trigger"][value="story_reply"]:checked) [data-for]:not([data-for~="story_reply"]),
 .rule-form:has(input[name="trigger"][value="story_mention"]:checked) [data-for]:not([data-for~="story_mention"]),
 .rule-form:has(input[name="trigger"][value="mention"]:checked) [data-for]:not([data-for~="mention"]) { display: none; }
+/* Once per post: the waiting days do not count, so their field goes. Only for the triggers that have a post. */
+.rule-form:has(input[name="trigger"]:is([value="comment"], [value="live_comment"], [value="mention"]):checked):has(input[name="once_per_post"][value="1"]:checked) .repeat-days { display: none; }
+.repeat-choice .repeat-days { margin-inline-start: 2rem; }
 
 /* The posts of an automation: the list only while "these posts" is picked (without :has() it always shows). */
 .rule-form:not(:has(input[name="media_mode"][value="these"]:checked)) [data-posts] { display: none; }
