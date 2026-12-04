@@ -1469,6 +1469,34 @@
     }
   }
 
+  // The session and an open tab. Neither the live stream nor the background checks keep a session alive, so a tab left
+  // open with nobody at it still ends at the idle time. A tab in sight that somebody uses (a click, a key, a touch, the
+  // wheel or a scroll since the last time) says so to the server now and then (/panel/session/alive, which counts as
+  // using the session): at most once every 5 minutes, sooner with a short idle time. A hidden tab never does.
+  {
+    const nav = document.getElementById("side-nav");
+    const url = nav?.dataset.alive;
+    const idle = Number(nav?.dataset.idle) || 30 * 60_000;
+    if (url) {
+      const every = Math.min(5 * 60_000, Math.max(60_000, Math.floor(idle / 3)));
+      let used = 0;
+      let told = Date.now();
+      const mark = () => (used = Date.now());
+      for (const type of ["pointerdown", "keydown", "wheel", "touchstart", "scroll"]) window.addEventListener(type, mark, { passive: true, capture: true });
+      setInterval(async () => {
+        if (document.hidden || used <= told || Date.now() - told < every) return;
+        const csrf = document.querySelector('input[name="csrf"]')?.value;
+        if (!csrf) return;
+        told = Date.now();
+        try {
+          await fetch(url, { method: "POST", body: new URLSearchParams({ csrf }), credentials: "same-origin", cache: "no-store", redirect: "manual", headers: { Accept: "application/json" } });
+        } catch {
+          // offline for a moment: the next one tries again
+        }
+      }, 30_000);
+    }
+  }
+
   // Copy buttons: <button command="--copy" commandfor="id">, the text of that element; with data-copy-url, a value the
   // server gives only when asked (POST with the page's CSRF token), never kept in the page. The bubble beside the button
   // is the live region: it says "Copied" or that it failed, then empties.

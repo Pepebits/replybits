@@ -84,6 +84,7 @@ export function makeApp({ fetch = stubFetch(), env = {}, rules = RULES, start = 
     telegramBotToken: "",
     telegramChatId: "",
     notifyMaxAttempts: 6,
+    sessionIdleMinutes: 30,
     secretKey: "test-master-key-0123456789abcdefghij",
     errorDsn: "",
     environment: "test",

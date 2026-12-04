@@ -383,6 +383,8 @@ export default {
     username: "Usuario",
     password: "Contraseña",
     submit: "Entrar",
+    remember: "Recordar este navegador 30 días",
+    rememberHint: "Solo en un dispositivo tuyo. El segundo paso se sigue pidiendo y puedes cerrar la sesión desde Mi cuenta.",
     // The same words for an unknown user, a wrong password and a disabled user.
     wrong: "El usuario o la contraseña no son correctos.",
     limited: "Demasiados intentos. Espera {minutes} min y vuelve a probar.",
@@ -1055,7 +1057,8 @@ export default {
     closeOthersBody: "Se cierran todas menos esta. Quien las esté usando tendrá que volver a entrar con la contraseña.",
     sessionClosed: "Sesión cerrada.",
     othersClosed: "Las demás sesiones se han cerrado.",
-    sessionsNote: "Una sesión se cierra sola tras 30 minutos sin uso y, como máximo, a las 12 horas.",
+    sessionsNote: "Una sesión se cierra sola tras {minutes} minutos sin uso y, como máximo, a las 12 horas. Si marcaste «Recordar este navegador», a los 30 días. Una pestaña visible que estás usando la mantiene abierta.",
+    rememberedUntil: "Recordado hasta el {when}",
     historyTitle: "Historial",
     historyNote: "Qué se cambió, quién y desde dónde. Nunca se guardan los valores. Se guarda {days} días: como mucho los últimos {max} cambios, y aparte las últimas {noisy} entradas, bloqueos y cambios de automatizaciones, para que no desplacen a lo demás.",
     historyPages: "Páginas del historial",
@@ -1076,6 +1079,7 @@ export default {
   settings: {
     title: "Ajustes",
     tabs: { label: "Secciones de Ajustes", general: "General", apps: "Apps de Meta", notify: "Avisos", log: "Registro", users: "Usuarios", history: "Historial" },
+    session: { title: "Sesiones", idle: "Minutos sin uso hasta cerrar la sesión", idleHint: "De 5 a 720 (12 horas). Una pestaña visible que se está usando no cuenta como sin uso. Se aplica al momento a todas las sesiones." },
     language: { title: "Idioma", label: "Idioma del panel", hint: "Lo ve quien no ha elegido otro en Mi cuenta, y la página de entrada." },
     saved: "Ajustes guardados. Se aplican desde ahora.",
     same: "No había nada que cambiar.",

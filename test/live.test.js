@@ -258,7 +258,7 @@ test("live: the conversation list as JSON, for the inbox and for the list beside
   // The pages carry what the script needs.
   const list = (await p.request("/panel/inbox")).text;
   assert.match(list, /<div class="convos-live" data-rows="\/panel\/inbox\/rows">/);
-  assert.match(list, /<nav id="side-nav" aria-label="[^"]+" data-events="\/panel\/events" data-unread-label="conversaciones sin leer">/);
+  assert.match(list, /<nav id="side-nav" aria-label="[^"]+" data-events="\/panel\/events" data-alive="\/panel\/session\/alive" data-idle="\d+" data-unread-label="conversaciones sin leer">/);
   const thread = (await p.request(`/panel/inbox/${a.id}`)).text;
   assert.match(thread, new RegExp(`data-rows="/panel/inbox/rows\\?side=1&amp;current=${a.id}"`));
   // Every other page has the stream too, for the menu's number.

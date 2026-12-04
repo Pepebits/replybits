@@ -4,8 +4,13 @@ import * as totp from "../totp.js";
 
 const MIN = 60_000;
 export const PASSWORD_MIN = 12;
-export const IDLE_MS = 30 * MIN; // a session nobody uses
+export const IDLE_MS = 30 * MIN; // a session nobody uses, unless Ajustes says otherwise (5 minutes to 12 hours)
+export const IDLE_MAX_MS = 12 * 60 * MIN;
 export const ABSOLUTE_MS = 12 * 60 * MIN; // a session, however much it is used
+// "Recordar este navegador" at sign-in: that browser's session lasts this long however much it is used, its cookie
+// outlives the browser closing, and it is still ended by the idle time, from Mi cuenta and by every change that ends
+// sessions. The second step is asked as always.
+export const REMEMBER_MS = 30 * 24 * 60 * MIN;
 export const PENDING_MS = 5 * MIN; // between the password and the code
 export const ENROLL_MS = 15 * MIN; // to set up the authenticator app
 const FORM_MS = 30 * MIN;
@@ -163,7 +168,14 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
     return null;
   };
   // A session cookie: it goes when the browser closes. The server ends it on its own clock anyway.
-  const cookie = (req, value, gone = false) => `${cookieName(req)}=${value}; Path=/; HttpOnly; SameSite=Lax${gone ? "; Max-Age=0" : ""}${isHttps(req) ? "; Secure" : ""}`;
+  // A remembered browser's cookie stays until the session's own end.
+  const cookie = (req, value, gone = false, maxAge = null) => `${cookieName(req)}=${value}; Path=/; HttpOnly; SameSite=Lax${gone ? "; Max-Age=0" : maxAge ? `; Max-Age=${Math.floor(maxAge / 1000)}` : ""}${isHttps(req) ? "; Secure" : ""}`;
+  // The idle time Ajustes gives, kept within its bounds.
+  const idleMs = () => {
+    const m = Number(config.sessionIdleMinutes);
+    return Number.isFinite(m) && m >= 5 ? Math.min(IDLE_MAX_MS, m * MIN) : IDLE_MS;
+  };
+  const lifetime = (s) => (s.remember ? REMEMBER_MS : ABSOLUTE_MS);
   let warned = false;
   // Where the proxy connects from: TRUSTED_PROXIES, else this machine or a private network (a proxy on the same host, or
   // in the same Docker network, which is how the container sees one on the host).
@@ -284,10 +296,11 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
   };
 
   // ---------- sessions ----------
-  function start(req, stage, userId) {
+  function start(req, stage, userId, { remember = false } = {}) {
     const id = randomBytes(32).toString("base64url");
-    store.insertSession({ idHash: sha(id), stage, userId, csrf: randomBytes(24).toString("base64url"), now: now(), ip: visitor(req), userAgent: String(req.headers["user-agent"] ?? "").slice(0, 200) });
-    return cookie(req, id);
+    store.insertSession({ idHash: sha(id), stage, userId, remember, csrf: randomBytes(24).toString("base64url"), now: now(), ip: visitor(req), userAgent: String(req.headers["user-agent"] ?? "").slice(0, 200) });
+    // Only a full session's cookie outlives the browser: the steps before it last minutes.
+    return cookie(req, id, false, remember && stage === "full" ? REMEMBER_MS : null);
   }
   // The session and its user, read from the database on every request. A session whose user is gone or disabled
   // ends here.
@@ -296,15 +309,15 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
     if (!id) return null;
     const s = store.session(sha(id));
     if (!s) return null;
-    const idle = s.stage === "full" ? IDLE_MS : s.stage === "enroll" ? ENROLL_MS : PENDING_MS;
+    const idle = s.stage === "full" ? idleMs() : s.stage === "enroll" ? ENROLL_MS : PENDING_MS;
     const user = s.user_id == null ? null : store.user(s.user_id);
-    if (!user || user.disabled || s.last_seen < now() - idle || s.created_at < now() - ABSOLUTE_MS) {
+    if (!user || user.disabled || s.last_seen < now() - idle || s.created_at < now() - lifetime(s)) {
       store.deleteSession(s.id_hash);
       return null;
     }
     // A step that is not finished counts from the password, however many pages are opened.
     if (s.stage === "full" && touch) store.touchSession(s.id_hash, now());
-    return { idHash: s.id_hash, stage: s.stage, csrf: s.csrf, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent, userId: user.id, user };
+    return { idHash: s.id_hash, stage: s.stage, csrf: s.csrf, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent, remember: Boolean(s.remember), userId: user.id, user };
   }
 
   const secretOf = (userId) => {
@@ -329,14 +342,16 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       const s = store.session(idHash);
       if (!s || s.stage !== "full" || s.user_id == null) return false;
       const user = store.user(s.user_id);
-      return Boolean(user && !user.disabled && s.last_seen >= now() - IDLE_MS && s.created_at >= now() - ABSOLUTE_MS);
+      return Boolean(user && !user.disabled && s.last_seen >= now() - idleMs() && s.created_at >= now() - lifetime(s));
     },
     // A new session at every step: the id a browser had before signing in is never the one it has after.
-    begin(req, stage, userId) {
+    // `remember`: "Recordar este navegador" was ticked at sign-in; it goes along from step to step.
+    begin(req, stage, userId, { remember = false } = {}) {
       const old = readCookie(req);
       if (old) store.deleteSession(sha(old));
-      return start(req, stage, userId);
+      return start(req, stage, userId, { remember });
     },
+    idleMs,
     // Signing out: the session, and the browser notifications it turned on (the browser forgets its subscription too,
     // with Clear-Site-Data).
     end(req, session) {
@@ -348,7 +363,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
       return cookie(req, "", true);
     },
     // A user's signed-in sessions. `key` is the short name a page shows, never the cookie.
-    sessions: (userId) => store.sessions(userId).map((s) => ({ key: s.id_hash.slice(0, 16), idHash: s.id_hash, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent })),
+    sessions: (userId) => store.sessions(userId).map((s) => ({ key: s.id_hash.slice(0, 16), idHash: s.id_hash, createdAt: s.created_at, lastSeen: s.last_seen, ip: s.ip, userAgent: s.user_agent, rememberedUntil: s.remember ? s.created_at + REMEMBER_MS : null })),
     // One session ends with the browser notifications it turned on.
     endByKey(userId, key) {
       const hit = store.sessions(userId).find((s) => s.id_hash.slice(0, 16) === key);
@@ -359,7 +374,7 @@ export function createAuth({ config, store, box, log, now = Date.now }) {
     endOthers: (session) => store.tx(() => (store.revokePush(session.userId, { keep: session.idHash }), store.deleteUserSessions(session.userId, session.idHash))),
     endUser: (userId) => store.deleteUserSessions(userId),
     cleanUp() {
-      store.deleteSessionsBefore(now() - IDLE_MS, now() - ABSOLUTE_MS);
+      store.deleteSessionsBefore(now() - idleMs(), now() - ABSOLUTE_MS, now() - REMEMBER_MS);
       store.pruneAttempts(now() - 24 * 60 * MIN);
       store.pruneEvents(now());
       store.pruneKnownAddresses(now() - KNOWN_ADDRESS_MS);

@@ -383,6 +383,8 @@ export default {
     username: "Username",
     password: "Password",
     submit: "Sign in",
+    remember: "Remember this browser for 30 days",
+    rememberHint: "Only on a device of your own. The second step is still asked, and you can sign the session out from My account.",
     // The same words for an unknown user, a wrong password and a disabled user.
     wrong: "Wrong username or password.",
     limited: "Too many attempts. Wait {minutes} min and try again.",
@@ -1055,7 +1057,8 @@ export default {
     closeOthersBody: "Every session but this one is signed out. Whoever is using them will have to sign in again with the password.",
     sessionClosed: "Session signed out.",
     othersClosed: "Your other sessions were signed out.",
-    sessionsNote: "A session ends by itself after 30 minutes without use, and after 12 hours at most.",
+    sessionsNote: "A session ends by itself after {minutes} minutes without use, and after 12 hours at most. With “Remember this browser”, after 30 days. A visible tab you are using keeps it open.",
+    rememberedUntil: "Remembered until {when}",
     historyTitle: "History",
     historyNote: "What was changed, by whom and from where. Values are never kept. It keeps {days} days: at most the last {max} changes, and apart from them the last {noisy} sign-ins, lockouts and automation edits, so those never push the rest out.",
     historyPages: "History pages",
@@ -1076,6 +1079,7 @@ export default {
   settings: {
     title: "Settings",
     tabs: { label: "Settings sections", general: "General", apps: "Meta apps", notify: "Notifications", log: "Log", users: "Users", history: "History" },
+    session: { title: "Sessions", idle: "Minutes without use before a session ends", idleHint: "From 5 to 720 (12 hours). A visible tab in use does not count as unused. It applies at once to every session." },
     language: { title: "Language", label: "Panel language", hint: "Shown to anyone who has not picked another one in My account, and on the sign-in page." },
     saved: "Settings saved. They apply from now on.",
     same: "There was nothing to change.",
