@@ -13,7 +13,7 @@ import { qrSvgPath } from "../qr.js";
 import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
-import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
+import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, firstMessage, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
 import { USERNAME_OK, fillUsername, filledLength } from "../username.js";
 import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, canHave, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
@@ -710,7 +710,9 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const notWritten = (id) => id != null && unwritten(store.flow(id)?.graph);
   const stepsOf = (id) => {
     const f = store.flow(id);
-    return f?.graph ? { id, count: (f.draft ?? f.graph).steps.length, locked: stepsLocked(id), draft: Boolean(f.draft) } : null;
+    // `first`: the first message as published, its first text and first button, for the form's preview.
+    const m = f?.graph ? firstMessage(f.graph) : null;
+    return f?.graph ? { id, count: (f.draft ?? f.graph).steps.length, locked: stepsLocked(id), draft: Boolean(f.draft), first: m ? { text: m.variants?.[0]?.text ?? "", button: m.buttons?.[0]?.title ?? null } : null } : null;
   };
 
   // ---------- contacts ----------

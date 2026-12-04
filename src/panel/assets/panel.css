@@ -384,6 +384,25 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 /* Once per post: the waiting days do not count, so their field goes. Only for the triggers that have a post. */
 .rule-form:has(input[name="trigger"]:is([value="comment"], [value="live_comment"], [value="mention"]):checked):has(input[name="once_per_post"][value="1"]:checked) .repeat-days { display: none; }
 .repeat-choice .repeat-days { margin-inline-start: 2rem; }
+/* An automation's form with its preview beside it, where there is room; below it where there is not. */
+.with-preview { display: grid; gap: 24px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+@container page (min-width: 68rem) {
+  .with-preview { grid-template-columns: minmax(0, var(--form-card)) minmax(16rem, 22rem); }
+  .preview { position: sticky; top: 16px; }
+}
+.preview { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.preview h2 { margin: 0; }
+.preview-body { display: grid; gap: 8px; min-width: 0; }
+.preview-where { margin: 8px 0 0; color: var(--muted); font: 600 0.78rem/1.3 var(--font-body); }
+.preview-where:first-child { margin-top: 0; }
+.preview-in, .preview-reply, .preview-out { display: grid; gap: 4px; justify-items: start; min-width: 0; }
+.preview-reply { margin-inline-start: 24px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.preview-out { justify-items: end; }
+.preview-who { margin: 0; color: var(--muted); font: 600 0.78rem/1.3 var(--font-body); overflow-wrap: anywhere; }
+.preview-bubble { margin: 0; max-width: 100%; font-size: 0.95rem; }
+.preview-out .preview-bubble { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-edge); border-end-start-radius: var(--radius-bubble); border-end-end-radius: 6px; }
+.preview-out .preview-bubble.bubble-note { background: var(--card); color: var(--muted); border-style: dashed; border-color: var(--field); }
+.preview-button { margin: 0; padding: 8px 14px; border: 1px solid var(--edge); border-radius: var(--radius-sm); background: var(--card); font-weight: 600; text-align: center; min-width: 8rem; overflow-wrap: anywhere; }
 /* What the trigger picked cannot have, in one line under the choices. */
 .trigger-why { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--text); font-size: 0.9375rem; }
 

@@ -491,6 +491,21 @@ export default {
       story_mention: "Alguien menciona la cuenta en su historia. No hay palabras que buscar.",
       mention: "Otra cuenta te menciona en una publicación o en un comentario, no en una historia. Si es en un comentario, le respondes por privado. Si es en el texto de una publicación, no hay nada que responder y solo queda en el registro.",
     },
+    // La vista previa al lado del formulario.
+    preview: {
+      title: "Así lo verá la persona",
+      note: "Con un usuario de ejemplo, {name}, y el primer texto de cada parte.",
+      sample: "ana.lopez",
+      yourAccount: "tu cuenta",
+      where: { comment: "Comenta en tu publicación", live_comment: "Comenta en tu directo", dm: "Te escribe por privado", story_reply: "Responde a tu historia", story_mention: "Te menciona en su historia", mention: "Te menciona en un comentario" },
+      noKeyword: "(tu palabra clave)",
+      anyText: "¡Me encanta!",
+      mentionText: "Mirad esto {account}",
+      storyMention: "(su historia, con tu cuenta mencionada)",
+      dmWhere: "Por privado",
+      noMessage: "Aquí sale tu mensaje.",
+      messageLater: "El mensaje lo escribes en el paso siguiente.",
+    },
     // Una línea por disparador: lo que no puede tener y por qué. El formulario lo quita al cambiar de disparador.
     triggerWhy: {
       live_comment: "En un directo solo hay respuesta privada: sin respuesta pública ni publicaciones que elegir.",
