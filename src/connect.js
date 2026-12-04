@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { personalAccount } from "./causes.js";
 
 const STATE_TTL_MS = 15 * 60_000;
 
@@ -52,8 +53,10 @@ export function createConnector({ config, store, meta, accounts, apps, box, log,
       // Only a login this service started may say why it was refused.
       if (error) {
         const detail = String(error).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
-        log("login", { level: "warn", decision: "reject", reason: "denied", error: detail });
-        return { ok: false, status: 400, reason: "denied", detail };
+        // A personal account: the steps to switch it, instead of Meta's words.
+        const reason = personalAccount(detail) ? "personal_account" : "denied";
+        log("login", { level: "warn", decision: "reject", reason, error: detail });
+        return { ok: false, status: 400, reason, detail };
       }
       if (!code) return { ok: false, status: 400, reason: "missing_code" };
       store.setSetting("login_states", JSON.stringify([...used, state].slice(-200))); // a state works once
@@ -84,8 +87,9 @@ export function createConnector({ config, store, meta, accounts, apps, box, log,
         }
         return { ok: true, accounts: connected, unsubscribed, partial };
       } catch (e) {
-        log("login", { level: "error", decision: "fail", error: String(e.message ?? e) });
-        return { ok: false, status: 502, reason: "meta_error" };
+        const personal = personalAccount(e.message ?? e, e.subcode ?? null);
+        log("login", { level: "error", decision: "fail", ...(personal ? { reason: "personal_account" } : {}), error: String(e.message ?? e) });
+        return personal ? { ok: false, status: 400, reason: "personal_account" } : { ok: false, status: 502, reason: "meta_error" };
       }
     },
 

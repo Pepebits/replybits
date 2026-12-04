@@ -427,6 +427,14 @@ export default {
     connected: "Conectada",
     actions: "Acciones",
     webhook: "Avisos de Meta",
+    // Los pasos para pasar una cuenta personal a profesional, en la app de Instagram.
+    professional: {
+      title: "Cambia la cuenta a profesional",
+      intro: "En la app de Instagram, con la cuenta que quieres conectar:",
+      steps: ["Ve a tu perfil y toca el menú ☰, arriba a la derecha.", "En «Para profesionales», toca «Tipo de cuenta y herramientas».", "Toca «Cambiar a cuenta profesional», elige una categoría y luego «Empresa» o «Creador».", "Vuelve aquí y conecta la cuenta otra vez."],
+      note: "Los nombres de los menús cambian un poco según la versión de la app.",
+      help: "Ayuda de Instagram",
+    },
     subscribed: { without: "Sin {fields}", noExtras: "Comentarios y mensajes, sin reacciones ni ediciones", all: "Comentarios y mensajes", comments: "Solo comentarios", none: "Sin suscribir", unknown: "Sin comprobar" },
     pendingId: "sin id todavía",
     held: "En pausa hasta {when}",
@@ -464,7 +472,8 @@ export default {
       bad_state: "El enlace caducó o ya se usó. Abre el login de Meta otra vez.",
       missing_code: "Falta el código de Meta o META_APP_ID.",
       denied: "Meta devolvió un error: {detail}",
-      no_account_shared: "Meta no compartió ninguna cuenta de Instagram. Revisa que eliges el portfolio correcto y que la configuración de login no pide Páginas.",
+      no_account_shared: "Meta no compartió ninguna cuenta de Instagram. Revisa que eliges el portfolio correcto y que la configuración de login no pide Páginas. Una cuenta personal tampoco sale: cámbiala a profesional.",
+      personal_account: "Esa cuenta de Instagram es personal. Solo se pueden conectar cuentas profesionales (de empresa o de creador). Es gratis y se cambia en un minuto.",
       meta_error: "Meta rechazó el login. Mira los logs del servicio.",
     },
   },
@@ -1507,6 +1516,7 @@ export default {
     delivery: "Te avisamos por Telegram o el webhook de avisos salientes, si los tienes, y en los navegadores de los administradores con avisos activados. Una vez cuando empieza, otra cuando se resuelve, y como mucho una vez al día por cada problema.",
     kinds: {
       token_invalid: { title: "Meta ha rechazado el token de {account}", fix: "No sale ningún mensaje de esa cuenta. Vuelve a conectarla en Cuentas." },
+      personal_account: { title: "{account} es una cuenta personal", fix: "Instagram no deja enviar desde una cuenta personal. Cámbiala a profesional en la app de Instagram: los pasos están en Cuentas." },
       messaging_disabled: { title: "{account} no deja usar sus mensajes fuera de Instagram", fix: "En la app de Instagram de esa cuenta ve a Configuración y actividad → Mensajes y respuestas a historias → Herramientas conectadas y activa «Permitir acceso a los mensajes». Luego el siguiente mensaje ya sale." },
       blocked: { title: "Meta ha bloqueado un tiempo los mensajes de {account}", fix: "Es un bloqueo temporal por sus normas. Para cada envío una hora y lo vuelve a intentar. Revisa que tus automatizaciones no manden lo mismo a mucha gente en poco tiempo." },
       not_subscribed: { title: "{account} no está suscrita a sus mensajes", fix: "Sin esto no llegan los mensajes privados a la bandeja. En Cuentas pulsa «Volver a suscribir». Si falla, revisa los campos del webhook en Ajustes → Apps de Meta." },
@@ -1523,6 +1533,7 @@ export default {
   causes: {
     token_invalid: "El token de la cuenta ya no vale. Vuelve a conectarla.",
     blocked: "Meta ha bloqueado los mensajes de la cuenta un tiempo.",
+    personal_account: "La cuenta es personal. La API de Instagram solo trabaja con cuentas profesionales: cámbiala en la app (Cuentas tiene los pasos).",
     messaging_disabled: "La cuenta no deja usar sus mensajes fuera de Instagram. Actívalo en la app: Herramientas conectadas → Permitir acceso a los mensajes.",
     rate_limit: "Demasiadas peticiones a Meta. Se espera y se reintenta.",
     hourly_cap: "Se ha llegado al límite de respuestas privadas por hora. Se reintenta luego.",

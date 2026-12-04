@@ -427,6 +427,14 @@ export default {
     connected: "Connected",
     actions: "Actions",
     webhook: "Meta events",
+    // The steps to switch a personal account to professional, in the Instagram app.
+    professional: {
+      title: "Switch the account to professional",
+      intro: "In the Instagram app, with the account you want to connect:",
+      steps: ["Go to your profile and tap the ☰ menu, top right.", "Under “For professionals”, tap “Account type and tools”.", "Tap “Switch to professional account”, pick a category and then “Business” or “Creator”.", "Come back here and connect the account again."],
+      note: "The menu names change a little between versions of the app.",
+      help: "Instagram Help",
+    },
     subscribed: { without: "Without {fields}", all: "Comments and messages", noExtras: "Comments and messages, without reactions or edits", comments: "Comments only", none: "Not subscribed", unknown: "Not checked" },
     pendingId: "no ID yet",
     held: "Paused until {when}",
@@ -464,7 +472,8 @@ export default {
       bad_state: "The link expired or was already used. Open Meta's sign-in again.",
       missing_code: "Meta's code or META_APP_ID is missing.",
       denied: "Meta returned an error: {detail}",
-      no_account_shared: "Meta did not share any Instagram account. Check that you pick the right business portfolio and that the login configuration does not ask for Pages.",
+      no_account_shared: "Meta did not share any Instagram account. Check that you pick the right business portfolio and that the login configuration does not ask for Pages. A personal account is never offered either: switch it to professional.",
+      personal_account: "That Instagram account is personal. Only professional accounts (business or creator) can be connected. It is free and takes a minute to switch.",
       meta_error: "Meta rejected the sign-in. Check the service logs.",
     },
   },
@@ -1507,6 +1516,7 @@ export default {
     delivery: "You get them by Telegram or the outgoing notifications webhook, if you set them up, and in the browsers of administrators with notifications on. Once when it starts, once when it is resolved, and at most once a day for each problem.",
     kinds: {
       token_invalid: { title: "Meta refused the token of {account}", fix: "Nothing goes out from that account. Connect it again in Accounts." },
+      personal_account: { title: "{account} is a personal account", fix: "Instagram does not let a personal account send. Switch it to professional in the Instagram app: the steps are in Accounts." },
       messaging_disabled: { title: "{account} does not allow its messages outside Instagram", fix: "In that account's Instagram app go to Settings and activity → Messages and story replies → Connected tools and turn on “Allow access to messages”. The next message then goes out." },
       blocked: { title: "Meta blocked the messages of {account} for a while", fix: "It is a temporary block under Meta's rules. Every send stops for an hour and is tried again. Check that your automations do not send the same text to many people in a short time." },
       not_subscribed: { title: "{account} is not subscribed to its messages", fix: "Without it, private messages do not reach the inbox. In Cuentas press “Subscribe again”. If it fails, check the webhook fields in Settings → Meta apps." },
@@ -1523,6 +1533,7 @@ export default {
   causes: {
     token_invalid: "The account's token no longer works. Connect it again.",
     blocked: "Meta blocked the account's messages for a while.",
+    personal_account: "The account is personal. The Instagram API only works with professional accounts: switch it in the app (Accounts has the steps).",
     messaging_disabled: "The account does not allow its messages outside Instagram. Turn it on in the app: Connected tools → Allow access to messages.",
     rate_limit: "Too many requests to Meta. It waits and tries again.",
     hourly_cap: "The hourly limit of private replies was reached. It is tried again later.",

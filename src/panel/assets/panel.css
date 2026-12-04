@@ -403,6 +403,8 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .preview-out .preview-bubble { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-edge); border-end-start-radius: var(--radius-bubble); border-end-end-radius: 6px; }
 .preview-out .preview-bubble.bubble-note { background: var(--card); color: var(--muted); border-style: dashed; border-color: var(--field); }
 .preview-button { margin: 0; padding: 8px 14px; border: 1px solid var(--edge); border-radius: var(--radius-sm); background: var(--card); font-weight: 600; text-align: center; min-width: 8rem; overflow-wrap: anywhere; }
+/* Steps to follow, numbered. */
+.steps-list { margin: 0; padding-inline-start: 1.5rem; display: grid; gap: 8px; }
 /* What the trigger picked cannot have, in one line under the choices. */
 .trigger-why { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--text); font-size: 0.9375rem; }
 

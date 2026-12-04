@@ -375,7 +375,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   };
   // The alerts this user sees, in the page's language: an editor only the ones about their work, and a link only to a
   // page their role opens. The details Meta gave are only for the kinds that come from Meta or a receiver.
-  const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "blocked", "not_subscribed", "fields_missing", "token_refresh_failed", "notify_failing", "push_failing"]);
+  const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "personal_account", "blocked", "not_subscribed", "fields_missing", "token_refresh_failed", "notify_failing", "push_failing"]);
   const alertsFor = (user) =>
     (alerts?.active({ role: user.role }) ?? []).map((row) => {
       const w = alerts.words(row, t.lang);
@@ -447,7 +447,10 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
   const links = () => apps.list().map((a) => ({ id: a.id, name: a.name, url: connector.loginUrl(a), missing: connector.missing(a) }));
-  const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, ...extra }));
+  // The connect errors that come with the steps to switch an account to professional: a personal account, and Meta
+  // sharing none (a personal account is never offered to share).
+  const PROFESSIONAL_STEPS = new Set(["personal_account", "no_account_shared"]);
+  const showAccounts = (res, session, extra = {}, status = 200) => page(res, status, accountsPage({ ...view(session), accounts: accountRows(), links: links(), callbackUrl: connector.redirectUri, professional: Boolean(alerts?.active().some((a) => a.kind === "personal_account")), ...extra }));
   // A path segment as it was typed, or null when it is not valid percent-encoding (a 404, never a 500).
   const safeDecode = (v) => {
     try {
@@ -906,7 +909,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       const parsed = connector.fromPastedUrl(pasted);
       if (!parsed) return showAccounts(res, session, { error: t.accounts.fail.bad_url, pasted }, 400);
       const out = await connector.complete(parsed);
-      if (!out.ok) return showAccounts(res, session, { error: fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail }) }, out.status);
+      if (!out.ok) return showAccounts(res, session, { error: fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail }), professional: PROFESSIONAL_STEPS.has(out.reason) }, out.status);
       const names = (list) => list.map((a) => (typeof a === "string" ? a : a.username ? `@${a.username}` : a.id)).join(", ");
       const problems = [out.unsubscribed.length ? fill(t.accounts.subscribeFailed, { names: names(out.unsubscribed) }) : "", out.partial?.length ? fill(t.accounts.messagesNotSubscribed, { names: names(out.partial) }) : ""].filter(Boolean);
       return showAccounts(res, session, { flash: fill(t.accounts.connectedOk, { names: names(out.accounts) }), error: problems.join(" ") || null });

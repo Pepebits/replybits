@@ -12,6 +12,7 @@ const DAY = 24 * HOUR;
 export const ALERT_KINDS = {
   token_invalid: { audience: "all", account: true, href: "/accounts" },
   messaging_disabled: { audience: "all", account: true, href: "/accounts" },
+  personal_account: { audience: "all", account: true, href: "/accounts#professional" },
   blocked: { audience: "all", account: true, href: "/log" },
   not_subscribed: { audience: "all", account: true, href: "/accounts" },
   fields_missing: { audience: "all", account: true, href: "/settings/apps" },
@@ -141,7 +142,7 @@ export function createAlerts({ store, config, log, now = Date.now, accounts, get
       // An account that is gone takes its alerts along.
       if (row.account_id && !ids.has(row.account_id)) resolve(row.kind, row.account_id);
       // A refusal nothing has repeated for a day.
-      else if ((row.kind === "blocked" || row.kind === "messaging_disabled") && now() - row.seen_at > EVENT_ALERT_MS) resolve(row.kind, row.account_id);
+      else if ((row.kind === "blocked" || row.kind === "messaging_disabled" || row.kind === "personal_account") && now() - row.seen_at > EVENT_ALERT_MS) resolve(row.kind, row.account_id);
     }
     if (processor) {
       const due = processor.oldestDue();
@@ -160,12 +161,14 @@ export function createAlerts({ store, config, log, now = Date.now, accounts, get
     if (!err) {
       resolve("blocked", accountId);
       resolve("messaging_disabled", accountId);
+      resolve("personal_account", accountId);
       return;
     }
     const cause = causeOf(err);
     const detail = String(err.message ?? err);
     if (cause === "blocked") raise("blocked", { account: accountId, detail });
     else if (cause === "messaging_disabled") raise("messaging_disabled", { account: accountId, detail });
+    else if (cause === "personal_account") raise("personal_account", { account: accountId, detail });
     else if (cause === "token_invalid") raise("token_invalid", { account: accountId, detail });
   }
   // The same Meta, telling the alerts what came of every message sent to a person. The alerts' own bookkeeping never
