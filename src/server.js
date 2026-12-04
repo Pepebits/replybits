@@ -75,7 +75,7 @@ export function createServer({ config, processor, inbox = null, live = null, sto
     const message = out.ok
       ? fill(t.callback.ok, { names: out.accounts.map((a) => (a.username ? `@${a.username}` : a.id)).join(", ") })
       : fill(t.accounts.fail[out.reason] ?? t.accounts.fail.meta_error, { detail: out.detail });
-    panel.message(res, out.ok ? 200 : out.status, { title: t.callback.title, message, isError: !out.ok, link: panel.enabled() ? { href: "/panel/accounts", label: t.callback.panel } : null });
+    panel.message(res, out.ok ? 200 : out.status, { title: t.callback.title, message, isError: !out.ok, professional: !out.ok && ["personal_account", "no_account_shared"].includes(out.reason), link: panel.enabled() ? { href: "/panel/accounts", label: t.callback.panel } : null });
   }
 
   // A counted link: /l/<code>. Public, outside the panel and its sessions. The destination is the one stored for the

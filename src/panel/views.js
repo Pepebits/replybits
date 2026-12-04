@@ -265,13 +265,25 @@ ${foot(html`<button type="submit" class="btn btn-primary">${t.login.submit}</but
 </form>`,
   });
 
-export const messagePage = ({ title, message, isError = false, link = null }) =>
+export const messagePage = ({ title, message, isError = false, link = null, professional = false }) =>
   page({
     title,
     narrow: true,
     ...(isError ? { error: message } : { flash: message }),
-    body: link ? html`<p><a class="btn" href="${link.href}">${link.label}</a></p>` : "",
+    body: html`${professional ? professionalSteps() : ""}${link ? html`<p><a class="btn" href="${link.href}">${link.label}</a></p>` : ""}`,
   });
+
+// The four steps in the Instagram app to switch a personal account to a professional one, as Instagram's help puts
+// them (help.instagram.com/502981923235522). The names of the menus change between versions of the app.
+const professionalSteps = () => {
+  const p = t.accounts.professional;
+  return html`<section id="professional" class="card card-measure" aria-labelledby="h-professional">
+<h2 id="h-professional">${p.title}</h2>
+<p>${p.intro}</p>
+<ol class="steps-list">${p.steps.map((s) => html`<li>${s}</li>`)}</ol>
+<p class="hint">${p.note} <a href="https://help.instagram.com/502981923235522" target="_blank" rel="noopener noreferrer external">${p.help}<span class="sr-only"> ${t.rules.newTab}</span></a></p>
+</section>`;
+};
 
 // ---------- between the password and the panel ----------
 
@@ -996,7 +1008,7 @@ const subscription = (a) => {
   return html`${state}${lacking.length ? html`<div class="muted">${fill(w.without, { fields: lacking.join(", ") })}</div>` : ""}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
 };
 
-export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
+export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "", professional = false }) {
   const ready = links.filter((l) => l.url);
   const rows = accounts.map((a) => [
     cell(html`${accountName(a)}${a.appName ? html`<div class="muted">${t.accounts.app}: ${a.appName}</div>` : ""}`, "nowrap", true),
@@ -1022,7 +1034,7 @@ ${askDialog(asks.removeAccount(a), csrf)}`,
     me,
     flash,
     error,
-    body: html`${
+    body: html`${professional ? professionalSteps() : ""}${
       accounts.length
         ? dataTable({
             id: "cap-accounts",

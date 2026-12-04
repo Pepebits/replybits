@@ -1,7 +1,13 @@
 // What a refusal from Meta means, in a word the panel can explain in plain language (strings: `causes`). Read from the
 // error (a MetaError) or from the text it left in the log ("instagram 403 code 200: (#200) ..."). null when the reason
 // is not one of those known; the panel then shows Meta's own text only.
-export const CAUSES = ["token_invalid", "blocked", "messaging_disabled", "rate_limit", "hourly_cap", "throttled", "window", "not_found", "unavailable"];
+export const CAUSES = ["token_invalid", "blocked", "messaging_disabled", "personal_account", "rate_limit", "hourly_cap", "throttled", "window", "not_found", "unavailable"];
+
+// An Instagram account that is personal, not professional (business or creator): the API does not take it. Meta does
+// not document one error for it; this is read from its words ("is not an Instagram Business account", "professional
+// account", "business or creator") and from subcode 2207050 (seen named for it outside Meta's docs). Assumed until a
+// real personal account is tried.
+export const personalAccount = (text, subcode = null) => subcode === 2207050 || /not an? (instagram )?(business|professional)( or creator)? account|(switch|convert)[^.]{0,40}professional account|personal (instagram )?account|business or creator account/i.test(String(text ?? ""));
 
 export function causeOf(err) {
   if (!err) return null;
@@ -10,6 +16,7 @@ export function causeOf(err) {
   const subcode = err.subcode ?? null;
   if (code === 190) return "token_invalid";
   if (code === 368) return "blocked";
+  if (personalAccount(text, subcode)) return "personal_account";
   // Seen in production: the account turned off "Allow access to messages" (Connected tools) in the Instagram app.
   if (code === 200 && /disabled access to Instagram Direct Messaging/i.test(text)) return "messaging_disabled";
   if (code === 613 || subcode === 2534040) return "hourly_cap";
