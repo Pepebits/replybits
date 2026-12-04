@@ -11,7 +11,9 @@ import { copyBeforeMigration } from "../src/backup.js";
 // Databases as earlier releases wrote them, made by those releases' own code (scripts/migration-fixture.js). Each one
 // must open with this release: the same data, every secret still readable, the schema brought up to date, and a copy
 // of the file as it was left next to it.
-const FIXTURES = ["1.0.0", "1.1.2", "1.2.0", "1.3.0", "1.4.0"];
+const FIXTURES = ["1.0.0", "1.1.2", "1.2.0", "1.3.0", "1.4.0", "1.5.0"];
+// The schema each release left in PRAGMA user_version: 0 before 1.5.0.
+const SCHEMA_OF = { "1.5.0": 1 };
 const KEY = "fixture-secret-key-0123456789abcdef0123456789";
 const ACCOUNT = "17841400000000099";
 // Nothing from the environment replaces what the file has.
@@ -32,7 +34,8 @@ for (const release of FIXTURES) {
     const app = makeApp({ dbPath, rules: null, env: ENV });
     try {
       assert.equal(app.store.schemaVersion(), SCHEMA_VERSION);
-      assert.deepEqual({ from: app.store.migration.from, to: app.store.migration.to }, { from: 0, to: SCHEMA_VERSION });
+      const from = SCHEMA_OF[release] ?? 0;
+      assert.deepEqual({ from: app.store.migration.from, to: app.store.migration.to }, { from, to: SCHEMA_VERSION });
       assert.equal(copiesIn(dir).length, 1);
       assert.ok(app.logs().some((l) => l.event === "schema" && l.decision === "migrated"));
       // The account and its sealed token, the rules, the panel's first user and the answered comment.
@@ -41,9 +44,9 @@ for (const release of FIXTURES) {
       assert.ok(app.store.userByName("admin"));
       assert.equal(app.store.queued(), 0);
       assert.equal(app.apps.list().length, 1);
-      // The copy is the file as the old release left it: its schema is still 0.
+      // The copy is the file as the old release left it, with its own schema.
       const copy = new DatabaseSync(join(dir, copiesIn(dir)[0]), { readOnly: true });
-      assert.equal(copy.prepare("PRAGMA user_version").get().user_version, 0);
+      assert.equal(copy.prepare("PRAGMA user_version").get().user_version, from);
       assert.equal(copy.prepare("SELECT COUNT(*) AS n FROM rules").get().n, 2);
       copy.close();
       // A release with an inbox kept its message.
@@ -51,6 +54,11 @@ for (const release of FIXTURES) {
       // The new tables work on the old file.
       app.alerts.raise("token_invalid", { account: ACCOUNT });
       assert.equal(app.alerts.active().length, 1);
+      // 1.6.0: every automation keeps matching as before (no plurals, waiting days), and the new columns work.
+      const guia = app.store.ruleByName("guia");
+      assert.deepEqual([guia.plurals, guia.once_per_post, guia.cooldown_days], [false, false, 30]);
+      app.store.updateRule(guia.id, { name: "guia", trigger: "live_comment", keywords: ["GUIA"], plurals: true, oncePerPost: true, dmVariants: [{ text: "x", weight: 1 }], enabled: true }, Date.UTC(2026, 11, 4));
+      assert.deepEqual([app.store.ruleByName("guia").plurals, app.store.ruleByName("guia").once_per_post, app.store.ruleByName("guia").trigger], [true, true, "live_comment"]);
     } finally {
       app.store.close();
     }
