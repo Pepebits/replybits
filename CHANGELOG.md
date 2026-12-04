@@ -4,6 +4,66 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-04
+
+### Added
+- **Alerts for the owner.** ReplyBits says when something stops working: a token Meta refused (190), one about to
+  expire or that could not be renewed, messages turned off in the Instagram app ("Allow access to messages" in
+  Connected tools, with the exact fix in Spanish), a Meta block (368), an account not subscribed to its messages, a
+  queue that stopped sending, nothing from Meta for too long while automations are on, and failing notifications. Each
+  one is a banner on every page and a line in Resumen → Estado del servicio → Avisos del servicio, with since when,
+  how to fix it and a link. It clears by itself when the condition does. It is delivered by Telegram, the
+  notifications webhook (`alert.raised` and `alert.resolved`) and browser notifications to administrators, at most once
+  a day per condition. Editors see the ones that stop their work.
+- **The webhook from the panel.** Ajustes → Apps de Meta shows each app's callback URL and verify token with copy
+  buttons (the token never in the page), the fields to tick, when Meta last checked the address and the last
+  delivery. "Comprobar" reads what Meta has and lists the active and missing fields. "Configurar" asks first and sets
+  it, without `message_echoes` when Meta refuses it for the app type. Cuentas lists each account's fields and has
+  "Volver a suscribir".
+- **First steps in Resumen.** Until the install works, administrators see six steps read from real data (app keys,
+  webhook verified, account connected, messages subscribed, first automation, first test) instead of figures at
+  zero, each with a link. Hidden once all are done.
+- **Recordar este navegador.** Ticked at sign-in, that browser's session lasts 30 days. The second step is still
+  asked, and Mi cuenta shows it and closes it.
+- **Idle time in Ajustes → General → Sesiones**, from 5 minutes to 12 hours (`SESSION_IDLE_MINUTES`).
+- `/healthz` answers 503 when the database cannot be written or the queue stopped, with `problems`, `version`,
+  `last_tick` and `oldest_due_s` for the token holder.
+- The log explains Meta's known refusals in plain words. Cuentas shows when a token expires.
+- `ALERT_QUEUE_MINUTES` (15) and `ALERT_WEBHOOK_HOURS` (48).
+
+### Changed
+- A visible tab you are using keeps the session open (a signal at most every 5 minutes). A tab nobody uses still
+  ends at the idle time, and the live stream never keeps a session alive.
+- At the per-user limit of live streams, a new tab takes the place of the oldest one, which goes on asking now and
+  then. Tabs that reconnect together no longer lock each other out. A stream that takes nothing for two pings is closed.
+- Instagram login tokens are renewed in dry run too, and their end date is kept. The 6-hour task subscribes accounts
+  again when they lost fields.
+- `set-webhook` tries without `message_echoes` when Meta refuses it, and writes to the history.
+- Deleting a person takes everything that names them: their comments keep only a keyed hash, what was queued for
+  them is not sent, and their links, people counted, pending notifications and test-code tries go.
+- Forms that come back with an error put "Error:" in the title and the focus on the first wrong field. Counters are
+  read with their field and speak only near the limit. A new message is announced with its start, and a repeated
+  announcement is not skipped. A failed save of the canvas is said.
+- What an app lacks to connect an account is named as its form names it, with a link to the form.
+- The brand link and the footer signature are 44 px tall.
+
+### Fixed
+- A bad address in an account path (`/panel/accounts/%E0/delete`) is a 404, not a 500.
+- A notification queued while the notifier was busy waited for the next turn.
+
+### Security
+- The release workflow pins every action by commit, passes the announcement only its Telegram secrets, publishes only
+  from `main`, moves `latest` only with the highest version, and starts the image before pushing it.
+
+### Upgrade
+- The database now carries a schema version. On the first start of 1.5.0 a copy of it, as it was, is kept next to it
+  (`replybits.pre-schema-1-<time>.sqlite` in `/data`, the newest three). A database written by a newer release is
+  refused with what to do. Releases before 1.5.0 cannot refuse it: go back to one only with that copy.
+- `docker-compose.yml` now follows `pepebits/replybits:1.5`.
+- In the Instagram app of each connected account, check **Settings and activity → Messages and story replies →
+  Connected tools → Allow access to messages**.
+- Nothing else to do. The new variables are optional.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added
@@ -340,6 +400,8 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.5.0]: https://github.com/Pepebits/replybits/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/Pepebits/replybits/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Pepebits/replybits/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Pepebits/replybits/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Pepebits/replybits/compare/v1.1.1...v1.1.2
