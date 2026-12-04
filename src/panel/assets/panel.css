@@ -202,7 +202,7 @@ a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
 /* Its words below it, starting at the edge, clear of the page's title. */
 .fold-handle .btn-label { right: auto; left: 22px; top: 100%; translate: none; width: max-content; border: 0; border-top: 28px solid transparent; }
 @media (max-width: 900px) { .fold-anchor { display: none; } }
-.brand { text-decoration: none; color: inherit; display: flex; align-items: center; gap: 10px; padding: 4px; min-width: 0; border-radius: var(--radius); }
+.brand { text-decoration: none; color: inherit; display: flex; align-items: center; gap: 10px; padding: 4px; min-width: 44px; min-height: 44px; border-radius: var(--radius); }
 .brand img { display: block; flex: none; border: 1px solid var(--sidebar-line); border-radius: 10px; }
 .brand-name { font: 800 1.3rem/1 var(--font-head); display: block; letter-spacing: -0.02em; }
 .brand-name::after { content: ""; display: inline-block; width: 0.4em; height: 0.4em; margin-left: 0.12em; border-radius: 50%; background: var(--live); }
@@ -300,7 +300,7 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
   padding: 10px var(--gutter); background: var(--bg); border-top: 1px solid var(--line);
   font: 500 0.8rem/1.4 var(--font-body); color: var(--muted);
 }
-.signature { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
+.signature { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
 .signature:hover, .signature:focus-visible { color: var(--text); }
 .signature:hover span:first-child { text-decoration: underline; }
 .signature svg { display: block; flex: none; }
