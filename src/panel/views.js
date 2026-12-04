@@ -7,8 +7,8 @@ import { pageWindow } from "./paging.js";
 import { DEDUP_DAYS, EVENT_DAYS, EVENT_MAX, EVENT_NOISY_MAX, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, PEOPLE_DAYS, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, TAGGED_DAYS_MAX } from "../store.js";
 import { PASSWORD_MIN } from "./auth.js";
 import { PENDING_ID } from "../accounts.js";
-import { FIELDS, FIELDS_MESSAGES, retryable } from "../inbox.js";
-import { TRIGGERS } from "../rules.js";
+import { retryable, subscriptionOf } from "../inbox.js";
+import { NO_KEYWORDS, TRIGGERS, byComment } from "../rules.js";
 import { causeOf } from "../causes.js";
 import { ADDABLE, CARD_HEAD, CARD_W, CONDITIONS, MAX_BUTTONS, MAX_PATHS, MAX_STEPS, MAX_VARIANTS, ROW_H, ROW_TEXT, TEXT_MAX, TITLE_MAX, URL_MAX, WAIT_MAX, cardHeight, outputs } from "../flows.js";
 
@@ -405,9 +405,9 @@ function logTable(rows, accounts, id) {
       cell(when(c.created_at), "nowrap"),
       cell(byId.has(c.account_id) ? accountName(byId.get(c.account_id)) : (c.account_id ?? ""), "nowrap"),
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
-      cell(c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : (c.text ?? html`<span class="muted">${t.log.textGone}</span>`), "text"),
+      cell(c.trigger && !byComment(c.trigger) ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : html`${c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}:</span> ` : ""}${c.text ?? html`<span class="muted">${t.log.textGone}</span>`}`, "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
-      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error ? html`${causeOf(c.error) ? html`<div class="err">${t.causes[causeOf(c.error)]}</div>` : ""}<div class="err">${c.error}</div>` : ""}`),
+      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error && Object.hasOwn(t.log.notes, c.error) ? html`<div class="muted">${t.log.notes[c.error]}</div>` : c.error ? html`${causeOf(c.error) ? html`<div class="err">${t.causes[causeOf(c.error)]}</div>` : ""}<div class="err">${c.error}</div>` : ""}`),
     ]),
   });
 }
@@ -988,8 +988,11 @@ ${
 // Which events an account sends here: comments and messages, comments only, or none yet, with Meta's reason.
 const subscription = (a) => {
   const w = t.accounts.subscribed;
-  const state = a.subscribedFields === FIELDS ? badge("on", w.all) : a.subscribedFields === FIELDS_MESSAGES ? badge("on", w.noExtras) : a.subscribedFields ? badge("dry_run", w.comments) : a.subscribeError ? badge("failed", w.none) : badge("off", w.unknown);
-  return html`${state}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
+  const s = subscriptionOf(a.subscribedFields);
+  const state = s.messages && s.extras ? badge("on", w.all) : s.messages ? badge("on", w.noExtras) : a.subscribedFields ? badge("dry_run", w.comments) : a.subscribeError ? badge("failed", w.none) : badge("off", w.unknown);
+  // Comments on live videos and mentions: said only when one of them is missing.
+  const lacking = a.subscribedFields ? [s.live ? null : "live_comments", s.mentions ? null : "mentions"].filter(Boolean) : [];
+  return html`${state}${lacking.length ? html`<div class="muted">${fill(w.without, { fields: lacking.join(", ") })}</div>` : ""}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
 };
 
 export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "" }) {
@@ -1081,7 +1084,7 @@ export function rulesPage({ csrf, dryRun, me = null, rules, accounts, figures: p
   };
   const filtered = ["q", "trigger", "account", "state"].some((k) => filters[k]);
   const opt = (value, label, current) => html`<option value="${value}"${attr("selected", String(current ?? "") === String(value))}>${label}</option>`;
-  const words = (r) => (r.trigger === "story_mention" ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : r.keywords.map((k) => html`<span class="chip">${k}</span>`));
+  const words = (r) => (NO_KEYWORDS.includes(r.trigger) ? html`<span class="muted">${t.rules.noKeywordsMention}</span>` : r.trigger === "story_reply" && r.any_reply ? html`<span class="muted">${t.rules.anyReplyShort}</span>` : r.keywords.map((k) => html`<span class="chip">${k}</span>`));
   // A row's actions: copy and archive in the main list; restore, and delete for good (administrators), in the archive.
   const actions = (r) =>
     archive
@@ -1288,7 +1291,7 @@ ${rule.account_id && !known.has(rule.account_id) ? html`<option value="${rule.ac
 </div>`;
 }
 const keywordsField = (rule, invalid = "", error = "") =>
-  html`<div class="field" data-for="comment dm story_reply">
+  html`<div class="field" data-for="comment live_comment dm story_reply">
 <label for="keywords">${t.rules.keywords}</label>
 <textarea id="keywords" name="keywords" rows="3"${invalid}>${rule.keywords.join("\n")}</textarea>
 <span id="keywords-hint" class="hint">${t.rules.keywordsHint} ${t.rules.keywordsWhen}</span>${error}
@@ -1456,7 +1459,7 @@ ${
     ? html`<h3>${result.rule.dmVariants.length > 1 ? s.wouldSendOne : s.wouldSend}</h3>
 ${draws(result.rule.dmVariants, preview)}
 ${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
-${result.rule.trigger !== "comment" ? html`<p class="hint">${s.messageNote}</p>` : ""}
+${result.rule.trigger === "live_comment" ? html`<p class="hint">${s.liveNote}</p>` : result.rule.trigger === "mention" ? html`<p class="hint">${s.mentionNote}</p>` : !byComment(result.rule.trigger) ? html`<p class="hint">${s.messageNote}</p>` : ""}
 ${steps && steps.steps.length > 2 ? html`<h3>${t.flows.simulatorSteps}</h3>${flowList(steps, { id: "sim-steps", rule: { trigger: result.rule.trigger } })}` : ""}
 ${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants)}` : ""}`
     : ""
@@ -1476,7 +1479,7 @@ ${csrfField(csrf)}
 <legend>${s.trigger}</legend>
 ${TRIGGERS.map((k) => html`<label class="check"><input type="radio" name="trigger" value="${k}"${attr("checked", (input.trigger ?? "comment") === k)}><span>${s.triggers[k]}</span></label>`)}
 </fieldset>
-<div class="field" data-for="comment dm story_reply">
+<div class="field" data-for="comment live_comment dm story_reply">
 <label for="text">${s.text}</label>
 <textarea id="text" name="text" rows="3" maxlength="2200" aria-describedby="sim-text-hint">${input.text ?? ""}</textarea>
 <span id="sim-text-hint" class="hint">${s.textHint}</span>
@@ -2345,7 +2348,7 @@ function startFacts(rule, accounts, { settings, testable }) {
   const a = rule.account_id ? accounts.find((x) => x.id === rule.account_id) : null;
   const comment = rule.trigger === "comment";
   const fact = (label, value) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
-  const words = rule.trigger === "story_mention" ? r.noKeywordsMention : rule.trigger === "story_reply" && rule.any_reply ? r.anyReplyShort : rule.keywords.join(", ") || f.none;
+  const words = NO_KEYWORDS.includes(rule.trigger) ? r.noKeywordsMention : rule.trigger === "story_reply" && rule.any_reply ? r.anyReplyShort : rule.keywords.join(", ") || f.none;
   const posts = rule.media_mode === "next" ? r.mediaNext : rule.media_ids?.length ? fill(r.postsCount, { n: rule.media_ids.length }) : r.allMedia;
   return html`<dl class="flow-facts">
 ${fact(r.trigger, `${r.triggers[rule.trigger] ?? rule.trigger}${rule.first_only ? ` (${r.firstOnlyShort})` : ""}`)}
@@ -2810,6 +2813,7 @@ ${!c.found ? html`<p class="notice notice-error">${w.notFound}</p>` : ""}
 ${c.found && !c.sameUrl ? html`<p class="notice notice-error">${fill(w.otherUrl, { url: c.callbackUrl ?? "" })}</p>` : ""}
 ${c.found && !c.active ? html`<p class="notice notice-error">${w.inactive}</p>` : ""}
 ${c.found ? html`<h4>${w.active}</h4>${list(c.fields)}${c.missing.length ? html`<h4>${w.missing}</h4>${list(c.missing)}` : html`<p>${badge("on", w.allThere)}</p>`}` : ""}
+${c.found && c.extrasMissing?.length ? html`<h4>${w.extrasMissing}</h4>${list(c.extrasMissing)}<p class="hint">${w.extrasHint}</p>` : ""}
 </div>`;
   return html`<section id="webhook-${a.id}" class="card card-measure" aria-labelledby="h-webhook-${a.id}">
 <h2 id="h-webhook-${a.id}">${titled(fill(w.title, { name: a.name }))}</h2>

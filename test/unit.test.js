@@ -55,7 +55,7 @@ test("rules: bad files are refused", () => {
 });
 
 test("webhook: reads both payload shapes and marks the account's own comments", () => {
-  assert.deepEqual(parseComments(commentPayload({ id: "c9", key: "comment_id" }), ACCOUNT), [{ accountId: ACCOUNT, commentId: "c9", userId: "u1", username: "ana", mediaId: "MEDIA_9", text: "DEMO", own: false }]);
+  assert.deepEqual(parseComments(commentPayload({ id: "c9", key: "comment_id" }), ACCOUNT), [{ trigger: "comment", accountId: ACCOUNT, commentId: "c9", userId: "u1", username: "ana", mediaId: "MEDIA_9", text: "DEMO", own: false }]);
   assert.equal(parseComments(commentPayload({ id: "c9" }), ACCOUNT)[0].commentId, "c9");
   assert.equal(parseComments(commentPayload({ userId: ACCOUNT }))[0].own, true); // from.id === entry.id
   assert.equal(parseComments(commentPayload({ account: "222" }))[0].accountId, "222");

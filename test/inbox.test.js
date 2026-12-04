@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { sign } from "../src/signature.js";
 import { dayOf } from "../src/store.js";
 import { parseMessaging } from "../src/messages.js";
-import { FIELDS, FIELDS_MESSAGES } from "../src/inbox.js";
+import { FIELDS, FIELDS_MESSAGES, FIELD_SETS } from "../src/inbox.js";
 import { ACCOUNT, RULES, SECRET, commentPayload, makeApp, metaError, stubFetch } from "./helpers.js";
 import { panel } from "./panel-helper.js";
 
@@ -375,14 +375,16 @@ test("subscriptions: comments and messages; an app without the message fields ke
   const p = await panel(t, { fetch });
   await p.login();
   await p.app.inbox.resubscribe();
-  assert.deepEqual(asked, [FIELDS, FIELDS_MESSAGES, "comments"]);
+  // Every smaller set in turn (Meta named no field), down to the comments alone.
+  assert.deepEqual(asked, FIELD_SETS);
+  assert.deepEqual([asked[0], asked.includes(FIELDS_MESSAGES), asked.at(-1)], [FIELDS, true, "comments"]);
   assert.equal(p.app.store.account(ACCOUNT).subscribed_fields, "comments");
   const page = (await p.request("/panel/accounts")).text;
   assert.ok(page.includes("Solo comentarios") && page.includes("Invalid subscribed_fields"));
   // Once subscribed to everything, a new start asks nothing.
   p.app.store.setSubscription(ACCOUNT, FIELDS, null, p.app.clock.t);
   await p.app.inbox.resubscribe();
-  assert.equal(asked.length, 3);
+  assert.equal(asked.length, FIELD_SETS.length);
 });
 
 test("subscriptions: an account is never asked for message_echoes, which Meta's subscribed_apps refuses", async (t) => {
@@ -421,8 +423,9 @@ test("subscriptions: an app that refuses reactions and edits still gets the mess
   const p = await panel(t, { fetch });
   await p.login();
   assert.equal(await p.app.inbox.subscribe(p.app.store.account(ACCOUNT)), true);
-  assert.deepEqual(asked, [FIELDS, FIELDS_MESSAGES]);
-  assert.ok(FIELDS.includes("message_reactions") && FIELDS.includes("message_edit"));
+  // Without reactions and edits, after trying the bigger sets: the live comments and mentions stay.
+  assert.equal(asked.at(-1), FIELDS_MESSAGES);
+  assert.ok(FIELDS.includes("message_reactions") && FIELDS.includes("message_edit") && FIELDS_MESSAGES.includes("live_comments") && FIELDS_MESSAGES.includes("mentions"));
   assert.equal(p.app.store.account(ACCOUNT).subscribed_fields, FIELDS_MESSAGES);
   const page = (await p.request("/panel/accounts")).text;
   assert.ok(page.includes("Comentarios y mensajes, sin reacciones ni ediciones"));

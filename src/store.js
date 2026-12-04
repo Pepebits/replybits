@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { statTrigger } from "./rules.js";
+import { COMMENT_TRIGGERS, byComment, statTrigger } from "./rules.js";
 import { MAX_TAGS, MAX_CONTACT_TAGS, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
 import { TAP_WAIT_MS, firstMessage, graphFromVariants, graphJson, isSimple, parseGraph } from "./flows.js";
 import { copyBeforeMigration } from "./backup.js";
@@ -421,7 +421,7 @@ export const PEOPLE_DAYS = 180;
 export const STAT_METRICS = ["received", "matched", "repeat", "limited", "sent", "dry_run", "failed", "expired", "asked", "asked_wrote", "clicks", "clickers", "dm_in", "dm_out", "opened", "new_contact"];
 // What daily_people records, besides commenting (see the table).
 export const PEOPLE_TRIGGERS = ["comment_keyword", "inbox", "reached", "seen", "linked", "clicked"];
-export const TRIGGERS = ["comment_keyword", "dm_keyword", "story_reply", "story_mention", "inbox"];
+export const TRIGGERS = ["comment_keyword", "live_comment", "dm_keyword", "story_reply", "story_mention", "mention", "inbox"];
 // The triggers of automation runs, as daily_stats keeps them: every one but the inbox.
 export const RUN_TRIGGERS = TRIGGERS.filter((k) => k !== "inbox");
 export { MAX_TAGS, MAX_CONTACT_TAGS, TAG_MAX, TAGGED_DAYS_MAX, cleanTag } from "./tags.js";
@@ -602,13 +602,13 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
   // another trigger is a message the inbox already counted as received: only what the automation did with it counts.
   const countComment = (row, { people = false } = {}) => {
     if (row.test) return;
-    if ((row.trigger ?? "comment") === "comment") bump(row.created_at, row, "received");
+    if (byComment(row.trigger)) bump(row.created_at, row, "received");
     if (row.status === "repeat" || row.status === "limited") bump(row.created_at, row, row.status);
     else if (row.status === "queued" || OUTCOMES.includes(row.status)) {
       bump(row.created_at, row, "matched");
       if (OUTCOMES.includes(row.status)) bump(row.created_at, row, row.status);
     }
-    if (people && row.user_id != null) seen(row.created_at, row, row.user_id, statTrigger(row.trigger ?? "comment"));
+    if (people && row.user_id != null && row.user_id !== "") seen(row.created_at, row, row.user_id, statTrigger(row.trigger ?? "comment"));
   };
   // Once: the figures of what the log still holds when this table is new. Marked in the same transaction, so a
   // second run (every start calls it) does nothing.
@@ -733,8 +733,10 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
   const insertComment = (c, rule, status, now) => {
     const ruleId = c.ruleId ?? ruleIdOf(rule);
     const trigger = c.trigger && c.trigger !== "comment" ? String(c.trigger) : null;
+    // A live comment keeps its text as a comment does: it is not in the inbox.
+    const keepText = byComment(trigger);
     const added =
-      q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger, test, asked_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      q(`INSERT OR IGNORE INTO comments (comment_id, user_id, media_id, rule, status, retry_at, created_at, account_id, username, text, rule_id, trigger, test, asked_of, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         c.commentId,
         c.userId,
         c.mediaId,
@@ -744,11 +746,13 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
         now,
         c.accountId ?? null,
         c.username ?? null,
-        trigger === null ? (c.text ?? null) : null,
+        keepText ? (c.text ?? null) : null,
         ruleId,
         trigger,
         c.test ? 1 : 0,
         c.askedOf ?? null,
+        // Why a row that is not answered was kept: a mention with nothing to answer (see the processor).
+        c.note ?? null,
       ).changes > 0;
     if (added) countComment({ account_id: c.accountId, rule, rule_id: ruleId, created_at: now, status, user_id: c.userId, trigger, test: c.test }, { people: true });
     return added;
@@ -1356,7 +1360,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // 24-hour window (`beforeWindow`).
     expire: (before, beforeWindow = before) =>
       tx(() => {
-        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND (created_at < ? OR (trigger IS NOT NULL AND created_at < ?)) RETURNING account_id, rule, rule_id, created_at, trigger, test`).all(before, beforeWindow);
+        const gone = q(`UPDATE comments SET status = 'expired', retry_at = NULL WHERE status = 'queued' AND (created_at < ? OR (trigger IS NOT NULL AND trigger NOT IN (${COMMENT_TRIGGERS.map((k) => `'${k}'`).join(", ")}) AND created_at < ?)) RETURNING account_id, rule, rule_id, created_at, trigger, test`).all(before, beforeWindow);
         for (const row of gone) if (!row.test) bump(row.created_at, row, "expired");
         return gone.length;
       }),

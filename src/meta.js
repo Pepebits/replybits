@@ -171,6 +171,30 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
       return { id: String(mediaId), owner: /^\d{1,32}$/.test(owner) ? owner : null, timestamp: at };
     },
 
+    // One comment's author, text and post: { id, userId, username, text, mediaId } or null. For a mention in a comment,
+    // whose webhook names no author. Meta documents `from` on a comment of the account's own posts; a comment on
+    // another account's post may not be readable with this token (assumed until tried with a real mention): then the
+    // answer is an error or has no author, and the mention is left unanswered. Nothing in the answer is trusted. A short
+    // timeout: it runs beside a webhook.
+    // https://developers.facebook.com/documentation/instagram-platform/reference/instagram-comment
+    async commentInfo(token, commentId, { timeoutMs: wait = 5000 } = {}) {
+      if (!/^\d{1,32}$/.test(String(commentId ?? ""))) return null;
+      const res = await fetch(`${base(token)}/${commentId}?${new URLSearchParams({ fields: "id,text,from,username,media" })}`, { headers: auth(token), signal: AbortSignal.timeout(wait) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+      if (String(body?.id ?? "") !== String(commentId)) return null;
+      const userId = String(body?.from?.id ?? "");
+      const username = body?.from?.username ?? body?.username;
+      const mediaId = String(body?.media?.id ?? "");
+      return {
+        id: String(commentId),
+        userId: /^\d{1,32}$/.test(userId) ? userId : null,
+        username: typeof username === "string" && /^[A-Za-z0-9._]{1,30}$/.test(username) ? username : null,
+        text: typeof body?.text === "string" ? body.text.slice(0, 2200) : null,
+        mediaId: /^\d{1,32}$/.test(mediaId) ? mediaId : null,
+      };
+    },
+
     // Public reply under the comment.
     async publicReply(token, commentId, text) {
       await call(`${base(token)}/${commentId}/replies?${new URLSearchParams({ message: text })}`, { method: "POST", headers: auth(token) });

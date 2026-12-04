@@ -1,5 +1,5 @@
-import { findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
-import { parseComments } from "./webhook.js";
+import { byComment, findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
+import { parseComments, parseMentions } from "./webhook.js";
 import { MetaError, classify, mayHaveArrived, tagRefused } from "./meta.js";
 import { MAX_STEPS, TAP_WAIT_MS, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
@@ -235,7 +235,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       log("test_run", { account_id: e.accountId, rule: rule.name, decision: "skip", reason: "code_used_up" });
       return false;
     }
-    const trigger = rule.trigger === "comment" ? "dm" : rule.trigger;
+    const trigger = byComment(rule.trigger) ? "dm" : rule.trigger;
     const c = { trigger, test: true, ruleId: rule.id, accountId: e.accountId, commentId: `t:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: "" };
     if (!store.insert(c, rule.name, "queued", now())) return false;
     store.addEvent("rules.tested", { name: rule.name }, { ip: null, id: match.user_id ?? null, username: match.username ?? null }, now());
@@ -253,7 +253,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   const checks = new Map(); // media id -> promise of its info, for a few minutes
   const pendingChecks = new Set();
   function bindNext(c) {
-    if (!c.mediaId) return;
+    // A live video is never "the next post": only an ordinary comment binds one.
+    if (!c.mediaId || (c.trigger ?? "comment") !== "comment") return;
     const waiting = getRules().filter((r) => r.mediaMode === "next" && r.trigger === "comment" && r.id != null && (r.accountId == null || r.accountId === c.accountId) && !r.nextKnown.includes(c.mediaId) && r.keywords.some((k) => matchesKeyword(k, c.text)));
     if (!waiting.length) return;
     const p = confirmNext(c, waiting.map((r) => r.id))
@@ -313,7 +314,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     for (const c of parseComments(payload)) {
       // An account kept from an older install learns its id here.
       const account = c.accountId ? accounts.resolve(c.accountId) : null;
-      const base = { account_id: c.accountId, comment_id: c.commentId, user_id: c.userId, username: c.username, media_id: c.mediaId };
+      const base = { account_id: c.accountId, comment_id: c.commentId, user_id: c.userId, username: c.username, media_id: c.mediaId, ...(c.trigger && c.trigger !== "comment" ? { trigger: c.trigger } : {}) };
       // One app's secret must not speak for an account that was connected through another app.
       if (appId !== null && account?.app_id != null && account.app_id !== appId) {
         log("comment", { ...base, level: "warn", decision: "reject", reason: "signed_by_another_app" });
@@ -332,11 +333,61 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
       if (d.decision === "queue") queued++;
       log("comment", { ...base, ...(d.rule ? { rule: d.rule.name } : {}), decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.reason === "user_cooldown" ? { cooldown_days: d.rule.cooldownDays } : {}), ...(d.reason === "daily_cap" ? { cap: d.cap } : {}) });
     }
+    for (const m of parseMentions(payload)) mention(m, appId);
     return queued;
   }
 
+  // ---------- mentions ----------
+  // Another account mentioned this one. In a comment, the comment is answered with a private reply, as any comment:
+  // its author is the person. Meta's example names no author, so unless the webhook has one it is read from Instagram
+  // (the comment's `from`) beside the webhook, never in its way. In a post (no comment) there is nothing to answer: when
+  // an automation for mentions would have taken it, it is kept in the log as such and nothing is sent. So is a comment
+  // Instagram does not let this account read. A mention with no automation for it is only logged.
+  // The row's id is "n:<comment id>" (or "n:p:<post id>"): the same comment may also come as a comment, and Meta allows
+  // one private reply per comment, so whichever is answered first is the one that goes out.
+  const NOTHING = "nothing_to_answer";
+  const UNREADABLE = "comment_unreadable";
+  function mention(m, appId) {
+    const account = m.accountId ? accounts.resolve(m.accountId) : null;
+    const base = { account_id: m.accountId, trigger: "mention", media_id: m.mediaId, ...(m.commentId ? { comment_id: m.commentId } : {}) };
+    if (appId !== null && account?.app_id != null && account.app_id !== appId) return log("comment", { ...base, level: "warn", decision: "reject", reason: "signed_by_another_app" });
+    if (m.own) return log("comment", { ...base, decision: "skip", reason: "own_comment" });
+    if (!account) return log("comment", { ...base, decision: "skip", reason: "unknown_account" });
+    const rule = findRule(getRules(), { trigger: "mention", accountId: m.accountId, mediaId: m.mediaId, text: "" });
+    if (!rule) return log("comment", { ...base, decision: "skip", reason: "no_rule_matched" });
+    const unanswered = (note, extra = {}) => {
+      const row = { trigger: "mention", note, accountId: m.accountId, commentId: m.commentId ? `n:${m.commentId}` : `n:p:${m.mediaId}`, userId: extra.userId ?? m.userId ?? "", username: extra.username ?? m.username, mediaId: m.mediaId, text: extra.text ?? m.text };
+      if (!store.insert(row, rule.name, "ignored", now())) return log("comment", { ...base, decision: "skip", reason: "duplicate_delivery" });
+      log("comment", { ...base, rule: rule.name, decision: "skip", reason: note });
+    };
+    if (!m.commentId) return unanswered(NOTHING);
+    const answer = (who) => {
+      const c = { trigger: "mention", accountId: m.accountId, commentId: `n:${m.commentId}`, userId: who.userId, username: who.username ?? null, mediaId: who.mediaId ?? m.mediaId, text: who.text ?? "", own: who.userId === m.accountId };
+      const d = decide(c);
+      const at = { ...base, user_id: c.userId, username: c.username };
+      if (!d.status) return log("comment", { ...at, decision: d.decision, reason: d.reason });
+      if (!store.insert(c, d.rule?.name ?? null, d.status, now())) return log("comment", { ...at, decision: "skip", reason: "duplicate_delivery" });
+      log("comment", { ...at, ...(d.rule ? { rule: d.rule.name } : {}), decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.reason === "daily_cap" ? { cap: d.cap } : {}) });
+      if (d.decision === "queue") setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
+    };
+    if (m.userId) return answer(m);
+    if (!account.token) return unanswered(UNREADABLE);
+    // Reading a comment sends nothing: it is asked in dry run too.
+    const p = meta
+      .commentInfo(account.token, m.commentId)
+      .then((info) => (info?.userId ? answer({ ...info, mediaId: info.mediaId ?? m.mediaId }) : unanswered(UNREADABLE)))
+      .catch((err) => {
+        log("comment", { ...base, level: "warn", decision: "skip", reason: UNREADABLE, error: log.redact(String(err.message ?? err)).slice(0, 200) });
+        try {
+          unanswered(UNREADABLE);
+        } catch {}
+      })
+      .finally(() => pendingChecks.delete(p));
+    pendingChecks.add(p);
+  }
+
   // The outgoing notification (webhook, Telegram) for a message that went out or would have. For any trigger but a
-  // comment, `comment` is null; the delivery is kept under the queue's id of the job. A failure here is logged and
+  // comment or a live comment, `comment` is null; the delivery is kept under the queue's id of the job. A failure here is logged and
   // never stops the queue: the message is already sent (or simulated).
   const notify = (job, account, dryRun) => {
     try {
@@ -348,7 +399,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
           rule: job.rule,
           trigger: job.trigger ?? "comment",
           commenter: { id: job.user_id, username: job.username ?? null },
-          comment: job.trigger ? null : { id: job.comment_id, text: job.text ?? null },
+          comment: byComment(job.trigger) ? { id: job.comment_id, text: job.text ?? null } : null,
           media_id: job.media_id ?? null,
           commented_at: new Date(job.created_at).toISOString(),
           replied_at: new Date(now()).toISOString(),
@@ -387,7 +438,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     }
     // A message, a story reply or a mention is answered by an ordinary message, inside the person's 24-hour window. A
     // made-up person from the simulator is never written to.
-    const message = Boolean(job.trigger);
+    const message = !byComment(job.trigger);
     const contact = message ? store.contactByUser(job.account_id, job.user_id) : null;
     if (message && !contact) {
       store.markDone(job.comment_id, "failed", "contact deleted");
@@ -404,7 +455,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const step = flow ? { ruleId: flow.ruleId, step: first.id } : null;
     // A rule can hold several messages: one is drawn for each comment, by weight. Only a comment gets a public reply.
     const dm = pickVariant(first ? first.variants : rule.dmVariants, random);
-    const reply = message ? null : pickVariant(rule.publicVariants, random);
+    const reply = job.trigger ? null : pickVariant(rule.publicVariants, random);
     // A run is kept when there is something after the first message: a next step, or a button that continues.
     const more = Boolean(first && (first.next || first.buttons.some((b) => b.kind === "continue")));
     // Dry run holds everything but a test: a test is the one way to send while it is on.
@@ -587,6 +638,9 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     log("dm", { ...base, level: kind === "blocked" ? "error" : "warn", decision: "retry", reason: kind, attempts, retry_in_s: Math.round(wait / 1000), ...(kind === "hold" || kind === "blocked" ? { hold_until: new Date(hold.until).toISOString() } : {}), error });
   }
 
+  // The comment a private reply goes to: a mention's row keeps it after "n:".
+  const commentOf = (job) => (job.trigger === "mention" && String(job.comment_id).startsWith("n:") ? String(job.comment_id).slice(2) : job.comment_id);
+
   // ---------- an automation's steps ----------
   // The published steps of the automation that set this job off, when it has them and they start with a message.
   function flowFor(job) {
@@ -612,14 +666,14 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // A private reply with buttons. Meta documents only text for private replies; when it refuses the buttons, the
   // message goes as text, with the links of its link buttons written under it, and the log says so.
   async function privateReplyWithButtons(account, job, body, base) {
-    if (typeof body === "string") return meta.privateReply(account.token, account.id, job.comment_id, body);
+    if (typeof body === "string") return meta.privateReply(account.token, account.id, commentOf(job), body);
     try {
-      return await meta.privateReply(account.token, account.id, job.comment_id, body);
+      return await meta.privateReply(account.token, account.id, commentOf(job), body);
     } catch (e) {
       if (!(e instanceof MetaError) || e.status !== 400 || classify(e) !== "fatal") throw e;
       log("dm", { ...base, level: "warn", decision: "retry", reason: "buttons_refused", error: log.redact(String(e.message ?? e)).slice(0, 200) });
       const links = body.buttons.filter((b) => b.url).map((b) => `${b.title}: ${b.url}`);
-      return meta.privateReply(account.token, account.id, job.comment_id, [body.text, ...links].join("\n"));
+      return meta.privateReply(account.token, account.id, commentOf(job), [body.text, ...links].join("\n"));
     }
   }
   // Whether a run still has a button to wait for: a continue button of a message it sent, not tapped yet.

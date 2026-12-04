@@ -14,7 +14,7 @@ import { byTrigger, figures, parsePeriod, topRules } from "./stats.js";
 import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
 import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
-import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
+import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
@@ -374,7 +374,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   };
   // The alerts this user sees, in the page's language: an editor only the ones about their work, and a link only to a
   // page their role opens. The details Meta gave are only for the kinds that come from Meta or a receiver.
-  const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "blocked", "not_subscribed", "token_refresh_failed", "notify_failing", "push_failing"]);
+  const WITH_DETAIL = new Set(["token_invalid", "messaging_disabled", "blocked", "not_subscribed", "fields_missing", "token_refresh_failed", "notify_failing", "push_failing"]);
   const alertsFor = (user) =>
     (alerts?.active({ role: user.role }) ?? []).map((row) => {
       const w = alerts.words(row, t.lang);
@@ -619,7 +619,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       first_only: trigger === "dm" && form.get("first_only") === "1",
       any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
-      keywords: trigger === "story_mention" ? [] : lines(form.get("keywords")),
+      keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
       // Which posts: every one, the ones ticked in the list plus any id typed, or the next one published.
       media_mode: comment && MEDIA_MODES.includes(String(form.get("media_mode") ?? "")) ? String(form.get("media_mode")) : "all",
       media_ids: comment ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
@@ -682,7 +682,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       trigger,
       any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
-      keywords: trigger === "story_mention" ? [] : lines(form.get("keywords")),
+      keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
     };
     const errors = {};
     if (!TRIGGERS.includes(typedTrigger)) errors.trigger = t.rules.err.trigger;
@@ -1382,7 +1382,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/simulator" && form) {
       const typedTrigger = String(form.get("trigger") ?? "comment");
       const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
-      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: trigger === "story_mention" ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
+      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: NO_KEYWORDS.includes(trigger) ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim() };
       // Nothing is stored: decide() only reads.
       const result = processor.decide({ trigger, first: input.first, accountId: input.account || null, commentId: "", userId: input.user || "simulator", mediaId: input.media || null, text: input.text, own: Boolean(input.account) && input.user === input.account }, { anyAccount: !input.account });
       return page(res, 200, simulatorPage({ ...view(session), accounts: accountRows(), input, result, steps: result.rule?.id ? (store.flow(result.rule.id)?.graph ?? null) : null, preview: (text) => (result.rule ? processor.preview(result.rule, text) : text) }));
