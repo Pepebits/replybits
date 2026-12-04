@@ -386,8 +386,8 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .repeat-choice .repeat-days { margin-inline-start: 2rem; }
 /* An automation's form with its preview beside it, where there is room; below it where there is not. */
 .with-preview { display: grid; gap: 24px; align-items: start; grid-template-columns: minmax(0, 1fr); }
-@container page (min-width: 68rem) {
-  .with-preview { grid-template-columns: minmax(0, var(--form-card)) minmax(16rem, 22rem); }
+@container page (min-width: 64rem) {
+  .with-preview { grid-template-columns: minmax(0, var(--form-card)) minmax(15rem, 22rem); }
   .preview { position: sticky; top: 16px; }
 }
 .preview { display: grid; gap: 12px; align-content: start; min-width: 0; }
