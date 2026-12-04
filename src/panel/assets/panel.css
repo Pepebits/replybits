@@ -384,6 +384,8 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 /* Once per post: the waiting days do not count, so their field goes. Only for the triggers that have a post. */
 .rule-form:has(input[name="trigger"]:is([value="comment"], [value="live_comment"], [value="mention"]):checked):has(input[name="once_per_post"][value="1"]:checked) .repeat-days { display: none; }
 .repeat-choice .repeat-days { margin-inline-start: 2rem; }
+/* What the trigger picked cannot have, in one line under the choices. */
+.trigger-why { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--text); font-size: 0.9375rem; }
 
 /* The posts of an automation: the list only while "these posts" is picked (without :has() it always shows). */
 .rule-form:not(:has(input[name="media_mode"][value="these"]:checked)) [data-posts] { display: none; }

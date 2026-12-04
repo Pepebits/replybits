@@ -491,6 +491,14 @@ export default {
       story_mention: "Someone mentions the account in their story. There are no words to match.",
       mention: "Another account mentions yours in a post or in a comment, not in a story. In a comment, you answer them privately. In a post's caption there is nothing to answer, and it only stays in the log.",
     },
+    // One line per trigger: what it cannot have and why. The form takes it out when the trigger changes.
+    triggerWhy: {
+      live_comment: "A live video only has a private reply: no public reply and no posts to pick.",
+      dm: "A direct message has no comment to answer in public and no post to pick.",
+      story_reply: "A story has no comment to answer in public.",
+      story_mention: "A mention in a story has no words to match and no comment to answer in public.",
+      mention: "A mention has no words to match and no public reply. In a comment, it gets a private reply.",
+    },
     firstOnly: "Only when the person has never written before",
     firstOnlyHint: "A welcome: it only answers someone's very first direct message to the account.",
     firstOnlyShort: "first message only",

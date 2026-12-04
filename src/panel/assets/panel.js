@@ -23,6 +23,42 @@
   // server sends the steps form instead.
   for (const then of document.querySelectorAll("input[data-then]")) then.value = "canvas";
 
+  // <trigger-change>
+  // An automation's form, when its trigger changes: what that trigger cannot have (the fields whose data-for leaves it
+  // out, which the stylesheet hides) is disabled, so the form never sends it, and comes back as it was if the trigger
+  // changes back. The line that says why (which the stylesheet shows) is read out once, by the form's one status
+  // region, only when the trigger changes: never while typing. Without this script the hidden fields are sent and the
+  // server drops them (canHave in rules.js).
+  const applies = (el, trigger) => {
+    for (let box = el.closest("[data-for]"); box; box = box.parentElement?.closest("[data-for]") ?? null) if (!box.dataset.for.split(" ").includes(trigger)) return false;
+    return true;
+  };
+  for (const form of document.querySelectorAll("form.rule-form")) {
+    const radios = [...form.querySelectorAll('input[name="trigger"]')];
+    if (!radios.length) continue;
+    const say = form.querySelector("[data-trigger-say]");
+    const sync = (announce) => {
+      const trigger = radios.find((r) => r.checked)?.value ?? "comment";
+      for (const c of form.querySelectorAll("input, textarea, select, button")) {
+        if (c.name === "trigger" || c.type === "hidden" || c.type === "submit") continue;
+        if (!applies(c, trigger)) {
+          if (!c.disabled) {
+            c.disabled = true;
+            c.dataset.triggerOff = "1";
+          }
+        } else if (c.dataset.triggerOff) {
+          c.disabled = false;
+          delete c.dataset.triggerOff;
+        }
+      }
+      if (announce && say) say.textContent = form.querySelector(`.trigger-why[data-for="${trigger}"]`)?.textContent ?? "";
+      form.dispatchEvent(new CustomEvent("rb:trigger", { detail: { trigger } }));
+    };
+    sync(false);
+    for (const r of radios) r.addEventListener("change", () => sync(true));
+  }
+  // </trigger-change>
+
   // The open tab of Ajustes in sight, when the row of tabs scrolls on a narrow screen.
   document.querySelector('.tabs [aria-current="page"], .tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 

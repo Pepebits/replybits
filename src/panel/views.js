@@ -1180,6 +1180,8 @@ ${TRIGGERS.map(
   (k) => html`<label class="check check-block"><input type="radio" name="trigger" value="${k}" aria-describedby="trigger-${k}-hint"${attr("checked", current === k)}><span>${r.triggers[k]}<span id="trigger-${k}-hint" class="hint">${r.triggerHints[k]}</span></span></label>`,
 )}
 ${error ? html`<span id="err-trigger" class="field-error">${error}</span>` : ""}
+${Object.entries(r.triggerWhy).map(([k, why]) => html`<p class="trigger-why" data-for="${k}">${why}</p>`)}
+<span class="sr-only" role="status" data-trigger-say></span>
 </fieldset>`;
 }
 
