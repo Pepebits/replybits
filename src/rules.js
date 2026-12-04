@@ -81,6 +81,20 @@ export const COMMENT_TRIGGERS = ["comment", "live_comment", "mention"];
 // The triggers without words to match.
 export const NO_KEYWORDS = ["story_mention", "mention"];
 export const byComment = (trigger) => COMMENT_TRIGGERS.includes(trigger ?? "comment");
+// What an automation of each trigger can have besides its private message. The form takes out (and the server drops)
+// whatever its trigger cannot have: a public reply, posts to pick and the over-limit ask only under a comment; once per
+// post wherever there is a post; keywords and plurals wherever there are words; "first message only" for a direct
+// message; "any reply" for a story reply. The rules file is read the same way (parseRules).
+export const canHave = (trigger) => ({
+  publicReply: trigger === "comment",
+  posts: trigger === "comment",
+  overLimit: trigger === "comment",
+  oncePerPost: byComment(trigger),
+  keywords: !NO_KEYWORDS.includes(trigger),
+  firstOnly: trigger === "dm",
+  anyReply: trigger === "story_reply",
+});
+
 // The trigger as the figures keep it (daily_stats.trigger).
 export const STAT_TRIGGER = { comment: "comment_keyword", live_comment: "live_comment", dm: "dm_keyword", story_reply: "story_reply", story_mention: "story_mention", mention: "mention" };
 export const statTrigger = (trigger) => STAT_TRIGGER[TRIGGERS.includes(trigger) ? trigger : "comment"];

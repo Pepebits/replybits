@@ -491,6 +491,14 @@ export default {
       story_mention: "Alguien menciona la cuenta en su historia. No hay palabras que buscar.",
       mention: "Otra cuenta te menciona en una publicación o en un comentario, no en una historia. Si es en un comentario, le respondes por privado. Si es en el texto de una publicación, no hay nada que responder y solo queda en el registro.",
     },
+    // Una línea por disparador: lo que no puede tener y por qué. El formulario lo quita al cambiar de disparador.
+    triggerWhy: {
+      live_comment: "En un directo solo hay respuesta privada: sin respuesta pública ni publicaciones que elegir.",
+      dm: "En un mensaje privado no hay comentario al que responder en público ni publicación que elegir.",
+      story_reply: "En una historia no hay comentario al que responder en público.",
+      story_mention: "En una mención en una historia no hay palabras que buscar ni comentario al que responder en público.",
+      mention: "En una mención no hay palabras que buscar ni respuesta pública. Si está en un comentario, se responde por privado.",
+    },
     firstOnly: "Solo si la persona nunca había escrito antes",
     firstOnlyHint: "Una bienvenida: solo responde al primer mensaje privado que alguien manda a la cuenta.",
     firstOnlyShort: "solo el primer mensaje",

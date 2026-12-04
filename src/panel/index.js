@@ -15,7 +15,7 @@ import { pageCount, pageNumber } from "./paging.js";
 import { INBOX_FILTERS, MAX_CONTACT_TAGS, MAX_TAGS, NOTE_MAX, QUICK_MAX, QUICK_TITLE_MAX, TAG_MAX, dayOf } from "../store.js";
 import { ADDABLE, MAX_STEPS, STEP_ID, blankStep, checkPublish, isSimple, normalizeGraph, removeStep, unwritten } from "../flows.js";
 import { USERNAME_OK, fillUsername, filledLength } from "../username.js";
-import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, byComment, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
+import { MAX_POSTS, MAX_WEIGHT, MEDIA_MODES, NO_KEYWORDS, canHave, POST_ID, TRIGGERS, importRules, needsKeywords, normalize } from "../rules.js";
 
 const BASE = "/panel";
 const HOUR = 60 * 60_000;
@@ -609,30 +609,30 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         .filter((v) => v.text);
     };
     const badWeight = (list) => list.some((v) => !Number.isInteger(v.weight) || v.weight < 1 || v.weight > MAX_WEIGHT);
-    // What sets it off decides which fields count: a post and a public reply only under a comment, no words for a
-    // story mention. The others may still come with the form (hidden, not cleared) and are dropped here.
+    // What sets it off decides which fields count (canHave): a post and a public reply only under a comment, no words
+    // for a mention. Whatever else comes with the form (from a page without its script, or made up) is dropped here.
     const typedTrigger = String(form.get("trigger") ?? "comment");
     const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
-    const comment = trigger === "comment";
+    const can = canHave(trigger);
     const raw = {
       name: String(form.get("name") ?? "").trim(),
       trigger,
-      first_only: trigger === "dm" && form.get("first_only") === "1",
-      any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
-      plurals: !NO_KEYWORDS.includes(trigger) && form.get("plurals") === "1",
+      first_only: can.firstOnly && form.get("first_only") === "1",
+      any_reply: can.anyReply && form.get("any_reply") === "1",
+      plurals: can.keywords && form.get("plurals") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
-      keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
+      keywords: can.keywords ? lines(form.get("keywords")) : [],
       // Which posts: every one, the ones ticked in the list plus any id typed, or the next one published.
-      media_mode: comment && MEDIA_MODES.includes(String(form.get("media_mode") ?? "")) ? String(form.get("media_mode")) : "all",
-      media_ids: comment ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
+      media_mode: can.posts && MEDIA_MODES.includes(String(form.get("media_mode") ?? "")) ? String(form.get("media_mode")) : "all",
+      media_ids: can.posts ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
       dm_variants: variants("dm_text", "dm_weight"),
-      public_variants: comment ? variants("public_reply", "public_weight") : [],
+      public_variants: can.publicReply ? variants("public_reply", "public_weight") : [],
       // Over the hourly limit: ask in a public reply for a private message. Comments only.
-      over_limit: comment && form.get("over_limit") === "1",
-      over_limit_variants: comment ? variants("over_limit_reply", "over_weight") : [],
+      over_limit: can.overLimit && form.get("over_limit") === "1",
+      over_limit_variants: can.overLimit ? variants("over_limit_reply", "over_weight") : [],
       cooldown_days: String(form.get("cooldown_days") ?? "").trim() === "" ? 0 : Number(form.get("cooldown_days")),
       // Once per post instead of the waiting days: only where there is a post.
-      once_per_post: byComment(trigger) && form.get("once_per_post") === "1",
+      once_per_post: can.oncePerPost && form.get("once_per_post") === "1",
       enabled: form.get("enabled") === "1",
       // Without PUBLIC_URL the box is off and not sent: what was stored stays.
       track_clicks: config.publicUrl ? form.get("track_clicks") === "1" : Boolean(currentId !== null && store.rule(currentId)?.track_clicks),
@@ -682,13 +682,14 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
   function readStart(form) {
     const typedTrigger = String(form.get("trigger") ?? "");
     const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
+    const can = canHave(trigger);
     const raw = {
       name: String(form.get("name") ?? "").trim().slice(0, 80),
       trigger,
-      any_reply: trigger === "story_reply" && form.get("any_reply") === "1",
-      plurals: !NO_KEYWORDS.includes(trigger) && form.get("plurals") === "1",
+      any_reply: can.anyReply && form.get("any_reply") === "1",
+      plurals: can.keywords && form.get("plurals") === "1",
       account_id: String(form.get("account_id") ?? "").trim() || null,
-      keywords: NO_KEYWORDS.includes(trigger) ? [] : lines(form.get("keywords")),
+      keywords: can.keywords ? lines(form.get("keywords")) : [],
     };
     const errors = {};
     if (!TRIGGERS.includes(typedTrigger)) errors.trigger = t.rules.err.trigger;
