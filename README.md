@@ -221,6 +221,10 @@ An alert shows as a banner at the top of every page of the panel and in **Resume
 
 Off by default. With a DSN under **Ajustes → Avisos → Aviso de errores** (or `ERROR_REPORTING_DSN`), ReplyBits sends what it logs as an error, and what crashes it, to that GlitchTip or Sentry project: the event name, the error text and a few labels. Tokens, e-mail addresses and IP addresses are taken out first, and comment text, usernames and commenter ids are never sent. The same error goes out once every ten minutes, 30 events an hour at most. A button sends a test event.
 
+### First steps
+
+Until everything is set up, **Resumen** shows administrators a numbered list instead of figures at zero: the Meta app's keys, the webhook verified by Meta, an Instagram account connected, the account subscribed to its messages, a first automation published, a first test with a test code. Each step is ticked from real data (not by hand) and links to where it is done. The figures come back as soon as there is something to count. Once every step is done, **Ocultar esta lista** hides it. When an app lacks what the login needs, **Cuentas** names the missing fields as the app's form does and links to it.
+
 ### Figures
 
 **Resumen** covers the last 7, 30 or 90 days, or all time, chosen in the page's title row. A line on top counts the contacts, the automations switched on and the conversations waiting for a reply inside Instagram's 24 hours, each a link to its page. Eight figures follow, each compared with the same number of days just before (an arrow and words, never colour alone):

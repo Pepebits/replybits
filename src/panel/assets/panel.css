@@ -414,6 +414,17 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .notice-warn { background: var(--warn-bg); border-color: var(--warn-edge); }
 .notice-error { background: var(--danger-bg); border-color: var(--danger-edge); color: var(--error-text); font-weight: 600; }
 .notice a { font-weight: 600; }
+/* The first steps in Resumen: a numbered list, each step with its state in words and a mark beside it. */
+.guide-count { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.guide-count progress { inline-size: min(16rem, 100%); block-size: 8px; accent-color: var(--accent, currentColor); }
+.checklist { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: 8px; }
+.check-step { counter-increment: step; display: grid; grid-template-columns: 32px 1fr; gap: 12px; align-items: start; padding: 12px 0; border-block-start: 1px solid var(--line, rgba(0,0,0,.08)); }
+.check-step:first-child { border-block-start: 0; }
+.check-mark { inline-size: 32px; block-size: 32px; display: grid; place-items: center; border: 2px solid var(--muted); border-radius: 50%; font-weight: 700; }
+.check-mark:empty::before { content: counter(step); }
+.check-done .check-mark { border-color: var(--ok-edge); background: var(--ok-bg); }
+.check-body > p { margin: 2px 0; }
+.check-title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 /* Copy buttons and the bubble that says it worked (a live region, shown with opacity so it stays readable). */
 .copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .copy-row .url { overflow-wrap: anywhere; }

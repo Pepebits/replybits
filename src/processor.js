@@ -239,6 +239,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     const c = { trigger, test: true, ruleId: rule.id, accountId: e.accountId, commentId: `t:${e.mid}`, userId: e.userId, username: null, mediaId: null, text: "" };
     if (!store.insert(c, rule.name, "queued", now())) return false;
     store.addEvent("rules.tested", { name: rule.name }, { ip: null, id: match.user_id ?? null, username: match.username ?? null }, now());
+    // The first steps in Resumen: a test has reached the service.
+    if (!store.getSetting("first_test_at")) store.setSetting("first_test_at", String(now()));
     log("test_run", { account_id: e.accountId, rule: rule.name, decision: "queue" });
     setImmediate(() => tick().catch((err) => log("tick_error", { level: "error", error: String(err.message ?? err) })));
     return true;
