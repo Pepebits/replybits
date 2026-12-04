@@ -158,7 +158,7 @@ test("live: the menu's number leaves out the conversation open and in sight, in 
   await elsewhere.until((x) => x.events.filter((e) => e.event === "unread").at(-1)?.data.count === 1);
 });
 
-test("live: one user's streams are capped, and a closed one is let go", async (t) => {
+test("live: at the cap a new stream replaces the user's oldest one, which is told so; a closed one is let go", async (t) => {
   const p = await panel(t);
   await p.login();
   const open = [];
@@ -168,18 +168,60 @@ test("live: one user's streams are capped, and a closed one is let go", async (t
     await s.until((x) => x.events.length > 0);
   }
   assert.equal(p.app.live.count(), PER_USER);
-  const refused = await p.status("/panel/events");
-  assert.equal(refused.status, 429);
-  // Another user still gets theirs.
+  // Tabs that reconnect at once are never refused: the newest takes the place of the oldest.
+  const newest = await stream(p);
+  assert.equal(newest.res.status, 200);
+  await open[0].until((x) => x.ended && x.events.some((e) => e.event === "replaced"));
+  assert.equal(p.app.live.count(), PER_USER);
+  assert.equal(open[1].ended, false);
+  assert.ok(p.app.logs().some((l) => l.event === "live" && l.decision === "replace"));
+  assert.ok(!p.app.logs().some((l) => l.event === "live" && l.decision === "reject"));
+  // Another user still gets theirs, and is not counted with the first one.
   p.addUser("eva", "editor");
   const eva = p.as("eva");
   await eva.login("eva-password-123", {}, { twoStep: false });
   const hers = await stream(p, "/panel/events", eva);
   assert.equal(hers.res.status, 200);
+  assert.equal(p.app.live.countOf(p.app.store.userByName("admin").id), PER_USER);
   hers.close();
+  newest.close();
   for (const s of open) s.close();
   for (let i = 0; i < 100 && p.app.live.count() > 0; i++) await tick();
   assert.equal(p.app.live.count(), 0);
+});
+
+test("live: a stream whose reader stopped taking data is closed after two heartbeats, a healthy one stays", async () => {
+  const { createLive } = await import("../src/live.js");
+  const { EventEmitter } = await import("node:events");
+  const store = { inboxState: () => ({ latest: 0, changed: 0, unread: 0 }), inboxMark: () => "", countsUnread: () => false };
+  const lines = [];
+  const live = createLive({ store, log: (event, f) => lines.push({ event, ...f }) });
+  // A response whose socket takes nothing more once `full` is set, as one to a laptop that went to sleep.
+  const fake = () => {
+    const res = new EventEmitter();
+    Object.assign(res, { full: false, writableEnded: false, destroyed: false, writableLength: 0, writeHead() {}, write() { return !this.full; }, end() { this.writableEnded = true; } });
+    return res;
+  };
+  const dead = fake();
+  const ok = fake();
+  live.open({ req: new EventEmitter(), res: dead, session: { idHash: "a", userId: 1 } });
+  live.open({ req: new EventEmitter(), res: ok, session: { idHash: "b", userId: 1 } });
+  dead.full = true;
+  live.beatAll(); // the ping that does not go through: blocked from now on
+  live.beatAll();
+  assert.equal(live.count(), 2);
+  live.beatAll();
+  assert.equal(live.count(), 1);
+  assert.equal(dead.writableEnded, true);
+  assert.equal(ok.writableEnded, false);
+  assert.ok(lines.some((l) => l.reason === "stalled"));
+  // A write that throws (a socket already torn down) closes the stream too.
+  ok.write = () => {
+    throw new Error("EPIPE");
+  };
+  live.beatAll();
+  assert.equal(live.count(), 0);
+  live.closeAll();
 });
 
 test("live: the stream ends with its session: sign-out and expiry", async (t) => {

@@ -663,6 +663,9 @@
         alive();
       });
       source.addEventListener("ping", alive);
+      // Another tab of the same user took this stream's place (the server keeps a few per user): this one goes on
+      // asking now and then, and opens a stream again when it is shown again, never straight away (no tug of war).
+      source.addEventListener("replaced", () => fallBack(false));
       source.addEventListener("state", (e) => {
         alive();
         caught(data(e));
