@@ -319,12 +319,14 @@ Each automation has one trigger, picked in its form. Changing it takes out what 
 | --- | --- | --- |
 | Comment | A comment with a keyword, on every post or on one | A private reply to the comment, and a public reply if you want |
 | Live comment | A comment with a keyword on one of your live videos (`live_comments` field) | A private reply to the comment, only while the live video lasts. No public reply |
-| Mention | Another account mentions yours in a post or a comment, not a story (`mentions` field) | In a comment: a private reply to that comment. In a post's caption there is nothing to answer: the log keeps it as such |
+| Mention | Another account mentions yours in a post or a comment, not a story (`mentions` field) | In a comment on your post: a private reply to that comment. In a comment on another account's post: the automation's public reply under the comment, when it has one. In a post's caption there is nothing to answer: the log keeps it as such |
 | Direct message | A direct message with a keyword. **Only when the person has never written before** turns it into a welcome | An ordinary message |
 | Story reply | A reply to one of your stories, with a keyword or any reply | An ordinary message |
 | Story mention | Someone mentions the account in their story | An ordinary message |
 
-A mention's webhook names no author and no text (Meta's example has only `media_id`, and `comment_id` for a comment). ReplyBits reads the comment's author from Instagram before answering; when Instagram does not let the account read that comment, the mention stays in the log as unanswered and nothing is sent. Which mentions Meta sends, and whether it accepts a private reply to a comment on another account's post, has not been tried with a real mention yet. Instagram allows a private reply to a live comment only during the broadcast: after it, Meta refuses it and the log says so.
+A mention's webhook names no author and no text (Meta's example has only `media_id`, and `comment_id` for a comment). ReplyBits reads the comment's author from Instagram before answering (as a comment the account is mentioned in, `mentioned_comment`); when Instagram does not let the account read that comment, the mention stays in the log as unanswered and nothing is sent.
+
+Instagram only allows a private reply to a comment on the account's own posts. For a mention in a comment on another account's post Meta refuses it (`code 100`, "El comentario no es válido para una respuesta privada" in Spanish, seen in production), and the person's id is not one a message can go to either. So ReplyBits tries the private reply first, and when Meta refuses it with exactly that error it posts the automation's **public reply** under the comment instead, with `POST /<account id>/mentions` (`comment_id`, `media_id`, `message`). It is the field "Respuesta pública (cuando no se puede responder por privado)" of a mention automation, with weighted variants and `{username}` like a comment's public replies. The private reply is never tried again for that mention, a public reply Meta took is never posted again, and one that got no answer from Meta is kept as "may have been sent", as a message is. It counts as sent for the trigger, not against the hourly budget of private messages, and the log and the notification say it went in public. Without a public reply the mention stays in the log as unanswered, with why. Meta documents this endpoint for Facebook login tokens; that it works the same with Unified login (and on `graph.instagram.com` with Instagram login) is assumed until a real mention is answered. Instagram allows a private reply to a live comment only during the broadcast: after it, Meta refuses it and the log says so.
 
 **Keywords and plurals.** "Count plurals" (off by default) makes each word of a keyword also match its plural with `-s` or `-es`, and a keyword written in plural its singular: `demo`/`demos`, `mes`/`meses`, `voz`/`voces`, `city`/`cities`, `box`/`boxes`. Spanish and English endings only, still whole words, accent and case free. Words of one or two letters never change (`no` never matches `nos`), and irregular plurals (`man`/`men`) are not known.
 
@@ -387,7 +389,7 @@ Automations live in the panel. A `rules.json` is still read once on the first st
 | `media_mode` | Optional. `all`, `these` (the posts in `media_ids`) or `next` (the next post published) |
 | `account_id` | The id of one connected account, or `"all"`. An automation for one account wins over one for all |
 | `dm_text` | The private message, up to 1000 characters (`{username}` counts as 31). One text, or a list of texts and `{ "text", "weight" }` to draw from. `{username}` becomes the person's `@name` |
-| `public_reply` | Optional, `comment` only. Same shape as `dm_text` |
+| `public_reply` | Optional, `comment` and `mention` only. Same shape as `dm_text`. For a `mention` it is only posted when Instagram allows no private reply (a mention on another account's post) |
 | `over_limit` | Optional, `comment` only. `true`: over the hourly limit, ask in a public reply for a private message. See [Over the hourly limit](#over-the-hourly-limit) |
 | `over_limit_variants` | Optional, with `over_limit`. The public reply, same shape as `dm_text`. Without it a default text is used |
 | `cooldown_days` | Optional. One message per person and automation every N days. `0`: one per comment |
@@ -406,6 +408,7 @@ With `NOTIFY_WEBHOOK_URL` set, each private reply (or each one a dry run would h
   "account": { "id": "17841400000000000", "username": "yourshop" },
   "rule": "demo",
   "trigger": "comment",
+  "public_reply": false,
   "commenter": { "id": "1000000000000001", "username": "ana" },
   "comment": { "id": "17900000000000009", "text": "I want the demo" },
   "media_id": "17900000000000001",
@@ -414,7 +417,7 @@ With `NOTIFY_WEBHOOK_URL` set, each private reply (or each one a dry run would h
 }
 ```
 
-`trigger` says what set the automation off: `comment`, `live_comment`, `mention`, `dm`, `story_reply` or `story_mention`. A live comment or a mention carries its `comment` as a comment does. For `dm`, `story_reply` and `story_mention`, `comment` is `null`, `media_id` is `null`, `commenter` is the person who wrote and `commented_at` is when their message came in: the text of a message stays in the inbox. The Telegram message says `Trigger: dm` (or the other trigger) instead of the comment. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
+`trigger` says what set the automation off: `comment`, `live_comment`, `mention`, `dm`, `story_reply` or `story_mention`. `public_reply` is `true` for a mention answered with a public reply under the comment instead of a private one (the Telegram message adds `Reply: public, under the comment`). A live comment or a mention carries its `comment` as a comment does. For `dm`, `story_reply` and `story_mention`, `comment` is `null`, `media_id` is `null`, `commenter` is the person who wrote and `commented_at` is when their message came in: the text of a message stays in the inbox. The Telegram message says `Trigger: dm` (or the other trigger) instead of the comment. It carries nothing beyond what Meta's webhook gave. Headers: `X-ReplyBits-Event`, `X-ReplyBits-Delivery`, `X-ReplyBits-Timestamp` (seconds) and `X-ReplyBits-Signature`, which is `sha256=` followed by the HMAC-SHA256 of `<timestamp>.<raw body>` with your secret. Check it before you trust the body, and refuse old timestamps:
 
 ```js
 const expected = "sha256=" + createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex");
