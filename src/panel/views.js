@@ -1008,6 +1008,21 @@ const subscription = (a) => {
   return html`${state}${lacking.length ? html`<div class="muted">${fill(w.without, { fields: lacking.join(", ") })}</div>` : ""}${a.subscribeError ? html`<div class="err">${a.subscribeError}</div>` : ""}`;
 };
 
+// The sync of messages typed in the Instagram app, for one account: when it last worked, why it failed, and the button
+// that runs it now.
+const syncCell = (a, csrf) => {
+  const s = a.sync;
+  const w = t.accounts.sync;
+  if (!s || a.id === PENDING_ID) return "";
+  const title = html`<div class="sync-title"><strong>${w.title}</strong></div>`;
+  if (!s.can) return html`<div id="sync-${a.id}">${title}<div class="muted">${w.unavailable}</div></div>`;
+  const state = s.at ? html`<div>${raw(fill(esc(w.last), { when: when(s.at) }))}</div>` : html`<div class="muted">${w.never}</div>`;
+  const failure = s.error ? html`<div class="err">${raw(fill(esc(w.failedAt), { when: when(s.failedAt) }))} ${w.causes[s.error] ?? ""}</div>` : "";
+  const held = s.heldUntil ? html`<div class="muted">${raw(fill(esc(w.held), { when: when(s.heldUntil) }))}</div>` : "";
+  const off = s.on ? "" : html`<div class="muted">${w.off}</div>`;
+  return html`<div id="sync-${a.id}">${title}${state}${failure}${held}${off}</div><form method="post" action="${BASE}/accounts/${encodeURIComponent(a.id)}/sync" class="inline-form">${csrfField(csrf)}<button type="submit" class="btn">${btnContent(w.now, null, accountName(a))}</button></form>`;
+};
+
 export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbackUrl, flash = null, error = null, pasted = "", professional = false }) {
   const ready = links.filter((l) => l.url);
   const rows = accounts.map((a) => [
@@ -1016,7 +1031,7 @@ export function accountsPage({ csrf, dryRun, me = null, accounts, links, callbac
     cell(html`${tokenBadge(a.tokenState)}${a.tokenExpiresAt ? html`<div class="muted">${raw(fill(esc(t.accounts.expires), { when: when(a.tokenExpiresAt) }))}</div>` : ""}${a.heldUntil ? html`<div class="muted">${raw(fill(esc(t.accounts.held), { when: when(a.heldUntil) }))}</div>` : ""}`),
     cell(html`${subscription(a)}${a.subscribedFields ? html`<details class="fields-more"><summary>${t.accounts.fieldsTitle}</summary><ul class="field-list">${a.subscribedFields.split(",").map((f) => html`<li class="mono">${f}</li>`)}</ul></details>` : ""}${
       a.id !== PENDING_ID && a.tokenState !== "missing" ? html`<form method="post" action="${BASE}/accounts/${encodeURIComponent(a.id)}/subscribe" class="inline-form">${csrfField(csrf)}<button type="submit" class="btn">${btnContent(t.accounts.resubscribe, null, accountName(a))}</button></form>` : ""
-    }`),
+    }${syncCell(a, csrf)}`),
     cell(fill(t.accounts.lastHourOf, { sent: a.sentLastHour, budget: a.budget }), "nowrap"),
     cell(a.queued),
     cell(when(a.connected_at), "nowrap"),
@@ -2802,6 +2817,22 @@ ${input({ id: "overLimitMinutes", label: s.overLimit.minutes, type: "number", va
 ${input({ id: "publicReplyBudget", label: s.overLimit.budget, type: "number", value: v("publicReplyBudget"), hint: s.overLimit.budgetHint, error: errors.publicReplyBudget, extra: ' min="1" max="200" step="1" inputmode="numeric"', required: true })}
 ${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
 </form>
+</section>
+
+<section id="app-sync" class="card card-measure" aria-labelledby="h-app-sync">
+<h2 id="h-app-sync">${titled(s.appSync.title, html` ${values.appSync.value !== false ? badge("on", s.errors.on) : badge("off", s.errors.off)}`)}</h2>
+<p>${values.appSync.value !== false ? fill(s.appSync.on, { minutes: String(Number(values.appSyncMinutes.value) || 5) }) : s.appSync.off}</p>
+<p class="hint">${s.appSync.help}</p>
+${
+  values.appSync.value !== false
+    ? html`<form method="post" action="${BASE}/settings/behaviour" class="form">
+${csrfField(csrf)}
+${input({ id: "appSyncMinutes", label: s.appSync.minutes, type: "number", value: v("appSyncMinutes") || "5", hint: s.appSync.minutesHint, error: errors.appSyncMinutes, extra: ' min="2" max="60" step="1" inputmode="numeric"', required: true })}
+${foot(html`<button type="submit" class="btn btn-primary">${s.save}</button>`)}
+</form>`
+    : ""
+}
+${foot(html`<form method="post" action="${BASE}/settings/behaviour">${csrfField(csrf)}<input type="hidden" name="appSync" value="${values.appSync.value !== false ? "0" : "1"}"><button type="submit" class="btn${values.appSync.value !== false ? "" : " btn-primary"}">${values.appSync.value !== false ? s.appSync.turnOff : s.appSync.turnOn}</button></form>`)}
 </section>
 
 <section id="human-agent" class="card card-measure" aria-labelledby="h-human-agent">

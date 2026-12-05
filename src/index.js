@@ -38,6 +38,8 @@ const timers = [
   setInterval(guard("token_refresh_failed", daily), 6 * HOUR),
   setInterval(guard("prune_error", () => app.prune()), 24 * HOUR),
   setInterval(guard("cleanup_error", () => app.panel.cleanUp()), HOUR),
+  // Messages typed in the Instagram app: each account read back once its interval (Ajustes) has passed.
+  setInterval(guard("app_sync_error", () => app.appSync.tick()), 30_000),
   // The owner's alerts: what the data says, every minute.
   setInterval(guard("alert_error", () => alerts.check()), 60_000),
 ];
@@ -52,6 +54,7 @@ guard("tick_error", () => processor.tick())();
 // as an alert.
 guard("subscribe_error", () => app.inbox.resubscribe().then(() => alerts.check()))();
 guard("prune_error", () => app.prune())();
+guard("app_sync_error", () => app.appSync.tick())();
 
 server.listen(config.port, "0.0.0.0", () => {
   log("started", {
