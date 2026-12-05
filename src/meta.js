@@ -219,16 +219,27 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
     },
 
     // One comment's author, text and post: { id, userId, username, text, mediaId } or null. For a mention in a comment,
-    // whose webhook names no author. Meta documents `from` on a comment of the account's own posts; a comment on
-    // another account's post may not be readable with this token (assumed until tried with a real mention): then the
-    // answer is an error or has no author, and the mention is left unanswered. Nothing in the answer is trusted. A short
+    // whose webhook names no author. A comment on another account's post cannot be read by its id (Meta answers
+    // "does not exist"), but the account can read it as a comment it is mentioned in: `mentioned_comment` on the
+    // account, which gives `from` too (tried in production on 2026-12-05). That is asked first; reading the comment by
+    // its id stays as the fallback, for a comment on the account's own posts. Nothing in the answer is trusted. A short
     // timeout: it runs beside a webhook.
+    // https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/mentioned_comment
     // https://developers.facebook.com/documentation/instagram-platform/reference/instagram-comment
-    async commentInfo(token, commentId, { timeoutMs: wait = 5000 } = {}) {
+    async commentInfo(token, commentId, { accountId = null, timeoutMs: wait = 5000 } = {}) {
       if (!/^\d{1,32}$/.test(String(commentId ?? ""))) return null;
-      const res = await fetch(`${base(token)}/${commentId}?${new URLSearchParams({ fields: "id,text,from,username,media" })}`, { headers: auth(token), signal: AbortSignal.timeout(wait) });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+      const read = async (url) => {
+        const res = await fetch(url, { headers: auth(token), signal: AbortSignal.timeout(wait) });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body?.error) throw new MetaError(res.status, body?.error);
+        return body;
+      };
+      let body = null;
+      if (/^\d{1,32}$/.test(String(accountId ?? ""))) {
+        const fields = `mentioned_comment.comment_id(${commentId}){id,text,timestamp,username,from,media}`;
+        body = await read(`${base(token)}/${accountId}?${new URLSearchParams({ fields })}`).then((b) => b?.mentioned_comment ?? null).catch(() => null);
+      }
+      if (!body) body = await read(`${base(token)}/${commentId}?${new URLSearchParams({ fields: "id,text,from,username,media" })}`);
       if (String(body?.id ?? "") !== String(commentId)) return null;
       const userId = String(body?.from?.id ?? "");
       const username = body?.from?.username ?? body?.username;

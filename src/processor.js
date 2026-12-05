@@ -381,7 +381,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     if (!account.token) return unanswered(UNREADABLE);
     // Reading a comment sends nothing: it is asked in dry run too.
     const p = meta
-      .commentInfo(account.token, m.commentId)
+      .commentInfo(account.token, m.commentId, { accountId: account.id })
       .then((info) => (info?.userId ? answer({ ...info, mediaId: info.mediaId ?? m.mediaId }) : unanswered(UNREADABLE)))
       .catch((err) => {
         log("comment", { ...base, level: "warn", decision: "skip", reason: UNREADABLE, error: log.redact(String(err.message ?? err)).slice(0, 200) });

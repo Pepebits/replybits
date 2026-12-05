@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-05
+
+### Fixed
+- **Mentions in comments on other accounts' posts are answered.** Instagram does not let the account read such a
+  comment by its id, so the mention was left as "comment_unreadable". The comment is now read as one the account is
+  mentioned in (`mentioned_comment`), which gives its author, and the private reply goes out. Reading by id stays for
+  comments on the account's own posts.
+
 ## [1.7.0] - 2026-12-05
 
 ### Added
@@ -477,6 +485,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.7.1]: https://github.com/Pepebits/replybits/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Pepebits/replybits/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Pepebits/replybits/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Pepebits/replybits/compare/v1.4.0...v1.5.0
