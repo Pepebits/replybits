@@ -1,6 +1,6 @@
 import { byComment, findRule, matchesKeyword, parseRules, pickVariant } from "./rules.js";
 import { parseComments, parseMentions } from "./webhook.js";
-import { MetaError, classify, mayHaveArrived, tagRefused } from "./meta.js";
+import { MetaError, classify, mayHaveArrived, privateReplyRefused, tagRefused } from "./meta.js";
 import { MAX_STEPS, TAP_WAIT_MS, TEXT_BUTTONS_MAX, firstMessage, outputs, payloadOf, pickIndex, readPayload } from "./flows.js";
 import { linkUrl, newCode, rewriteLinks } from "./links.js";
 import { WINDOW_MS } from "./store.js";
@@ -58,6 +58,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   let lastTick = 0;
   // Messages Meta took whose bookkeeping failed here: never sent again, only written down again on the next turn.
   const unrecordedDm = new Set();
+  // Mentions answered in public whose bookkeeping failed: their reply's id, by row.
+  const unrecordedPublic = new Map();
   const unrecordedReply = new Map();
   // Step messages Meta took whose bookkeeping failed, by run: the arguments to write them down with.
   const unrecordedRun = new Map();
@@ -346,7 +348,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
 
   // ---------- mentions ----------
   // Another account mentioned this one. In a comment, the comment is answered with a private reply, as any comment:
-  // its author is the person. Meta's example names no author, so unless the webhook has one it is read from Instagram
+  // its author is the person. Instagram only allows that on the account's own posts: on another account's post the
+  // private reply is refused, and the automation's public reply goes under the comment instead (mentionInPublic). Meta's example names no author, so unless the webhook has one it is read from Instagram
   // (the comment's `from`) beside the webhook, never in its way. In a post (no comment) there is nothing to answer: when
   // an automation for mentions would have taken it, it is kept in the log as such and nothing is sent. So is a comment
   // Instagram does not let this account read. A mention with no automation for it is only logged.
@@ -354,6 +357,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // one private reply per comment, so whichever is answered first is the one that goes out.
   const NOTHING = "nothing_to_answer";
   const UNREADABLE = "comment_unreadable";
+  // A mention on another account's post: Instagram allows no private reply to it (see mentionInPublic).
+  const PRIVATE_NOT_ALLOWED = "private_reply_not_allowed";
   function mention(m, appId) {
     const account = m.accountId ? accounts.resolve(m.accountId) : null;
     const base = { account_id: m.accountId, trigger: "mention", media_id: m.mediaId, ...(m.commentId ? { comment_id: m.commentId } : {}) };
@@ -396,7 +401,8 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // The outgoing notification (webhook, Telegram) for a message that went out or would have. For any trigger but a
   // comment or a live comment, `comment` is null; the delivery is kept under the queue's id of the job. A failure here is logged and
   // never stops the queue: the message is already sent (or simulated).
-  const notify = (job, account, dryRun) => {
+  // `publicReply`: a mention answered with a public reply under the comment, not a private message.
+  const notify = (job, account, dryRun, { publicReply = false } = {}) => {
     try {
       notifier?.enqueue(
         {
@@ -405,6 +411,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
           account: { id: account.id, username: account.username ?? null },
           rule: job.rule,
           trigger: job.trigger ?? "comment",
+          public_reply: publicReply,
           commenter: { id: job.user_id, username: job.username ?? null },
           comment: byComment(job.trigger) ? { id: job.comment_id, text: job.text ?? null } : null,
           media_id: job.media_id ?? null,
@@ -493,11 +500,15 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     // Taken before Meta is called, written down in its own transaction: if the service stops before the answer is
     // written, the next start finds it taken and never sends it again (see failClaims).
     if (!store.claimComment(job.comment_id, now())) return log("dm", { ...base, decision: "skip", reason: "claimed" });
+    // A mention Instagram already refused to answer privately: only its public reply is tried again.
+    if (job.trigger === "mention" && job.public_reply) return mentionInPublic(job, account, rule, base, runId);
     let sent;
     try {
       const body = buttons.length ? { text, buttons } : text;
       sent = message ? await meta.sendMessage(account.token, account.id, job.user_id, body) : await privateReplyWithButtons(account, job, body, base);
     } catch (e) {
+      // A mention on another account's post: Instagram allows no private reply there, only a public one under it.
+      if (job.trigger === "mention" && privateReplyRefused(e)) return mentionInPublic(job, account, rule, base, runId, e);
       // An ordinary message that timed out, lost its connection or got a gateway's error may have reached Meta: it is
       // never sent again. (A private reply to a comment keeps retrying: Meta refuses a second one for the same comment.)
       if (message && mayHaveArrived(e)) return mayHaveBeenSent(job, base, e, { step, runId });
@@ -537,6 +548,56 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     } catch (e) {
       log("public_reply", { ...base, level: "error", decision: "fail", error: String(e.message ?? e) });
     }
+  }
+
+  // A mention in a comment on another account's post: Instagram refuses the private reply (it only allows one for
+  // comments on the account's own posts), so the automation's public reply goes under the comment instead, with the
+  // mentions endpoint. Without a public reply (or without the post's id) the mention stays unanswered, with a note. The
+  // row is marked first, so a retry goes straight to the public reply and the private one is never tried again. A
+  // public reply Meta took is never posted again, and one whose send got no answer "may have been sent", as a message.
+  // `refusal`: Meta's refusal of the private reply, the first time.
+  async function mentionInPublic(job, account, rule, base, runId, refusal = null) {
+    const hold = holdOf(account.id);
+    if (refusal) {
+      // Meta answered: no hold to grow.
+      hold.strikes = 0;
+      store.markPublicOnly(job.comment_id);
+      log("dm", { ...base, decision: "public", reason: PRIVATE_NOT_ALLOWED, error: log.redact(String(refusal.message ?? refusal)).slice(0, 200) });
+    }
+    // No private message, so no conversation for the steps after it.
+    if (runId) {
+      try {
+        store.moveRun(runId, { status: "done", due_at: null, error: "no conversation" }, { now: now() });
+      } catch (e) {
+        log("run", { ...base, level: "error", decision: "not_recorded", error: String(e.message ?? e) });
+      }
+    }
+    const drawn = pickVariant(rule.publicVariants, random);
+    if (!drawn || !/^\d{1,32}$/.test(String(job.media_id ?? ""))) {
+      store.markDone(job.comment_id, "ignored", PRIVATE_NOT_ALLOWED);
+      return log("public_reply", { ...base, trigger: "mention", decision: "skip", reason: drawn ? "no_post" : "no_public_reply" });
+    }
+    let reply;
+    try {
+      reply = await meta.mentionReply(account.token, account.id, { commentId: commentOf(job), mediaId: job.media_id, text: fillUsername(drawn, job.username) });
+    } catch (e) {
+      if (mayHaveArrived(e)) return mayHaveBeenSent(job, base, e);
+      return onError(job, base, e, account);
+    }
+    // Meta took it: it is sent. What follows is bookkeeping, never a reason to post it again.
+    hold.strikes = 0;
+    try {
+      store.markSent(job.comment_id, now(), { replyId: reply.id });
+    } catch (e) {
+      unrecordedPublic.set(job.comment_id, reply.id);
+      log("public_reply", { ...base, level: "error", decision: "sent", reason: "not_recorded", error: String(e.message ?? e) });
+    }
+    try {
+      if (!job.test) notify(job, account, false, { publicReply: true });
+    } catch (e) {
+      log("public_reply", { ...base, level: "error", decision: "sent", reason: "notify_failed", error: String(e.message ?? e) });
+    }
+    log("public_reply", { ...base, trigger: "mention", decision: "sent", reply_id: reply.id, attempts: job.attempts + 1 });
   }
 
   // Meta refused a reply tagged human agent: the app does not have that feature. The setting goes off at once, so no
@@ -682,7 +743,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     try {
       return await meta.privateReply(account.token, account.id, commentOf(job), body);
     } catch (e) {
-      if (!(e instanceof MetaError) || e.status !== 400 || classify(e) !== "fatal") throw e;
+      if (!(e instanceof MetaError) || e.status !== 400 || classify(e) !== "fatal" || privateReplyRefused(e)) throw e;
       log("dm", { ...base, level: "warn", decision: "retry", reason: "buttons_refused", error: log.redact(String(e.message ?? e)).slice(0, 200) });
       const links = body.buttons.filter((b) => b.url).map((b) => `${b.title}: ${b.url}`);
       return meta.privateReply(account.token, account.id, commentOf(job), [body.text, ...links].join("\n"));
@@ -907,6 +968,13 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
   // Sends what is due, oldest first, one at a time, each account inside its own budget. Safe to call often.
   // Messages Meta took whose bookkeeping failed (the database was busy or gone): written down now, never sent again.
   function recordLate() {
+    for (const [id, replyId] of unrecordedPublic) {
+      try {
+        store.markSent(id, now(), { replyId });
+        unrecordedPublic.delete(id);
+        log("public_reply", { comment_id: id, decision: "sent", reason: "recorded_late" });
+      } catch {}
+    }
     for (const id of unrecordedDm) {
       try {
         store.markSent(id, now());
@@ -931,7 +999,7 @@ export function createProcessor({ store, meta, accounts, getRules, notifier, inb
     let comments = 0;
     let replies = 0;
     for (const row of store.claimedComments()) {
-      if (unrecordedDm.has(row.comment_id)) continue;
+      if (unrecordedDm.has(row.comment_id) || unrecordedPublic.has(row.comment_id)) continue;
       store.markDone(row.comment_id, "failed", MAY_HAVE_BEEN_SENT, { at: now() });
       const run = store.runByComment(row.comment_id);
       if (run && run.status === "sending") store.moveRun(run.id, { status: "failed", due_at: null, error: MAY_HAVE_BEEN_SENT }, { now: now() });

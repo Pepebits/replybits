@@ -6,6 +6,8 @@
 // - Instagram login (older apps): an Instagram token ("IG..."), used on graph.instagram.com with "me". It lasts
 //   60 days and is renewed with refresh_access_token.
 
+import { PRIVATE_REPLY_REFUSED } from "./causes.js";
+
 export const isUnifiedToken = (token) => String(token ?? "").startsWith("EAA");
 
 export class MetaError extends Error {
@@ -47,6 +49,16 @@ export function classify(err) {
 // dropped connection), or a 5xx that is not Meta's own error (a gateway that gave up while Meta may have taken it).
 // Such a message is never sent again. A private reply to a comment is not judged by this: Meta refuses a second one.
 export const mayHaveArrived = (err) => !(err instanceof MetaError) || (err.code == null && err.status >= 500);
+
+// Whether Meta refused a private reply because the comment does not allow one: a mention in a comment on another
+// account's post (private replies only work for comments on the account's own posts). Seen in production on 2026-12-05,
+// in Spanish: "(#100) El comentario no es válido para una respuesta privada". Meta documents neither the code nor the
+// words, so only code 100 with those words, in Spanish or in English (assumed: "...not valid for a private reply"),
+// is read as it. Nothing broader: any other code 100 stays a refusal as before.
+export function privateReplyRefused(err) {
+  if (!(err instanceof MetaError) || err.code !== 100 || err.status >= 500) return false;
+  return PRIVATE_REPLY_REFUSED.test(err.message);
+}
 
 // Whether Meta refused a message because of its human agent tag: the app does not have the Human Agent feature
 // approved, or Instagram does not take the tag. Meta does not document the exact error for Instagram, so this is
@@ -288,6 +300,22 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
         list = full;
       }
       return list.map(graphMessage).filter(Boolean).sort((a, b) => a.at - b.at);
+    },
+
+    // A public reply under a comment that mentions the account on another account's post: POST /{ig-user-id}/mentions
+    // with the comment, its post and the text, as a form. Meta answers with the new comment's id: { id } (null when it
+    // gives none). Documented for Facebook login tokens on graph.facebook.com (instagram_manage_comments); assumed to
+    // work the same with Unified login (instagram_business_manage_comments) until it is tried in production.
+    // https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/mentions
+    async mentionReply(token, accountId, { commentId, mediaId, text }) {
+      if (!/^\d{1,32}$/.test(String(commentId ?? "")) || !/^\d{1,32}$/.test(String(mediaId ?? ""))) throw new Error("mention reply: the comment and its post are needed");
+      const body = await call(`${base(token)}${me(token, accountId)}/mentions`, {
+        method: "POST",
+        headers: auth(token),
+        body: new URLSearchParams({ comment_id: String(commentId), media_id: String(mediaId), message: text }),
+      });
+      const id = String(body?.id ?? "");
+      return { id: /^\d{1,32}$/.test(id) ? id : null };
     },
 
     // Public reply under the comment.

@@ -76,17 +76,20 @@ export function pickVariant(list, random = Math.random) {
 // mention: another account mentions this one in a post or in a comment (not in a story); no words to match either.
 export const TRIGGERS = ["comment", "live_comment", "dm", "story_reply", "story_mention", "mention"];
 // The triggers answered with a private reply to a comment (by its id), never inside a conversation's 24-hour window.
-// Only "comment" may also have a public reply, posts to pick and the over-limit ask.
+// Only "comment" may also have posts to pick and the over-limit ask. "comment" and "mention" may have a public reply:
+// under a comment it goes with the private message, for a mention only instead of it, when Instagram allows no
+// private reply (a mention on another account's post).
 export const COMMENT_TRIGGERS = ["comment", "live_comment", "mention"];
 // The triggers without words to match.
 export const NO_KEYWORDS = ["story_mention", "mention"];
 export const byComment = (trigger) => COMMENT_TRIGGERS.includes(trigger ?? "comment");
 // What an automation of each trigger can have besides its private message. The form takes out (and the server drops)
-// whatever its trigger cannot have: a public reply, posts to pick and the over-limit ask only under a comment; once per
+// whatever its trigger cannot have: posts to pick and the over-limit ask only under a comment, a public reply under a
+// comment or for a mention; once per
 // post wherever there is a post; keywords and plurals wherever there are words; "first message only" for a direct
 // message; "any reply" for a story reply. The rules file is read the same way (parseRules).
 export const canHave = (trigger) => ({
-  publicReply: trigger === "comment",
+  publicReply: trigger === "comment" || trigger === "mention",
   posts: trigger === "comment",
   overLimit: trigger === "comment",
   oncePerPost: byComment(trigger),
@@ -133,7 +136,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (!dmVariants.length) throw new Error(`rule "${name}": "dm_text" is required`);
       // {username} counts as the longest name it can take.
       if (dmVariants.some((v) => filledLength(v.text) > MAX_TEXT)) throw new Error(`rule "${name}": "dm_text" is over ${MAX_TEXT} characters`);
-      // A post and a public reply only mean something under a comment. `media_ids` (a list) and `media_mode` are the
+      // A post only means something under a comment, a public reply under a comment or for a mention. `media_ids` (a list) and `media_mode` are the
       // stored form; `media_id` (one id, or "all") is the rules file's.
       const listed = Array.isArray(r.media_ids) ? r.media_ids : r.media_id == null || r.media_id === "" || r.media_id === "all" ? [] : [r.media_id];
       const mediaIds = trigger === "comment" ? [...new Set(listed.map((m) => String(m ?? "").trim()).filter(Boolean))] : [];
@@ -141,7 +144,7 @@ export function parseRules(input, { keepDisabled = false } = {}) {
       if (!MEDIA_MODES.includes(wantedMode)) throw new Error(`rule "${name}": "media_mode" must be one of ${MEDIA_MODES.join(", ")}`);
       const mediaMode = trigger !== "comment" ? "all" : wantedMode === "these" && !mediaIds.length ? "all" : wantedMode;
       const media = mediaMode === "these" ? mediaIds[0] : null;
-      const publicVariants = trigger !== "comment" ? [] : variants(r.public_variants ?? r.public_reply, `rule "${name}": "public_reply"`);
+      const publicVariants = !canHave(trigger).publicReply ? [] : variants(r.public_variants ?? r.public_reply, `rule "${name}": "public_reply"`);
       // Over the hourly budget, a public reply asking for a private message instead of waiting (comments only, off by
       // default). Its texts, or none for the default one.
       const overLimit = trigger === "comment" && (r.over_limit === true || r.over_limit === 1 || r.overLimit === true);

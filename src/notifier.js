@@ -50,7 +50,9 @@ export function createNotifier({ store, config, log, fetch = globalThis.fetch, n
       // A message, a story reply or a story mention has no comment: its text stays in the inbox. A live comment or a
       // mention has one, and says what it was.
       (p.trigger && p.trigger !== "comment" ? line("Trigger", p.trigger) : "") +
-      (p.comment ? line("Comment", p.comment.text) : "");
+      (p.comment ? line("Comment", p.comment.text) : "") +
+      // A mention Instagram allowed no private reply to: answered in public under the comment.
+      (p.public_reply ? line("Reply", "public, under the comment") : "");
     const res = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

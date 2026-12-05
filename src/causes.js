@@ -1,7 +1,12 @@
 // What a refusal from Meta means, in a word the panel can explain in plain language (strings: `causes`). Read from the
 // error (a MetaError) or from the text it left in the log ("instagram 403 code 200: (#200) ..."). null when the reason
 // is not one of those known; the panel then shows Meta's own text only.
-export const CAUSES = ["token_invalid", "blocked", "messaging_disabled", "personal_account", "rate_limit", "hourly_cap", "throttled", "window", "not_found", "unavailable"];
+export const CAUSES = ["token_invalid", "blocked", "messaging_disabled", "personal_account", "rate_limit", "hourly_cap", "throttled", "window", "not_found", "unavailable", "private_reply_refused"];
+
+// Meta's words when it refuses a private reply to a comment that does not allow one (a mention on another account's
+// post), in Spanish as seen in production and in English as assumed. Read with code 100 only (meta.js:
+// privateReplyRefused).
+export const PRIVATE_REPLY_REFUSED = /\bnot (a )?valid for (a )?private repl(y|ies)\b|no es v[aá]lido para (una )?respuesta privada/i;
 
 // An Instagram account that is personal, not professional (business or creator): the API does not take it. Meta does
 // not document one error for it; this is read from its words ("is not an Instagram Business account", "professional
@@ -24,6 +29,7 @@ export function causeOf(err) {
   if (/thread does not exist/i.test(text)) return "throttled";
   if (code === 10 || subcode === 2018278 || /outside of allowed window/i.test(text)) return "window";
   if (code === 551 || /isn't available right now|not available right now/i.test(text)) return "unavailable";
+  if (code === 100 && PRIVATE_REPLY_REFUSED.test(text)) return "private_reply_refused";
   if (code === 100 && /does not exist|cannot be loaded|unsupported get request/i.test(text)) return "not_found";
   return null;
 }

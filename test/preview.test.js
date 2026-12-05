@@ -34,6 +34,7 @@ const CASES = [
   { trigger: "comment", keyword: "", message: "", reply: "", button: null, account: "" },
   { trigger: "live_comment", keyword: "precio", message: "Te paso <b>precios</b> & más", reply: "no se ve", button: null, account: "@tienda" },
   { trigger: "mention", keyword: "", message: "Gracias {username}", reply: "", button: "Abrir", account: "" },
+  { trigger: "mention", keyword: "", message: "Gracias", reply: "¡Gracias, {username}!", button: null, account: "@tienda" },
   { trigger: "story_reply", keyword: "", anyReply: true, message: "Gracias", reply: "", account: "@a" },
   { trigger: "story_mention", keyword: "", message: "", reply: "", later: true, account: "@a" },
   { trigger: "dm", keyword: "hola", message: "@{username} bienvenida", reply: "", account: "@a" },
@@ -54,6 +55,9 @@ test("preview: the script builds the same model and markup the server writes, in
   const m = previewModel(CASES[0], LANGS.es.rules.preview);
   assert.deepEqual([m.said, m.reply, m.message, m.button], ["DEMO", "¡Hecho, @ana.lopez!", "Hola @ana.lopez, tu demo", "Ver la guía"]);
   assert.equal(previewModel(CASES[2], LANGS.es.rules.preview).reply, null, "no public reply under a live comment");
+  // A mention's public reply says it is for another account's post, and the private message for the account's own.
+  const men = previewModel(CASES[4], LANGS.es.rules.preview);
+  assert.deepEqual([men.replyWhere, men.reply, men.dmWhere], ["Si es en la publicación de otra cuenta, debajo del comentario", "¡Gracias, @ana.lopez!", "Si es en tu publicación, por privado"]);
 });
 
 test("preview: beside the settings form and the first step, from saved values, never a live region", async (t) => {

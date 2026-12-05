@@ -420,7 +420,7 @@ function logTable(rows, accounts, id) {
       cell(c.username ? `@${c.username}` : c.user_id, "nowrap"),
       cell(c.trigger && !byComment(c.trigger) ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}</span>` : html`${c.trigger ? html`<span class="muted">${t.log.fromTrigger[c.trigger] ?? c.trigger}:</span> ` : ""}${c.text ?? html`<span class="muted">${t.log.textGone}</span>`}`, "text"),
       cell(c.rule ?? html`<span class="muted">${t.log.noRule}</span>`),
-      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.error && Object.hasOwn(t.log.notes, c.error) ? html`<div class="muted">${t.log.notes[c.error]}</div>` : c.error ? html`${causeOf(c.error) ? html`<div class="err">${t.causes[causeOf(c.error)]}</div>` : ""}<div class="err">${c.error}</div>` : ""}`),
+      cell(html`${statusBadge(c.status)}${c.test ? html` ${badge("test", t.log.test)}` : ""}${c.attempts > 0 ? html` <span class="muted nowrap">${fill(t.log.attempts, { n: c.attempts })}</span>` : ""}${c.public_reply && c.status !== "ignored" ? html`<div class="muted">${t.log.publicReply}</div>` : ""}${c.error && Object.hasOwn(t.log.notes, c.error) ? html`<div class="muted">${t.log.notes[c.error]}</div>` : c.error ? html`${causeOf(c.error) ? html`<div class="err">${t.causes[causeOf(c.error)]}</div>` : ""}<div class="err">${c.error}</div>` : ""}`),
     ]),
   });
 }
@@ -1214,7 +1214,8 @@ ${Object.entries(r.triggerWhy).map(([k, why]) => html`<p class="trigger-why" dat
 }
 
 // ---------- the preview beside an automation's form ----------
-// "Así lo verá la persona": what the person writes, the public reply under it (comments only) and the private message
+// "Así lo verá la persona": what the person writes, the public reply under it (a comment, or a mention on another
+// account's post, said as such) and the private message
 // with its first button, from the same data the simulator uses (the automation's first texts, {username} filled with
 // an example name). The page's script builds the same markup from the form as the owner types (buildPreview in
 // panel.js; a test compares the two). Without the script it shows what is saved. It is not a live region: nothing is
@@ -1231,22 +1232,24 @@ export function previewModel(input, w) {
       : trigger === "mention"
         ? fill(w.mentionText, { account })
         : keyword || (trigger === "story_reply" && input.anyReply ? w.anyText : w.noKeyword);
-  const reply = trigger === "comment" && String(input.reply ?? "").trim() ? fillUsername(String(input.reply).trim(), name) : null;
+  // A mention's public reply is for when no private one is allowed (another account's post): each says where it goes.
+  const reply = (trigger === "comment" || trigger === "mention") && String(input.reply ?? "").trim() ? fillUsername(String(input.reply).trim(), name) : null;
   const message = String(input.message ?? "").trim() ? fillUsername(String(input.message).trim(), name) : null;
   return {
     where: w.where[trigger],
     who: `@${name}`,
     said,
+    replyWhere: reply && trigger === "mention" ? w.mentionReplyWhere : null,
     replyWho: reply ? account : null,
     reply,
-    dmWhere: w.dmWhere,
+    dmWhere: trigger === "mention" ? w.mentionDmWhere : w.dmWhere,
     message: message ?? (input.later ? w.messageLater : w.noMessage),
     empty: !message,
     button: message && input.button ? String(input.button) : null,
   };
 }
 export const previewBody = (m) =>
-  html`<p class="preview-where">${m.where}</p><div class="preview-in"><p class="preview-who">${m.who}</p><p class="bubble preview-bubble">${m.said}</p></div>${m.reply ? html`<div class="preview-reply"><p class="preview-who">${m.replyWho}</p><p class="bubble preview-bubble">${m.reply}</p></div>` : ""}<p class="preview-where">${m.dmWhere}</p><div class="preview-out"><p class="bubble preview-bubble${m.empty ? " bubble-note" : ""}">${m.message}</p>${m.button ? html`<p class="preview-button">${m.button}</p>` : ""}</div>`;
+  html`<p class="preview-where">${m.where}</p><div class="preview-in"><p class="preview-who">${m.who}</p><p class="bubble preview-bubble">${m.said}</p></div>${m.replyWhere ? html`<p class="preview-where">${m.replyWhere}</p>` : ""}${m.reply ? html`<div class="preview-reply"><p class="preview-who">${m.replyWho}</p><p class="bubble preview-bubble">${m.reply}</p></div>` : ""}<p class="preview-where">${m.dmWhere}</p><div class="preview-out"><p class="bubble preview-bubble${m.empty ? " bubble-note" : ""}">${m.message}</p>${m.button ? html`<p class="preview-button">${m.button}</p>` : ""}</div>`;
 function previewCard(rule, accounts, { steps = null, later = false } = {}) {
   const w = t.rules.preview;
   const a = rule.account_id ? accounts.find((x) => x.id === rule.account_id) : accounts.length === 1 ? accounts[0] : null;
@@ -1432,8 +1435,9 @@ ${accountField(rule, accounts, bad("account", ""), e("account"))}
 ${keywordsField(rule, bad("keywords", "keywords-hint"), e("keywords"))}`)}
 ${section("posts", errors.posts, postChoice(rule, posts, errors.posts), "comment")}
 ${section("message", true, steps?.locked ? html`<div class="field"><p class="label-like">${t.rules.dm}</p><p class="notice notice-warn">${t.flows.messageLocked}${!isNew ? html` <a href="${BASE}/automations/${rule.id}/flow/edit">${t.flows.editSteps}</a>` : ""}</p></div>` : variantGroup({ key: "dm", name: "dm_text", legend: t.rules.dm, hint: t.rules.dmHint, item: t.rules.dmItem, add: t.rules.dmAdd, list: rule.dm_variants, required: true, maxlength: 1000, rows: 4, errors: [errors.dm, errors.dmWeight] }))}
-${section("public", errors.publicWeight || errors.overWeight || errors.overText, html`${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
-${overLimitChoice(rule, errors, overLimit)}`, "comment")}
+${section("public", errors.publicWeight || errors.overWeight || errors.overText || errors.mentionWeight || errors.mentionText, html`${variantGroup({ key: "public", for: "comment", name: "public_reply", legend: t.rules.publicReplies, hint: t.rules.publicRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.publicWeight] })}
+${variantGroup({ key: "mention", for: "mention", name: "mention_reply", legend: t.rules.mentionReplies, hint: t.rules.mentionRepliesHint, item: t.rules.publicItem, add: t.rules.publicAdd, list: rule.public_variants, required: false, maxlength: 1000, rows: 2, errors: [errors.mentionWeight, errors.mentionText] })}
+${overLimitChoice(rule, errors, overLimit)}`, "comment mention")}
 ${section("more", errors.cooldown, html`<fieldset class="choices repeat-choice">
 <legend>${t.rules.repeat}</legend>
 <label class="check check-block" data-for="comment live_comment mention"><input type="radio" id="repeat-days" name="once_per_post" value="0" aria-describedby="repeat-days-hint"${attr("checked", !rule.once_per_post)}><span>${t.rules.repeatDays}<span id="repeat-days-hint" class="hint">${t.rules.repeatDaysHint}</span></span></label>
@@ -1558,13 +1562,16 @@ export function simulatorPage({ csrf, dryRun, me = null, accounts, input = {}, r
 <h2 id="h-result">${s.result}</h2>
 <p role="status">${message}</p>
 ${
-  result.decision === "queue"
+  result.decision === "queue" && result.rule.trigger === "mention" && input.where === "other"
+    ? html`<p class="hint">${s.mentionOtherNote}</p>
+${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldMentionReplyOne : s.wouldMentionReply}</h3>${draws(result.rule.publicVariants, named)}` : html`<p>${s.mentionNoReply}</p>`}`
+    : result.decision === "queue"
     ? html`<h3>${result.rule.dmVariants.length > 1 ? s.wouldSendOne : s.wouldSend}</h3>
 ${draws(result.rule.dmVariants, preview)}
 ${result.rule.trackClicks && result.rule.dmVariants.some((v) => preview(v.text) !== v.text) ? html`<p class="hint">${s.countedNote}</p>` : ""}
 ${result.rule.trigger === "live_comment" ? html`<p class="hint">${s.liveNote}</p>` : result.rule.trigger === "mention" ? html`<p class="hint">${s.mentionNote}</p>` : !byComment(result.rule.trigger) ? html`<p class="hint">${s.messageNote}</p>` : ""}
 ${steps && steps.steps.length > 2 ? html`<h3>${t.flows.simulatorSteps}</h3>${flowList(steps, { id: "sim-steps", rule: { trigger: result.rule.trigger } })}` : ""}
-${result.rule.publicVariants.length ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants, named)}` : ""}`
+${result.rule.publicVariants.length && result.rule.trigger === "comment" ? html`<h3>${result.rule.publicVariants.length > 1 ? s.wouldReplyOne : s.wouldReply}</h3>${draws(result.rule.publicVariants, named)}` : ""}`
     : ""
 }
 </section>`;
@@ -1590,6 +1597,11 @@ ${TRIGGERS.map((k) => html`<label class="check"><input type="radio" name="trigge
 <div class="field" data-for="dm">
 <label class="check"><input type="checkbox" id="sim-first" name="first" value="1"${attr("checked", input.first)}><span>${s.first}</span></label>
 </div>
+<fieldset class="choices" data-for="mention">
+<legend>${s.mentionWhere}</legend>
+<label class="check"><input type="radio" name="where" value="own"${attr("checked", input.where !== "other")}><span>${s.mentionOwn}</span></label>
+<label class="check"><input type="radio" name="where" value="other"${attr("checked", input.where === "other")}><span>${s.mentionOther}</span></label>
+</fieldset>
 <div class="field">
 <label for="account">${s.account}</label>
 <select id="account" name="account">
@@ -2463,7 +2475,7 @@ ${fact(r.trigger, `${r.triggers[rule.trigger] ?? rule.trigger}${rule.first_only 
 ${fact(r.keywords, words)}
 ${fact(r.account, rule.account_id == null ? r.allAccounts : a ? accountName(a) : fill(r.goneAccount, { id: rule.account_id }))}
 ${comment ? fact(r.media, posts) : ""}
-${comment ? fact(r.publicReplies, rule.public_variants?.length ? fill(f.texts, { n: rule.public_variants.length }) : f.none) : ""}
+${comment || rule.trigger === "mention" ? fact(comment ? r.publicReplies : r.mentionReplies, rule.public_variants?.length ? fill(f.texts, { n: rule.public_variants.length }) : f.none) : ""}
 ${comment ? fact(r.overLimit.legend, rule.over_limit ? f.yes : f.no) : ""}
 ${rule.once_per_post && byComment(rule.trigger) ? fact(r.repeat, r.repeatPost) : fact(r.cooldown, String(rule.cooldown_days ?? 0))}
 ${fact(r.track, rule.track_clicks ? f.yes : f.no)}

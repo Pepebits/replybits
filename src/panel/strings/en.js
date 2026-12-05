@@ -515,7 +515,7 @@ export default {
       dm: "Someone sends the account a direct message with a keyword. It is skipped while you are answering that person by hand.",
       story_reply: "Someone replies to one of your stories, with a keyword or with anything.",
       story_mention: "Someone mentions the account in their story. There are no words to match.",
-      mention: "Another account mentions yours in a post or in a comment, not in a story. In a comment, you answer them privately. In a post's caption there is nothing to answer, and it only stays in the log.",
+      mention: "Another account mentions yours in a post or in a comment, not in a story. In a comment on your post, you answer them privately. On another account's post, in public under the comment. In a post's caption there is nothing to answer, and it only stays in the log.",
     },
     // The preview beside the form.
     preview: {
@@ -529,6 +529,8 @@ export default {
       mentionText: "Look at this {account}",
       storyMention: "(their story, with your account mentioned)",
       dmWhere: "Privately",
+      mentionDmWhere: "On your post, privately",
+      mentionReplyWhere: "On another account's post, under the comment",
       noMessage: "Your message goes here.",
       messageLater: "You write the message in the next step.",
     },
@@ -538,7 +540,7 @@ export default {
       dm: "A direct message has no comment to answer in public and no post to pick.",
       story_reply: "A story has no comment to answer in public.",
       story_mention: "A mention in a story has no words to match and no comment to answer in public.",
-      mention: "A mention has no words to match and no public reply. In a comment, it gets a private reply.",
+      mention: "A mention has no words to match. The public reply only goes out when Instagram allows no private one.",
     },
     firstOnly: "Only when the person has never written before",
     firstOnlyHint: "A welcome: it only answers someone's very first direct message to the account.",
@@ -583,6 +585,8 @@ export default {
     publicRepliesHint: "Optional. Posted under the comment after the direct message. With several, one is picked at random. {username} puts in the person's username.",
     publicItem: "Reply {n}",
     publicAdd: "Add another reply",
+    mentionReplies: "Public reply (when a private one is not allowed)",
+    mentionRepliesHint: "Optional. Instagram only allows a direct message for a mention on your own posts. When the mention is on another account's post, this reply is posted under the comment. {username} puts in the person's username.",
     overLimit: {
       legend: "Over the hourly limit",
       toggle: "Ask in a public reply for a direct message",
@@ -695,6 +699,7 @@ export default {
       keywords: "Enter at least one keyword with letters or numbers.",
       dm: "Write the direct message.",
       dmLong: "The message is longer than 1000 characters. {username} counts as 31.",
+      replyLong: "The reply is longer than 1000 characters. {username} counts as 31.",
       cooldown: "Days to wait must be 0 or more.",
       trigger: "Pick what sets it off.",
       posts: "Pick at least one post, or choose “Every post”.",
@@ -923,7 +928,9 @@ export default {
     test: "Test",
     // In the comment's column, for a row set off by something else: its text is in the inbox, not here.
     // Why a mention was left unanswered.
-    notes: { nothing_to_answer: "Mention in a post: there is no comment to answer.", comment_unreadable: "Mention in a comment Instagram does not let this account read: there is no telling who to answer." },
+    notes: { nothing_to_answer: "Mention in a post: there is no comment to answer.", comment_unreadable: "Mention in a comment Instagram does not let this account read: there is no telling who to answer.", private_reply_not_allowed: "Instagram allows no private reply to a mention on another account's post, and the automation has no public reply." },
+    // A mention answered in public because Instagram allowed no private reply.
+    publicReply: "Public reply under the comment: Instagram allows no private reply to a mention on another account's post.",
     fromTrigger: { live_comment: "On a live video", mention: "Mention", dm: "Direct message (its text is in the inbox)", story_reply: "Reply to a story (its text is in the inbox)", story_mention: "Mention in a story" },
   },
   status: {
@@ -944,7 +951,14 @@ export default {
     textHint: "A mention has no words: leave it empty.",
     trigger: "What happens",
     triggers: { comment: "A comment", live_comment: "A comment on a live video", dm: "A direct message", story_reply: "A reply to a story", story_mention: "A mention in a story", mention: "A mention in a post or comment" },
-    mentionNote: "Here the mention is in a comment and gets a private reply. In a post's caption there would be nothing to answer.",
+    mentionNote: "Here the mention is in a comment on your post and gets a private reply. In a post's caption there would be nothing to answer.",
+    mentionWhere: "Where the mention is",
+    mentionOwn: "In a comment on your post",
+    mentionOther: "In a comment on another account's post",
+    mentionOtherNote: "Instagram allows no private reply to a mention on another account's post. It is answered in public, under the comment.",
+    mentionNoReply: "It would stay unanswered: the automation has no public reply.",
+    wouldMentionReply: "This reply would be posted under the comment",
+    wouldMentionReplyOne: "One of these replies would be posted under the comment",
     liveNote: "It goes as a private reply to the comment. Instagram only allows it while the live video lasts.",
     first: "It is the person's first message to the account",
     messageNote: "It goes as an ordinary direct message, inside the 24 hours after the person's message.",
@@ -1578,6 +1592,7 @@ export default {
     window: "The time to reply to that person has passed.",
     not_found: "The comment or message no longer exists.",
     unavailable: "That person cannot get messages right now.",
+    private_reply_refused: "Instagram allows no private reply to a mention on another account's post.",
   },
   time: { never: "never" },
 };

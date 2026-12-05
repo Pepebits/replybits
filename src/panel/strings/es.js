@@ -515,7 +515,7 @@ export default {
       dm: "Alguien escribe a la cuenta un mensaje privado con una palabra clave. No salta mientras estés respondiendo a esa persona a mano.",
       story_reply: "Alguien responde a una de tus historias, con una palabra clave o con lo que sea.",
       story_mention: "Alguien menciona la cuenta en su historia. No hay palabras que buscar.",
-      mention: "Otra cuenta te menciona en una publicación o en un comentario, no en una historia. Si es en un comentario, le respondes por privado. Si es en el texto de una publicación, no hay nada que responder y solo queda en el registro.",
+      mention: "Otra cuenta te menciona en una publicación o en un comentario, no en una historia. Si es en un comentario de tu publicación, le respondes por privado. Si es en la publicación de otra cuenta, en público debajo del comentario. Si es en el texto de una publicación, no hay nada que responder y solo queda en el registro.",
     },
     // La vista previa al lado del formulario.
     preview: {
@@ -529,6 +529,8 @@ export default {
       mentionText: "Mirad esto {account}",
       storyMention: "(su historia, con tu cuenta mencionada)",
       dmWhere: "Por privado",
+      mentionDmWhere: "Si es en tu publicación, por privado",
+      mentionReplyWhere: "Si es en la publicación de otra cuenta, debajo del comentario",
       noMessage: "Aquí sale tu mensaje.",
       messageLater: "El mensaje lo escribes en el paso siguiente.",
     },
@@ -538,7 +540,7 @@ export default {
       dm: "En un mensaje privado no hay comentario al que responder en público ni publicación que elegir.",
       story_reply: "En una historia no hay comentario al que responder en público.",
       story_mention: "En una mención en una historia no hay palabras que buscar ni comentario al que responder en público.",
-      mention: "En una mención no hay palabras que buscar ni respuesta pública. Si está en un comentario, se responde por privado.",
+      mention: "En una mención no hay palabras que buscar. La respuesta pública solo sale cuando Instagram no deja responder por privado.",
     },
     firstOnly: "Solo si la persona nunca había escrito antes",
     firstOnlyHint: "Una bienvenida: solo responde al primer mensaje privado que alguien manda a la cuenta.",
@@ -583,6 +585,8 @@ export default {
     publicRepliesHint: "Opcional. Se publica debajo del comentario después del mensaje privado. Si pones varias, se elige una al azar. {username} pone el usuario de la persona.",
     publicItem: "Respuesta {n}",
     publicAdd: "Añadir otra respuesta",
+    mentionReplies: "Respuesta pública (cuando no se puede responder por privado)",
+    mentionRepliesHint: "Opcional. Instagram solo deja mandar un mensaje privado por una mención en tus publicaciones. Si la mención está en la publicación de otra cuenta, se publica esta respuesta debajo del comentario. {username} pone el usuario de la persona.",
     overLimit: {
       legend: "Si se pasa del límite por hora",
       toggle: "Pedir por respuesta pública que escriban por privado",
@@ -695,6 +699,7 @@ export default {
       keywords: "Pon al menos una palabra clave con letras o números.",
       dm: "Escribe el mensaje privado.",
       dmLong: "El mensaje pasa de 1000 caracteres. {username} cuenta como 31.",
+      replyLong: "La respuesta pasa de 1000 caracteres. {username} cuenta como 31.",
       cooldown: "Los días de espera tienen que ser 0 o más.",
       trigger: "Elige qué la activa.",
       posts: "Elige al menos una publicación o marca «Todas las publicaciones».",
@@ -923,7 +928,9 @@ export default {
     test: "Prueba",
     // En la columna del comentario, para una fila que activó otra cosa: su texto está en la bandeja, no aquí.
     // Por qué una mención se quedó sin respuesta.
-    notes: { nothing_to_answer: "Mención en una publicación: no hay comentario al que responder.", comment_unreadable: "Mención en un comentario que Instagram no deja leer: no se sabe a quién responder." },
+    notes: { nothing_to_answer: "Mención en una publicación: no hay comentario al que responder.", comment_unreadable: "Mención en un comentario que Instagram no deja leer: no se sabe a quién responder.", private_reply_not_allowed: "Instagram no deja responder por privado a una mención en la publicación de otra cuenta, y la automatización no tiene respuesta pública." },
+    // Una mención respondida en público porque Instagram no dejaba hacerlo por privado.
+    publicReply: "Respuesta pública debajo del comentario: Instagram no deja responder por privado a una mención en la publicación de otra cuenta.",
     fromTrigger: { live_comment: "En un directo", mention: "Mención", dm: "Mensaje privado (el texto está en la bandeja)", story_reply: "Respuesta a una historia (el texto está en la bandeja)", story_mention: "Mención en una historia" },
   },
   status: {
@@ -943,7 +950,14 @@ export default {
     textHint: "Una mención no tiene palabras: déjalo vacío.",
     trigger: "Qué pasa",
     triggers: { comment: "Un comentario", live_comment: "Un comentario en un directo", dm: "Un mensaje privado", story_reply: "Una respuesta a una historia", story_mention: "Una mención en una historia", mention: "Una mención en un post o comentario" },
-    mentionNote: "Aquí la mención está en un comentario y se responde por privado. Si estuviera en el texto de una publicación, no habría nada que responder.",
+    mentionNote: "Aquí la mención está en un comentario de tu publicación y se responde por privado. Si estuviera en el texto de una publicación, no habría nada que responder.",
+    mentionWhere: "Dónde está la mención",
+    mentionOwn: "En un comentario de tu publicación",
+    mentionOther: "En un comentario de la publicación de otra cuenta",
+    mentionOtherNote: "Instagram no deja responder por privado a una mención en la publicación de otra cuenta. Se responde en público, debajo del comentario.",
+    mentionNoReply: "Se quedaría sin responder: la automatización no tiene respuesta pública.",
+    wouldMentionReply: "Se publicaría esta respuesta debajo del comentario",
+    wouldMentionReplyOne: "Se publicaría una de estas respuestas debajo del comentario",
     liveNote: "Sale como respuesta privada al comentario. Instagram solo la deja enviar mientras dura el directo.",
     first: "Es el primer mensaje de la persona a la cuenta",
     messageNote: "Sale como un mensaje privado normal, dentro de las 24 horas siguientes al mensaje de la persona.",
@@ -1578,6 +1592,7 @@ export default {
     window: "Ha pasado el plazo para responder a esa persona.",
     not_found: "El comentario o el mensaje ya no existe.",
     unavailable: "Esa persona no puede recibir mensajes ahora.",
+    private_reply_refused: "Instagram no deja responder por privado a una mención en la publicación de otra cuenta.",
   },
   time: { never: "nunca" },
 };
