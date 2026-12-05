@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-05
+
+### Added
+- **Mentions on other accounts' posts get a public reply.** Instagram only allows a private reply to a comment on the
+  account's own posts, and refuses it for a mention in a comment on another account's post ("El comentario no es
+  válido para una respuesta privada"). The private reply is still tried first. When Meta refuses it with that error,
+  the automation's public reply goes under the comment through the mentions endpoint (`POST /<account id>/mentions`)
+  and the mention counts as sent. The private reply is never tried again for it, a public reply Meta took is never
+  posted again, and one with no answer from Meta is kept as "may have been sent".
+- A mention automation has a field **Respuesta pública (cuando no se puede responder por privado)**, with weighted
+  variants and `{username}`, as a comment's public replies. The rules file takes it as `public_reply` (or
+  `public_variants`), the preview shows both cases and the simulator asks where the mention is.
+- The notification carries `public_reply` (`true` for such a reply), and Telegram says so.
+
+### Changed
+- Meta's refusal reads as a plain cause in the log: "Instagram no deja responder por privado a una mención en la
+  publicación de otra cuenta". A mention answered in public says so in its row, and one whose automation has no public
+  reply stays unanswered with that note, not as a failure.
+- A mention answered in public does not count against the hourly budget of private messages.
+
+### Upgrade
+- The database goes to schema 4 (two columns for comments). On the first start a copy is kept next to it, as in
+  1.5.0.
+- To answer mentions on other accounts' posts, give the mention automation a public reply. No new permission: it uses
+  the comment permission the login already asks for.
+
 ## [1.7.1] - 2026-12-05
 
 ### Fixed
@@ -485,6 +511,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.8.0]: https://github.com/Pepebits/replybits/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/Pepebits/replybits/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Pepebits/replybits/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Pepebits/replybits/compare/v1.5.0...v1.6.0
