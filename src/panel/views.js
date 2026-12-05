@@ -136,6 +136,9 @@ function page({ title, subtitle = null, body, before = "", actions = "", nav = n
 <meta name="robots" content="noindex, nofollow">
 <title>${error ? `${t.errorPrefix} ` : ""}${subtitle ? `${subtitle} · ` : ""}${title} · ${t.brand}</title>
 <link rel="icon" href="${BASE}/assets/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="${BASE}/assets/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="ReplyBits">
+<meta name="theme-color" content="#1c1b1b">
 <link rel="manifest" href="${BASE}/manifest.webmanifest">
 <link rel="preload" href="${BASE}/assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${BASE}/assets/panel.css?v=${V}">

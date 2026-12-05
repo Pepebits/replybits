@@ -201,6 +201,10 @@ const ASSETS = {
   // The automation canvas: loaded only on its own page.
   "flow-editor.js": "text/javascript; charset=utf-8",
   "icon.svg": "image/svg+xml",
+  // Home screen icons: iPhone and iPad take only a PNG (apple-touch-icon), and the manifest offers 192 and 512 px.
+  "apple-touch-icon.png": "image/png",
+  "icon-192.png": "image/png",
+  "icon-512.png": "image/png",
   "fonts/inter.woff2": "font/woff2",
   "fonts/hanken-grotesk-600.woff2": "font/woff2",
   "fonts/hanken-grotesk-700.woff2": "font/woff2",
@@ -219,7 +223,20 @@ const SW_HEADERS = {
   "Cross-Origin-Resource-Policy": "same-origin",
 };
 // What a phone needs to add the panel to its home screen (and, on iPhone and iPad, to get notifications at all).
-const MANIFEST = JSON.stringify({ name: "ReplyBits", short_name: "ReplyBits", start_url: `${BASE}`, scope: `${BASE}/`, display: "standalone", background_color: "#ffffff", theme_color: "#111111", icons: [{ src: `${BASE}/assets/icon.svg`, sizes: "any", type: "image/svg+xml" }] });
+const MANIFEST = JSON.stringify({
+  name: "ReplyBits",
+  short_name: "ReplyBits",
+  start_url: `${BASE}`,
+  scope: `${BASE}/`,
+  display: "standalone",
+  background_color: "#1c1b1b",
+  theme_color: "#1c1b1b",
+  icons: [
+    { src: `${BASE}/assets/icon-192.png`, sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: `${BASE}/assets/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any maskable" },
+    { src: `${BASE}/assets/icon.svg`, sizes: "any", type: "image/svg+xml" },
+  ],
+});
 
 // Sent with every panel page. No inline script or style, nothing from other origins, never inside a frame.
 const SECURITY = {
