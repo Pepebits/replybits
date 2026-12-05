@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-05
+
+### Added
+- **Replies from the Instagram app reach the inbox.** Meta does not offer `message_echoes` to apps on Instagram login
+  or Unified login, so what the owner types in the app never came by webhook. A sync now reads the conversations Meta
+  changed lately (Conversations API) every 5 minutes and stores what the account sent that is not here yet, labelled
+  "Desde la app de Instagram", with its real time. A message the webhook missed is stored too, without setting off an
+  automation or a browser notification. It only reads and never sends, so it also runs in dry run.
+- A reply from the app counts as answered by hand from its real time: it stops the person's runs started before it,
+  keeps direct message automations quiet for 24 hours and marks what the person wrote up to then as read.
+- **Respuestas desde la app de Instagram** under Ajustes → General: on or off, and the interval (2 to 60 minutes).
+  `APP_SYNC` and `APP_SYNC_MINUTES` set where they start.
+- Cuentas: a "Mensajes de la app" column with the last sync, why the last one failed, and **Sincronizar ahora**
+  (administrators).
+- An alert, for administrators, when the sync fails three times in a row or Meta refuses its permission or token, with
+  the cause in plain words. It resolves itself on the next sync that works.
+
+### Changed
+- Nothing is stored twice: a message is matched by Meta's id, whether it was sent from here, by an automation or came
+  as an echo. A reply sent from here whose id was never kept is matched by its text and time, and one kept as "may have
+  been sent" that Meta shows is marked sent (never sent again).
+- The webhook check in Ajustes no longer says that without `message_echoes` the app's messages stay out of the inbox.
+
+### Upgrade
+- The database goes to schema 3 (five columns for accounts, one for messages). On the first start a copy is kept next
+  to it, as in 1.5.0.
+- No change in Meta: the sync uses `instagram_business_manage_messages` (or `instagram_manage_messages`), which the
+  inbox already needs. Each read makes a few calls per account, inside Meta's 2 calls a second for this API.
+- Meta gives only the 20 most recent messages of a conversation, and a reply shows up to the interval late. The first
+  read of each account looks back one day.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
@@ -446,6 +477,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.7.0]: https://github.com/Pepebits/replybits/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Pepebits/replybits/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Pepebits/replybits/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Pepebits/replybits/compare/v1.3.0...v1.4.0
