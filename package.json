@@ -1,6 +1,6 @@
 {
   "name": "replybits",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "Instagram comment with a keyword -> one private message with a link, through the official API",
   "private": true,
   "type": "module",
