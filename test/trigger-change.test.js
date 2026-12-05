@@ -6,7 +6,7 @@ import { TRIGGERS, canHave, parseRules } from "../src/rules.js";
 import { panel } from "./panel-helper.js";
 
 // Everything a form could send, whatever its trigger.
-const EVERYTHING = { keywords: "demo", plurals: "1", first_only: "1", any_reply: "1", media_mode: "these", media_other: "123", public_reply: "Te escribo", over_limit: "1", over_limit_reply: "Escríbenos", once_per_post: "1", dm_text: "Hola", enabled: "1" };
+const EVERYTHING = { keywords: "demo", plurals: "1", first_only: "1", any_reply: "1", media_mode: "these", media_other: "123", public_reply: "Te escribo", mention_reply: "Te escribo en público", over_limit: "1", over_limit_reply: "Escríbenos", once_per_post: "1", dm_text: "Hola", enabled: "1" };
 
 test("trigger change: the server keeps only what each trigger can have, whatever the form sends", async (t) => {
   const p = await panel(t);

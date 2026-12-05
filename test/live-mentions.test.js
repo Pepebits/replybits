@@ -45,7 +45,7 @@ test("mentions: a post's mention has the post only, a comment's the comment too;
   assert.deepEqual(parseMentions({ object: "instagram", entry: [{ id: ACCOUNT, changes: [{ field: "comments", value: { comment_id: COMMENT, media_id: MEDIA } }] }] }), []);
 });
 
-test("rules file: live_comment and mention are read, a mention has no keywords, neither keeps a post or a public reply, and they round-trip", () => {
+test("rules file: live_comment and mention are read, a mention has no keywords, a live comment keeps no post or public reply, and they round-trip", () => {
   const [live, men] = parseRules(RULES);
   assert.deepEqual([live.trigger, live.keywords, live.mediaIds, live.publicVariants], ["live_comment", ["DEMO"], [], []]);
   assert.deepEqual([men.trigger, men.keywords], ["mention", []]);

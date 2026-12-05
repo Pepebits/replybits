@@ -71,9 +71,9 @@
     const account = input.account || w.yourAccount;
     const keyword = String(input.keyword ?? "").trim();
     const said = trigger === "story_mention" ? w.storyMention : trigger === "mention" ? put(w.mentionText, { account }) : keyword || (trigger === "story_reply" && input.anyReply ? w.anyText : w.noKeyword);
-    const reply = trigger === "comment" && String(input.reply ?? "").trim() ? named(String(input.reply).trim()) : null;
+    const reply = (trigger === "comment" || trigger === "mention") && String(input.reply ?? "").trim() ? named(String(input.reply).trim()) : null;
     const message = String(input.message ?? "").trim() ? named(String(input.message).trim()) : null;
-    return { where: w.where[trigger], who: `@${name}`, said, replyWho: reply ? account : null, reply, dmWhere: w.dmWhere, message: message ?? (input.later ? w.messageLater : w.noMessage), empty: !message, button: message && input.button ? String(input.button) : null };
+    return { where: w.where[trigger], who: `@${name}`, said, replyWhere: reply && trigger === "mention" ? w.mentionReplyWhere : null, replyWho: reply ? account : null, reply, dmWhere: trigger === "mention" ? w.mentionDmWhere : w.dmWhere, message: message ?? (input.later ? w.messageLater : w.noMessage), empty: !message, button: message && input.button ? String(input.button) : null };
   };
   const buildPreview = (doc, m) => {
     const node = (tag, cls, text) => {
@@ -89,6 +89,7 @@
       return box;
     };
     const out = [node("p", "preview-where", m.where), said("preview-in", m.who, m.said)];
+    if (m.replyWhere) out.push(node("p", "preview-where", m.replyWhere));
     if (m.reply) out.push(said("preview-reply", m.replyWho, m.reply));
     out.push(node("p", "preview-where", m.dmWhere));
     const dm = said("preview-out", null, m.message, m.empty ? " bubble-note" : "");
@@ -115,12 +116,14 @@
     const draw = () => {
       const select = form.querySelector('select[name="account_id"]');
       const account = select?.value ? (select.selectedOptions[0]?.textContent ?? "") : data.account;
+      const trigger = form.querySelector('input[name="trigger"]:checked')?.value ?? "comment";
       const input = {
-        trigger: form.querySelector('input[name="trigger"]:checked')?.value ?? "comment",
+        trigger,
         keyword: value('textarea[name="keywords"]').split("\n").map((k) => k.trim()).find(Boolean) ?? "",
         anyReply: Boolean(form.querySelector('input[name="any_reply"]')?.checked),
         message: data.locked ? data.message : firstFilled("dm_text"),
-        reply: firstFilled("public_reply"),
+        // A mention's public reply has its own field.
+        reply: firstFilled(trigger === "mention" ? "mention_reply" : "public_reply"),
         button: data.button,
         account,
         later: data.later,

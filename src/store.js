@@ -10,7 +10,8 @@ import { copyBeforeMigration } from "./backup.js";
 //   1: 1.5.0 (alerts, a token's expiry, remembered sessions)
 //   2: 1.6.0 (an automation's plurals and its once per post)
 //   3: 1.7.0 (messages typed in the Instagram app, brought in by the sync)
-export const SCHEMA_VERSION = 3;
+//   4: 1.8.0 (a mention answered with a public reply)
+export const SCHEMA_VERSION = 4;
 // The copies taken before a migration, next to the database: this many, the newest.
 export const MIGRATION_COPIES = 3;
 
@@ -345,7 +346,11 @@ const ADDED = {
     asked_of: "TEXT",
     // When the queue took it to send, just before calling Meta; cleared with whatever came of it. A queued row still
     // claimed when the service starts may have gone out: it is never sent again (see failClaims).
-    claimed_at: "INTEGER" },
+    claimed_at: "INTEGER",
+    // A mention Instagram does not let this account answer privately (on another account's post): 1 once that is
+    // known, so a retry goes straight to the public reply and the private one is never tried again. reply_id: the
+    // public reply's comment id, as Meta gave it.
+    public_reply: "INTEGER NOT NULL DEFAULT 0", reply_id: "TEXT" },
   // trigger: comment | dm | story_reply | story_mention. first_only (dm): only someone who never wrote before.
   // any_reply (story_reply): any reply, without keywords.
   rules: { dm_variants: "TEXT NOT NULL DEFAULT '[]'", track_clicks: "INTEGER NOT NULL DEFAULT 0", trigger: "TEXT NOT NULL DEFAULT 'comment'", first_only: "INTEGER NOT NULL DEFAULT 0", any_reply: "INTEGER NOT NULL DEFAULT 0",
@@ -1334,11 +1339,12 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // Back to the queue as it was, untried (no token, the token refused).
     unclaimComment: (id) => q(`UPDATE comments SET claimed_at = NULL WHERE comment_id = ?`).run(id),
     claimedComments: () => q(`SELECT comment_id, account_id, rule FROM comments WHERE status = 'queued' AND claimed_at IS NOT NULL`).all(),
-    // Private messages sent since then: private replies and replies typed in the inbox share the hourly budget.
+    // Private messages sent since then: private replies and replies typed in the inbox share the hourly budget. A
+    // mention answered in public is not a private message.
     sentSince: (since, accountId = null) =>
       accountId === null
-        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ?`).get(since).n
-        : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n +
+        ? q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND public_reply = 0 AND sent_at >= ?`).get(since).n + q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ?`).get(since).n
+        : q(`SELECT COUNT(*) AS n FROM comments WHERE status = 'sent' AND public_reply = 0 AND sent_at >= ? AND account_id = ?`).get(since, accountId).n +
           q(`SELECT COUNT(*) AS n FROM messages WHERE (source = 'manual' OR run_id IS NOT NULL) AND status = 'sent' AND sent_at >= ? AND account_id = ?`).get(since, accountId).n,
     // ---------- over the hourly budget ----------
     // The queued comments of one account that came in before `before`, oldest first, of these automations (by name),
@@ -1385,10 +1391,12 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // counted twice.
     // `linked`: the message carried counted links; its person counts as having got one.
     // `flow`: { ruleId, step }, the first message of an automation's steps: its step counts too.
-    markSent: (id, now, { linked = false, flow = null } = {}) =>
+    // `replyId`: a mention answered with a public reply, the new comment's id (null when Meta gave none): kept with it.
+    markSent: (id, now, { linked = false, flow = null, replyId } = {}) =>
       tx(() => {
         const before = q(`SELECT * FROM comments WHERE comment_id = ?`).get(id);
         q(`UPDATE comments SET status = 'sent', sent_at = ?, error = NULL, claimed_at = NULL WHERE comment_id = ?`).run(now, id);
+        if (replyId !== undefined) q(`UPDATE comments SET public_reply = 1, reply_id = ? WHERE comment_id = ?`).run(replyId, id);
         if (before?.status !== "queued" || before.test) return;
         if (flow) {
           bumpStep(now, flow.ruleId, flow.step, "reached");
@@ -1409,6 +1417,8 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
           }
         }
       }),
+    // Instagram refused the private reply to this mention: from now on only the public reply is tried.
+    markPublicOnly: (id) => q(`UPDATE comments SET public_reply = 1 WHERE comment_id = ?`).run(id),
     retryLater: (id, attempts, retryAt, error) => q(`UPDATE comments SET attempts = ?, retry_at = ?, error = ?, claimed_at = NULL WHERE comment_id = ?`).run(attempts, retryAt, error, id),
     // A comment can be answered for 7 days (`before`); a message, a story reply or a mention only inside the person's
     // 24-hour window (`beforeWindow`).

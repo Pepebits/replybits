@@ -624,8 +624,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
         .filter((v) => v.text);
     };
     const badWeight = (list) => list.some((v) => !Number.isInteger(v.weight) || v.weight < 1 || v.weight > MAX_WEIGHT);
-    // What sets it off decides which fields count (canHave): a post and a public reply only under a comment, no words
-    // for a mention. Whatever else comes with the form (from a page without its script, or made up) is dropped here.
+    // What sets it off decides which fields count (canHave): a post only under a comment, a public reply under a
+    // comment or for a mention (its own field: the one for when no private reply is allowed), no words for a mention. Whatever else comes with the form (from a page without its script, or made up) is dropped here.
     const typedTrigger = String(form.get("trigger") ?? "comment");
     const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
     const can = canHave(trigger);
@@ -641,7 +641,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       media_mode: can.posts && MEDIA_MODES.includes(String(form.get("media_mode") ?? "")) ? String(form.get("media_mode")) : "all",
       media_ids: can.posts ? [...new Set([...form.getAll("media_ids"), ...lines(form.get("media_other"))].map((v) => String(v).trim()).filter(Boolean))] : [],
       dm_variants: variants("dm_text", "dm_weight"),
-      public_variants: can.publicReply ? variants("public_reply", "public_weight") : [],
+      public_variants: !can.publicReply ? [] : trigger === "mention" ? variants("mention_reply", "mention_weight") : variants("public_reply", "public_weight"),
       // Over the hourly limit: ask in a public reply for a private message. Comments only.
       over_limit: can.overLimit && form.get("over_limit") === "1",
       over_limit_variants: can.overLimit ? variants("over_limit_reply", "over_weight") : [],
@@ -669,7 +669,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     else if (raw.dm_variants.some((v) => filledLength(v.text) > 1000)) errors.dm = t.rules.err.dmLong;
     if (!locked && badWeight(raw.dm_variants)) errors.dmWeight = t.rules.err.weight;
     if (raw.enabled && notWritten(currentId ?? copyId)) errors.enabled = t.rules.err.unwritten;
-    if (badWeight(raw.public_variants)) errors.publicWeight = t.rules.err.weight;
+    if (badWeight(raw.public_variants)) errors[trigger === "mention" ? "mentionWeight" : "publicWeight"] = t.rules.err.weight;
+    if (trigger === "mention" && raw.public_variants.some((v) => filledLength(v.text) > 1000)) errors.mentionText = t.rules.err.replyLong;
     if (badWeight(raw.over_limit_variants)) errors.overWeight = t.rules.err.weight;
     if (raw.over_limit_variants.some((v) => filledLength(v.text) > 1000)) errors.overText = t.rules.err.dmLong;
     if (!raw.once_per_post && (!Number.isFinite(raw.cooldown_days) || raw.cooldown_days < 0)) errors.cooldown = t.rules.err.cooldown;
@@ -1418,7 +1419,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/simulator" && form) {
       const typedTrigger = String(form.get("trigger") ?? "comment");
       const trigger = TRIGGERS.includes(typedTrigger) ? typedTrigger : "comment";
-      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: NO_KEYWORDS.includes(trigger) ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim(), username: String(form.get("username") ?? "").trim().replace(/^@/, "").slice(0, 30) };
+      const input = { trigger, first: trigger === "dm" && form.get("first") === "1", text: NO_KEYWORDS.includes(trigger) ? "" : String(form.get("text") ?? "").replace(/\r\n?/g, "\n"), account: String(form.get("account") ?? ""), media: trigger === "comment" ? String(form.get("media") ?? "").trim() : "", user: String(form.get("user") ?? "").trim(), username: String(form.get("username") ?? "").trim().replace(/^@/, "").slice(0, 30), where: trigger === "mention" && form.get("where") === "other" ? "other" : "own" };
       // {username} as it would be filled: the name typed, or an example.
       const named = (text) => fillUsername(text, USERNAME_OK.test(input.username) ? input.username : t.simulator.sampleUsername);
       // Nothing is stored: decide() only reads.
