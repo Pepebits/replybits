@@ -279,7 +279,16 @@ test("push: the service worker and the manifest, with their headers and scope, a
   const m = await manifest.json();
   assert.equal(m.scope, "/panel/");
   assert.equal(m.display, "standalone");
+  // The home screen icon is the real logo as a PNG: iPhone and iPad take nothing else, and Android wants 192 and 512.
+  assert.deepEqual(m.icons.filter((i) => i.type === "image/png").map((i) => i.sizes), ["192x192", "512x512"]);
+  for (const name of ["apple-touch-icon.png", "icon-192.png", "icon-512.png"]) {
+    const icon = await fetch(`${p.base}/panel/assets/${name}`);
+    assert.equal(icon.status, 200, name);
+    assert.equal(icon.headers.get("content-type"), "image/png");
+    assert.deepEqual([...new Uint8Array(await icon.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47], `${name} is a PNG`);
+  }
   const page = await p.request("/panel/account");
+  assert.match(page.text, /<link rel="apple-touch-icon" href="\/panel\/assets\/apple-touch-icon.png">/);
   const csp = page.headers.get("content-security-policy");
   assert.match(csp, /worker-src 'self'/);
   assert.match(csp, /manifest-src 'self'/);

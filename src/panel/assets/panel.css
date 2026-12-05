@@ -339,6 +339,11 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
   h1 { font-size: 1.5rem; }
 }
 
+/* Opened from the home screen, the page starts right under the phone's status bar: the menu keeps some room above it. */
+@media (display-mode: standalone) and (max-width: 900px) {
+  .side { padding-top: max(24px, calc(env(safe-area-inset-top, 0px) + 12px)); }
+}
+
 /* ---------- segmented controls ---------- */
 /* One control of segments for every choice of a few views: the inbox's filters, the period of the figures, the tabs
    of Ajustes, the automations' list and order. Links underneath (aria-current), so they work without the page's
@@ -1122,7 +1127,8 @@ input:user-invalid, select:user-invalid, textarea:user-invalid, [aria-invalid="t
 /* A checkbox is inside its label: the whole row, 44 px high, is the target. */
 .check { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; padding-inline-end: 12px; cursor: pointer; font-weight: 500; }
 .check input { width: 22px; height: 22px; margin: 0; flex: none; cursor: pointer; }
-.check + .hint { margin-top: -14px; }
+/* The hint under a checkbox lines up with its words, a little below them. */
+.check + .hint { margin-top: -6px; padding-inline-start: 34px; }
 input[type="file"] { max-width: 100%; min-height: 44px; }
 input[type="file"]::file-selector-button { font: 600 0.875rem/1.2 var(--font-body); min-height: 44px; padding: 8px 14px; margin-right: 12px; border: 1px solid var(--field); border-radius: var(--radius); background: var(--card); color: var(--text); cursor: pointer; }
 input[type="file"]::file-selector-button:hover { background: var(--hover); }

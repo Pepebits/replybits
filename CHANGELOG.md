@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-05
+
+### Fixed
+- **The home screen icon is the real logo.** Added to an iPhone's home screen the panel showed a plain "R", because
+  iPhone and iPad only take a PNG icon. The panel now offers `apple-touch-icon.png` (180 px) and 192 and 512 px PNG
+  icons in its manifest, drawn from the same logo by `scripts/make-icons.js`.
+- Opened from the home screen on a phone, the menu keeps some room under the status bar.
+- The hint under a checkbox, such as the one about notification previews, sits a little below its words and lines up
+  with them instead of touching the box.
+
 ## [1.8.0] - 2026-12-05
 
 ### Added
@@ -511,6 +521,7 @@ All notable changes to this project are documented here. The format follows
 - Optional error reporting to GlitchTip or Sentry.
 - Docker image for amd64 and arm64: non-root, read-only root filesystem, health check.
 
+[1.8.1]: https://github.com/Pepebits/replybits/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/Pepebits/replybits/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/Pepebits/replybits/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Pepebits/replybits/compare/v1.6.0...v1.7.0
