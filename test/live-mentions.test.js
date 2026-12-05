@@ -132,6 +132,36 @@ test("mentions: in a comment, its author is read from Instagram and answered pri
   assert.ok(app.logs().some((l) => l.event === "comment" && l.trigger === "mention" && l.reason === "nothing_to_answer"));
 });
 
+test("mentions: a comment on another account's post is read as the account's mentioned comment and answered", async () => {
+  // As in production: reading the comment by its id is refused ("does not exist"), mentioned_comment gives its author.
+  const fetch = stubFetch();
+  const asked = [];
+  const wrapped = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("mentioned_comment")) {
+      asked.push(u);
+      return new Response(JSON.stringify({ id: ACCOUNT, mentioned_comment: { id: COMMENT, text: "mirad @shop", timestamp: "2026-12-05T01:03:00+0000", from: { id: PERSON, username: "ana" }, username: "ana", media: { id: MEDIA } } }), { status: 200 });
+    }
+    if (u.includes(`/${COMMENT}?`)) return new Response(JSON.stringify({ error: { code: 100, message: "Unsupported get request. Object does not exist" } }), { status: 400 });
+    return fetch(url, init);
+  };
+  wrapped.calls = fetch.calls;
+  wrapped.messages = fetch.messages;
+  const app = makeApp({ fetch: wrapped, rules: RULES });
+  app.processor.ingest(mentionIn({ comment_id: COMMENT, media_id: MEDIA }));
+  await app.processor.settled();
+  await settle();
+  await app.processor.tick();
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], new RegExp(`/${ACCOUNT}\\?`));
+  assert.match(decodeURIComponent(asked[0]), new RegExp(`mentioned_comment\\.comment_id\\(${COMMENT}\\)\\{id,text,timestamp,username,from,media\\}`));
+  const sent = fetch.messages();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].body.recipient, { comment_id: COMMENT });
+  const row = app.store.get(`n:${COMMENT}`);
+  assert.deepEqual([row.status, row.user_id, row.username], ["sent", PERSON, "ana"]);
+});
+
 test("mentions: a comment Instagram does not let the account read is left unanswered, and a mention without an automation is only logged", async () => {
   const fetch = stubFetch();
   const wrapped = async (url, init = {}) => (String(url).includes(`/${COMMENT}?`) ? new Response(JSON.stringify({ error: { code: 100, message: "Unsupported get request." } }), { status: 400 }) : fetch(url, init));
