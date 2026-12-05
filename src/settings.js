@@ -11,6 +11,9 @@ export const FIELDS = [
   { key: "hourlyBudget", env: "HOURLY_BUDGET", type: "int", min: 1, max: 750 },
   { key: "personDailyCap", env: "PERSON_DAILY_CAP", type: "int", min: 1, max: 100 },
   { key: "humanAgent", env: "HUMAN_AGENT", type: "bool" },
+  // The sync of messages typed in the Instagram app (appsync.js): on or off, and every how many minutes.
+  { key: "appSync", env: "APP_SYNC", type: "bool" },
+  { key: "appSyncMinutes", env: "APP_SYNC_MINUTES", type: "int", min: 2, max: 60 },
   { key: "overLimitMinutes", env: "OVER_LIMIT_MINUTES", type: "int", min: 5, max: 1440 },
   { key: "publicReplyBudget", env: "PUBLIC_REPLY_BUDGET", type: "int", min: 1, max: 200 },
   { key: "retentionDays", env: "LOG_RETENTION_DAYS", type: "int", min: 1, max: 3650 },

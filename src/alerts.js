@@ -19,6 +19,7 @@ export const ALERT_KINDS = {
   queue_stuck: { audience: "all", account: false, href: "/log" },
   webhook_silent: { audience: "all", account: false, href: "/settings/apps" },
   token_refresh_failed: { audience: "admin", account: true, href: "/accounts" },
+  app_sync_failing: { audience: "admin", account: true, href: "/accounts" },
   token_expiring: { audience: "admin", account: true, href: "/accounts" },
   notify_failing: { audience: "admin", account: false, href: "/settings/notifications" },
   push_failing: { audience: "admin", account: false, href: "/account#notifications" },
@@ -63,7 +64,9 @@ export function createAlerts({ store, config, log, now = Date.now, accounts, get
   function words(row, lang = config.language) {
     const w = strings(lang).alerts;
     const k = w.kinds[row.kind] ?? { title: row.kind, fix: "" };
-    const vars = { account: nameOf(row.account_id), detail: row.detail ?? "", minutes: String(queueMinutes()), hours: String(webhookHours()), when: row.detail ?? "" };
+    // The sync's cause is a word, explained in the alert's language.
+    const detail = row.kind === "app_sync_failing" && Object.hasOwn(w.syncCauses ?? {}, row.detail ?? "") ? w.syncCauses[row.detail] : (row.detail ?? "");
+    const vars = { account: nameOf(row.account_id), detail, minutes: String(queueMinutes()), hours: String(webhookHours()), when: row.detail ?? "" };
     return { title: fill(k.title, vars), fix: fill(k.fix, vars) };
   }
 

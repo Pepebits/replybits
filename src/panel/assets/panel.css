@@ -464,6 +464,8 @@ body:has(.inbox) { --column: 108rem; --gutter: max(var(--pad), calc((100% - var(
 .facts-stack { grid-template-columns: 1fr; }
 .field-list { margin: 4px 0 12px; padding-inline-start: 1.25rem; }
 .inline-form { margin-top: 8px; }
+/* Cuentas: the sync of the app's messages, under the account's subscription. */
+.sync-title { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .fields-more summary { min-block-size: 44px; display: flex; align-items: center; cursor: pointer; }
 /* The owner's alerts: a compact banner on every page, and the list in Resumen. */
 .alert-banner { display: grid; gap: 4px; }

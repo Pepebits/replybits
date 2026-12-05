@@ -11,9 +11,9 @@ import { copyBeforeMigration } from "../src/backup.js";
 // Databases as earlier releases wrote them, made by those releases' own code (scripts/migration-fixture.js). Each one
 // must open with this release: the same data, every secret still readable, the schema brought up to date, and a copy
 // of the file as it was left next to it.
-const FIXTURES = ["1.0.0", "1.1.2", "1.2.0", "1.3.0", "1.4.0", "1.5.0"];
+const FIXTURES = ["1.0.0", "1.1.2", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"];
 // The schema each release left in PRAGMA user_version: 0 before 1.5.0.
-const SCHEMA_OF = { "1.5.0": 1 };
+const SCHEMA_OF = { "1.5.0": 1, "1.6.0": 2 };
 const KEY = "fixture-secret-key-0123456789abcdef0123456789";
 const ACCOUNT = "17841400000000099";
 // Nothing from the environment replaces what the file has.
@@ -59,6 +59,13 @@ for (const release of FIXTURES) {
       assert.deepEqual([guia.plurals, guia.once_per_post, guia.cooldown_days], [false, false, 30]);
       app.store.updateRule(guia.id, { name: "guia", trigger: "live_comment", keywords: ["GUIA"], plurals: true, oncePerPost: true, dmVariants: [{ text: "x", weight: 1 }], enabled: true }, Date.UTC(2026, 11, 4));
       assert.deepEqual([app.store.ruleByName("guia").plurals, app.store.ruleByName("guia").once_per_post, app.store.ruleByName("guia").trigger], [true, true, "live_comment"]);
+      // 1.7.0: the sync's columns start empty, and a synced message is stored with its mark.
+      const acc = app.accounts.get(ACCOUNT);
+      assert.deepEqual([acc.sync_at, acc.sync_since, acc.sync_failures, acc.sync_error], [null, null, 0, null]);
+      app.store.setSyncResult(ACCOUNT, { at: Date.UTC(2026, 11, 5), ok: true, since: Date.UTC(2026, 11, 5) });
+      assert.equal(app.accounts.get(ACCOUNT).sync_at, Date.UTC(2026, 11, 5));
+      const synced = app.store.addMessage({ accountId: ACCOUNT, userId: "6000000000000002", mid: "fixture-sync-1", direction: "out", kind: "text", text: "hola", at: Date.UTC(2026, 11, 5), source: "instagram", status: "sent", syncedAt: Date.UTC(2026, 11, 5) });
+      assert.equal(app.store.message(synced).synced_at, Date.UTC(2026, 11, 5));
     } finally {
       app.store.close();
     }

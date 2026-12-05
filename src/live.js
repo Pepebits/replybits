@@ -161,7 +161,8 @@ export function createLive({ store, log = () => {}, alive = () => true, onIncomi
       const rows = store.messageIdsAfter(before.latest, MAX_EVENTS + 1);
       for (const r of rows.slice(0, MAX_EVENTS)) events.push(["message", { id: r.id, conversation: r.contact_id }]);
       if (rows.length > MAX_EVENTS) events.push(["state", null]);
-      incoming = rows.filter((r) => r.direction === "in" && !r.test && !r.simulated && r.kind !== "deleted");
+      // A message the sync brought in late is in the inbox, never a browser notification.
+      incoming = rows.filter((r) => r.direction === "in" && !r.test && !r.simulated && !r.synced_at && r.kind !== "deleted");
     }
     if (now.changed > before.changed) {
       const rows = store.messageIdsChanged(before.changed, MAX_EVENTS + 1);

@@ -20,6 +20,7 @@ import { createMediaList } from "./media.js";
 import { createLive } from "./live.js";
 import { createPush } from "./push.js";
 import { createAlerts } from "./alerts.js";
+import { createAppSync } from "./appsync.js";
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -98,9 +99,14 @@ export function createApp({ config, fetch = globalThis.fetch, now = Date.now, ra
   // Browser notifications for the panel's users, set off by the same checks.
   push = createPush({ store, config, log, now, watching: live.watching, onResult: alerts.pushResult, ...(pushPost ? { post: pushPost } : {}), ...(resolve ? { resolve } : {}) });
   live.setIncoming(push.notify);
+  // Messages typed in the Instagram app, read back every few minutes. It only reads.
+  const appSync = createAppSync({ store, accounts, meta, config, log, alerts, now, sleep, heldUntil: (id) => processor.heldUntil(id), onChange: () => {
+    live.poke();
+    setImmediate(() => inbox.fillUsernames().catch((err) => log("username_failed", { level: "warn", error: String(err.message ?? err) })));
+  } });
   const media = createMediaList({ accounts, meta, log, now });
   const connector = createConnector({ config, store, meta, accounts, apps, box, log, now, subscribe: inbox.subscribe });
-  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune, live, push, alerts, meta });
+  const panel = createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, notifier, inbox, testCodes, media, box, keySource: master.source, log, now, prune, live, push, alerts, meta, appSync });
   const server = createServer({ config, processor, inbox, live, store, accounts, apps, connector, panel, log, getRules, now, alerts, version: VERSION });
-  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, live, push, alerts, getRules, prune, version: VERSION };
+  return { config, log, store, box, settings, reporter, meta, apps, accounts, tokens, notifier, processor, inbox, testCodes, connector, panel, server, live, push, alerts, appSync, getRules, prune, version: VERSION };
 }

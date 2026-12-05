@@ -30,6 +30,10 @@ export function loadConfig(env = process.env) {
     // unless set to false: it needs Meta's approval of the Human Agent feature, and it turns itself off when Meta
     // refuses it.
     humanAgent: str(env.HUMAN_AGENT) === "" ? true : bool(env.HUMAN_AGENT),
+    // Messages typed in the Instagram app, read back every this many minutes (2 to 60). On unless set to false. Then
+    // changed under Settings.
+    appSync: str(env.APP_SYNC) === "" ? true : bool(env.APP_SYNC),
+    appSyncMinutes: int(env.APP_SYNC_MINUTES, 5),
     // Over the hourly budget: after this many minutes in the queue, a comment of an automation that allows it gets a
     // public reply asking the person to write the keyword by private message.
     overLimitMinutes: int(env.OVER_LIMIT_MINUTES, 30),
@@ -90,6 +94,8 @@ export function loadConfig(env = process.env) {
     hourlyBudget: str(env.HOURLY_BUDGET),
     personDailyCap: str(env.PERSON_DAILY_CAP),
     humanAgent: str(env.HUMAN_AGENT),
+    appSync: str(env.APP_SYNC),
+    appSyncMinutes: str(env.APP_SYNC_MINUTES),
     overLimitMinutes: str(env.OVER_LIMIT_MINUTES),
     publicReplyBudget: str(env.PUBLIC_REPLY_BUDGET),
     retentionDays: str(env.LOG_RETENTION_DAYS),

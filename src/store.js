@@ -9,7 +9,8 @@ import { copyBeforeMigration } from "./backup.js";
 // set it. Raised by one with every release that changes a table, so a release can tell a file written by a newer one.
 //   1: 1.5.0 (alerts, a token's expiry, remembered sessions)
 //   2: 1.6.0 (an automation's plurals and its once per post)
-export const SCHEMA_VERSION = 2;
+//   3: 1.7.0 (messages typed in the Instagram app, brought in by the sync)
+export const SCHEMA_VERSION = 3;
 // The copies taken before a migration, next to the database: this many, the newest.
 export const MIGRATION_COPIES = 3;
 
@@ -366,7 +367,11 @@ const ADDED = {
   // The webhook fields the account was last subscribed to, and why the last try failed.
   // token_expires_at: when the token stops working, when known (Instagram login tokens: 60 days from when they were
   // issued or renewed).
-  accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER", token_expires_at: "INTEGER" },
+  accounts: { app_id: "INTEGER", subscribed_fields: "TEXT", subscribe_error: "TEXT", subscribed_at: "INTEGER", token_expires_at: "INTEGER",
+    // The sync of messages typed in the Instagram app (appsync.js): when it last worked, when it last tried, why it
+    // last failed (a cause word, see SYNC_CAUSES), how many runs in a row failed, and the newest conversation change
+    // it has read (Meta's updated_time), where the next run stops paging.
+    sync_at: "INTEGER", sync_tried_at: "INTEGER", sync_error: "TEXT", sync_failures: "INTEGER NOT NULL DEFAULT 0", sync_since: "INTEGER" },
   // test: 1 for a message of a test run, or the code that asked for it: never counted.
   // run_id: a message sent by a step of a run after its first one.
   // rev: moves on with every change, so a change made over a run read before another one is refused (a tap that came
@@ -380,7 +385,10 @@ const ADDED = {
     // changed_at: the last reaction, edit or unsend, for the page's live check.
     reaction: "TEXT", reaction_emoji: "TEXT", edited_at: "INTEGER", changed_at: "INTEGER",
     // A reply typed in the inbox, taken to send (as comments.claimed_at).
-    claimed_at: "INTEGER" },
+    claimed_at: "INTEGER",
+    // When the sync brought it in (appsync.js): a message the webhook never delivered. Such a message never sets off
+    // an automation nor a browser notification.
+    synced_at: "INTEGER" },
   // The hashed person a counted link was made for, as daily_people keeps it.
   links: { person: "TEXT" },
   // Panel users: whose session, whose recovery code, who did it (with the name at the time, kept after a delete).
@@ -824,13 +832,13 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // ---------- inbox ----------
     // One message, stored once: a second delivery of the same Meta id (or our own message coming back as an echo)
     // returns null. Its contact and the day's figures change in the same write. `m`: { accountId, userId, username,
-    // mid, direction, kind, text, at, source, ruleId, rule, sentBy, status, simulated }
+    // mid, direction, kind, text, at, source, ruleId, rule, sentBy, status, simulated, syncedAt }
     addMessage(m) {
       return tx(() => {
         if (m.mid && q(`SELECT 1 FROM messages WHERE account_id = ? AND mid = ?`).get(String(m.accountId), String(m.mid))) return null;
         const c = contactFor(m.accountId, m.userId, m.at, { username: m.username, simulated: m.simulated, test: m.test });
         const id = Number(
-          q(`INSERT INTO messages (contact_id, account_id, mid, direction, kind, text, at, source, rule_id, rule, sent_by, status, retry_at, sent_at, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          q(`INSERT INTO messages (contact_id, account_id, mid, direction, kind, text, at, source, rule_id, rule, sent_by, status, retry_at, sent_at, test, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
             c.id,
             String(m.accountId),
             m.mid ?? null,
@@ -846,13 +854,16 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
             m.status === "queued" ? m.at : null,
             m.status === "sent" ? m.at : null,
             m.test ? 1 : 0,
+            m.syncedAt ?? null,
           ).lastInsertRowid,
         );
         // A test (the code that asks for it, the message it sends) changes the conversation, never a figure.
         const counts = !m.test;
         if (m.direction === "in") {
-          // A new message from the person opens the conversation again.
-          q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_in_at = MAX(COALESCE(last_in_at, 0), ?), unread = unread + 1, closed = 0 WHERE id = ?`).run(m.at, m.at, c.id);
+          // A new message from the person opens the conversation again. One the sync brought in late is unread only
+          // when nothing was sent to the person after it: an answered one was seen in the Instagram app.
+          const unread = m.syncedAt != null && m.at <= Number(c.last_out_at ?? 0) ? 0 : 1;
+          q(`UPDATE contacts SET last_at = MAX(last_at, ?), last_in_at = MAX(COALESCE(last_in_at, 0), ?), unread = unread + ?, closed = 0 WHERE id = ?`).run(m.at, m.at, unread, c.id);
           if (counts) bump(m.at, { account_id: m.accountId }, "dm_in", 1, "inbox");
           if (counts) seen(m.at, { account_id: m.accountId }, m.userId, "inbox");
         } else {
@@ -968,7 +979,7 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     // The messages written after the one with id `after`, as ids, with what the browser notifications need to tell a
     // person's real message from the rest: oldest first, at most `limit`.
     messageIdsAfter: (after, limit = 200) =>
-      q(`SELECT m.id, m.contact_id, m.direction, m.kind, m.test, c.simulated FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE m.id > ? ORDER BY m.id LIMIT ?`).all(Number(after), limit),
+      q(`SELECT m.id, m.contact_id, m.direction, m.kind, m.test, m.synced_at, c.simulated FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE m.id > ? ORDER BY m.id LIMIT ?`).all(Number(after), limit),
     // The messages changed (a reaction, an edit, an unsend) after `since`, as ids only.
     messageIdsChanged: (since, limit = 200) => q(`SELECT id, contact_id FROM messages WHERE changed_at > ? ORDER BY changed_at, id LIMIT ?`).all(Number(since), limit),
     // Whether the menu's number counts this conversation: open, with something unread.
@@ -1167,6 +1178,35 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
       accountId === null ? q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued'`).get().n : q(`SELECT COUNT(*) AS n FROM messages WHERE status = 'queued' AND account_id = ?`).get(String(accountId)).n,
     // The webhook fields an account is subscribed to, or why it could not be.
     setSubscription: (accountId, fields, error, at) => q(`UPDATE accounts SET subscribed_fields = ?, subscribe_error = ?, subscribed_at = ? WHERE id = ?`).run(fields, error, at, String(accountId)),
+
+    // ---------- the sync of messages typed in the Instagram app (appsync.js) ----------
+    hasMessage: (accountId, mid) => Boolean(q(`SELECT 1 FROM messages WHERE account_id = ? AND mid = ?`).get(String(accountId), String(mid))),
+    // A message the sync found that this service sent itself, stored without Meta's id (Meta's answer did not say it, or
+    // the send timed out and was kept as "may have been sent"): the same person, the same text, sent within `windowMs`
+    // of it. That row gets the id, and one kept as "may have been sent" is now sent. True when one did: nothing new is
+    // stored then.
+    adoptSent(accountId, userId, mid, text, at, windowMs) {
+      return tx(() => {
+        const c = q(`SELECT id FROM contacts WHERE account_id = ? AND user_id = ?`).get(String(accountId), String(userId));
+        if (!c || text == null) return false;
+        const rows = q(`SELECT id, text, at, sent_at, status FROM messages WHERE contact_id = ? AND direction = 'out' AND mid IS NULL AND source IN ('manual', 'automation') AND (status = 'sent' OR (status = 'failed' AND error = 'may_have_been_sent')) AND COALESCE(sent_at, at) BETWEEN ? AND ? ORDER BY ABS(COALESCE(sent_at, at) - ?), id`).all(c.id, at - windowMs, at + windowMs, at);
+        const row = rows.find((r) => texts.tryOpen(r.text) === text);
+        if (!row) return false;
+        if (row.status === "failed") q(`UPDATE messages SET mid = ?, status = 'sent', error = NULL, sent_at = ?, changed_at = ? WHERE id = ?`).run(String(mid), at, stamp(), row.id);
+        else q(`UPDATE messages SET mid = ?, changed_at = ? WHERE id = ?`).run(String(mid), stamp(), row.id);
+        return true;
+      });
+    },
+    // A reply from the Instagram app at `at`: whatever the person wrote up to then was seen there. Unread stays when
+    // they wrote again after it.
+    readUpTo: (contactId, at) =>
+      q(`UPDATE contacts SET unread = 0 WHERE id = ? AND unread > 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE contact_id = ? AND direction = 'in' AND at > ?)`).run(Number(contactId), Number(contactId), Number(at)).changes > 0,
+    // What a run of the sync came to for an account. `ok`: it worked (`since` moves on when given); otherwise `error`
+    // (a cause word) and one more failure in a row.
+    setSyncResult(accountId, { at, ok, error = null, since = null }) {
+      if (ok) return q(`UPDATE accounts SET sync_at = ?, sync_tried_at = ?, sync_error = NULL, sync_failures = 0, sync_since = COALESCE(?, sync_since) WHERE id = ?`).run(at, at, since, String(accountId));
+      return q(`UPDATE accounts SET sync_tried_at = ?, sync_error = ?, sync_failures = sync_failures + 1 WHERE id = ?`).run(at, error, String(accountId));
+    },
 
     // ---------- figures (see daily_stats) ----------
     backfillStats,
@@ -1731,10 +1771,12 @@ export function openStore(path, { box = PLAIN, now = Date.now } = {}) {
     },
     // Somebody answered this person by hand: their runs that are going stop. `exceptSending`: not while one of their
     // messages is going out (an echo then is most likely that message).
-    stopRunsOf(contactId, now, { exceptSending = false } = {}) {
+    // `before`: only the runs started up to then (a reply the sync found, at the time it was really sent).
+    stopRunsOf(contactId, now, { exceptSending = false, before = null } = {}) {
       if (exceptSending && q(`SELECT 1 FROM runs r JOIN contacts c ON c.id = ? WHERE r.status = 'sending' AND (r.contact_id = c.id OR (r.contact_id IS NULL AND r.account_id = c.account_id AND r.user_id = c.user_id)) LIMIT 1`).get(Number(contactId))) return 0;
       // A private reply or an automated message still waiting in the queue for this person is going out too.
       if (exceptSending && q(`SELECT 1 FROM comments m JOIN contacts c ON c.id = ? WHERE m.status = 'queued' AND m.account_id = c.account_id AND m.user_id = c.user_id LIMIT 1`).get(Number(contactId))) return 0;
+      if (before != null) return q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ?, rev = rev + 1 WHERE contact_id = ? AND status IN ('active', 'waiting') AND started_at <= ?`).run(now, Number(contactId), Number(before)).changes;
       return q(`UPDATE runs SET status = 'stopped', due_at = NULL, updated_at = ?, rev = rev + 1 WHERE contact_id = ? AND status IN ('active', 'waiting')`).run(now, Number(contactId)).changes;
     },
     // A run moves on, with the figures of the steps it went through and the tags it put on or took off, in one write.

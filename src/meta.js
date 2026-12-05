@@ -68,6 +68,50 @@ export function messageBody(m) {
   return { attachment: { type: "template", payload: { template_type: "button", text: m.text, buttons } } };
 }
 
+// The Conversations API. Ids are checked; nothing in an answer is trusted.
+const CONVERSATION_ID = /^[\w=+/.:-]{1,300}$/;
+const MESSAGE_ID = /^[\w.:=+/-]{1,300}$/;
+const MESSAGE_FIELDS = "id,created_time,from,to,message,attachments";
+const ACCOUNT_ID = /^\d{1,32}$/;
+const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
+// Meta's times come as ISO text ("2022-07-12T19:11:07+0000") or as a Unix time in seconds. null when it is neither.
+export function metaTime(v) {
+  if (v == null || v === "") return null;
+  if (/^\d{9,13}$/.test(String(v))) return String(v).length > 11 ? Number(v) : Number(v) * 1000;
+  const t = Date.parse(String(v).replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  return Number.isFinite(t) ? t : null;
+}
+// What a message holds when it is not text, from the Graph API's attachments (image_data, video_data, a file's MIME
+// type), or its shares.
+function graphKind(m) {
+  const first = Array.isArray(m?.attachments?.data) ? m.attachments.data[0] : null;
+  if (first) {
+    if (first.image_data) return "photo";
+    if (first.video_data) return "video";
+    const mime = String(first.mime_type ?? "");
+    if (mime.startsWith("audio/")) return "audio";
+    if (mime.startsWith("image/")) return "photo";
+    if (mime.startsWith("video/")) return "video";
+    return "file";
+  }
+  if (Array.isArray(m?.shares?.data) && m.shares.data.length) return "post";
+  return "text";
+}
+// One message of the Conversations API, or null when it cannot be used: no id, no time, or nothing in it.
+export function graphMessage(m) {
+  const mid = String(m?.id ?? "");
+  const at = metaTime(m?.created_time);
+  if (!MESSAGE_ID.test(mid) || at == null) return null;
+  const fromId = String(m?.from?.id ?? "");
+  const to = Array.isArray(m?.to?.data) ? m.to.data[0] : null;
+  const toId = String(to?.id ?? "");
+  const text = typeof m?.message === "string" && m.message ? m.message.slice(0, 2000) : null;
+  const kind = graphKind(m);
+  if (kind === "text" && !text) return null;
+  const name = (v) => (typeof v === "string" && USERNAME.test(v) ? v : null);
+  return { mid, at, fromId: ACCOUNT_ID.test(fromId) ? fromId : null, fromUsername: name(m?.from?.username), toId: ACCOUNT_ID.test(toId) ? toId : null, toUsername: name(to?.username), text, kind };
+}
+
 export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeoutMs = 15000 } = {}) {
   const FB = `https://graph.facebook.com/${version}`;
   const IG = `https://graph.instagram.com/${version}`;
@@ -80,7 +124,10 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
   };
 
   async function call(url, init = {}) {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    return callIn(url, init, timeoutMs);
+  }
+  async function callIn(url, init, wait) {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(wait) });
     const text = await res.text().catch(() => "");
     let body = {};
     let raw = null;
@@ -193,6 +240,43 @@ export function createMeta({ fetch = globalThis.fetch, version = "v26.0", timeou
         text: typeof body?.text === "string" ? body.text.slice(0, 2200) : null,
         mediaId: /^\d{1,32}$/.test(mediaId) ? mediaId : null,
       };
+    },
+
+    // The account's conversations changed lately, newest first (assumed: Meta does not document the order), one page at
+    // a time: { items: [{ id, updatedAt }], after } where `after` is the cursor of the next page, or null. Read with
+    // the cursor, never by following Meta's "next" address. A short timeout: it runs beside the queues.
+    // https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/conversations-api
+    async conversations(token, accountId, { after = null, limit = 25, timeoutMs: wait = 10_000 } = {}) {
+      const params = new URLSearchParams({ platform: "instagram", fields: "id,updated_time", limit: String(limit) });
+      if (after) params.set("after", String(after));
+      const body = await callIn(`${base(token)}${me(token, accountId)}/conversations?${params}`, { headers: auth(token) }, wait);
+      const items = (Array.isArray(body.data) ? body.data : [])
+        .filter((c) => CONVERSATION_ID.test(String(c?.id ?? "")))
+        .map((c) => ({ id: String(c.id), updatedAt: metaTime(c.updated_time) }));
+      const cursor = body?.paging?.next ? String(body?.paging?.cursors?.after ?? "") : "";
+      return { items, after: /^[\w=+/.-]{1,500}$/.test(cursor) ? cursor : null };
+    },
+
+    // The latest messages of a conversation (Meta gives details of the 20 most recent only), oldest first:
+    // [{ mid, at, fromId, fromUsername, toId, text, kind }]. When the list comes without who sent each one (the
+    // messages field may give only ids and times), each message is asked for on its own, up to `limit`.
+    async conversationMessages(token, conversationId, { limit = 20, timeoutMs: wait = 10_000, pause = async () => {} } = {}) {
+      if (!CONVERSATION_ID.test(String(conversationId ?? ""))) return [];
+      const fields = `messages.limit(${limit}){${MESSAGE_FIELDS}}`;
+      const body = await callIn(`${base(token)}/${conversationId}?${new URLSearchParams({ fields })}`, { headers: auth(token) }, wait);
+      let list = (Array.isArray(body?.messages?.data) ? body.messages.data : []).slice(0, limit);
+      if (list.some((m) => m && !m.from)) {
+        const full = [];
+        for (const m of list) {
+          if (m?.from) full.push(m);
+          else if (MESSAGE_ID.test(String(m?.id ?? ""))) {
+            await pause();
+            full.push(await callIn(`${base(token)}/${m.id}?${new URLSearchParams({ fields: MESSAGE_FIELDS })}`, { headers: auth(token) }, wait));
+          }
+        }
+        list = full;
+      }
+      return list.map(graphMessage).filter(Boolean).sort((a, b) => a.at - b.at);
     },
 
     // Public reply under the comment.

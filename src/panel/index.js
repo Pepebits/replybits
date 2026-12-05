@@ -118,6 +118,8 @@ export const ACCESS = [
   { method: "POST", path: /^\/accounts\/[^/]+\/delete$/, role: "admin", sample: "/accounts/1/delete" },
   // An account subscribed to its webhook fields again.
   { method: "POST", path: /^\/accounts\/[^/]+\/subscribe$/, role: "admin", sample: "/accounts/1/subscribe" },
+  // Its messages typed in the Instagram app, read back now.
+  { method: "POST", path: /^\/accounts\/[^/]+\/sync$/, role: "admin", sample: "/accounts/1/sync" },
   // Ajustes and its tabs.
   { method: "GET", path: /^\/settings$/, role: "admin", sample: "/settings" },
   { method: "GET", path: /^\/settings\/(apps|notifications|log|history)$/, role: "admin", sample: "/settings/notifications" },
@@ -270,7 +272,10 @@ const lines = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(
 
 // The web panel: sign in with a password and a code from an authenticator app, then accounts, rules, the log, the
 // simulator, the settings and each user's own account page. Same process, same port as the webhook, under /panel.
-export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null, alerts = null, meta = null }) {
+// How long "Sincronizar ahora" waits for its run before the page comes back.
+const SYNC_WAIT_MS = 8000;
+
+export function createPanel({ config, store, accounts, apps, settings, reporter, processor, connector, inbox, testCodes = null, media = null, box, keySource, log, now = Date.now, prune = () => ({ deleted: 0, stripped: 0 }), live = null, push = null, alerts = null, meta = null, appSync = null }) {
   const auth = createAuth({ config, store, box, log, now });
   // A live stream lasts as long as its session, judged as a request would judge it.
   live?.setAlive(auth.alive);
@@ -354,6 +359,11 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       subscribeError: a.subscribe_error ?? null,
       heldUntil: processor.heldUntil(a.id) > now() ? processor.heldUntil(a.id) : null,
       tokenExpiresAt: a.token ? (a.token_expires_at ?? null) : null,
+      // The sync of messages typed in the Instagram app: whether it can read this account, when it last worked, why it
+      // last failed, and until when it waits after a rate limit.
+      sync: appSync
+        ? { can: appSync.eligible(a), on: appSync.enabled(), at: a.sync_at ?? null, error: a.sync_error ?? null, failedAt: a.sync_error ? (a.sync_tried_at ?? null) : null, heldUntil: appSync.pausedUntil(a.id) > now() ? appSync.pausedUntil(a.id) : null }
+        : null,
     }));
   // The first steps in Resumen, each read from real data: { steps: [{ key, done, href }], done, empty }. `empty`: there
   // is nothing to count yet (no account, or nothing ever came in), so the figures give way to the list.
@@ -398,6 +408,8 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "rules.restored": () => t.rules.restoredOk,
     "accounts.removed": () => t.accounts.removed,
     "accounts.subscribed": () => t.accounts.resubscribed,
+    "accounts.synced": () => t.accounts.sync.done,
+    "accounts.sync_running": () => t.accounts.sync.running,
     "guide.hidden": () => t.guide.hidden,
     "apps.checked": () => t.apps.webhook.checked,
     "settings.saved": () => t.settings.saved,
@@ -442,7 +454,7 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     "tags.installation_full": () => fill(t.contacts.err.installation_full, { n: MAX_TAGS }),
     "tags.no_contact": () => t.contacts.err.no_contact,
     "contacts.note_long": () => fill(t.inbox.panel.noteLong, { n: NOTE_MAX }),
-    "accounts.no_token": () => t.accounts.noToken, "accounts.subscribe_failed": () => t.accounts.resubscribeFailed, "rules.not_archived": () => t.rules.deleteFromArchive, "rules.unwritten": () => t.rules.err.unwritten, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
+    "accounts.no_token": () => t.accounts.noToken, "accounts.subscribe_failed": () => t.accounts.resubscribeFailed, "accounts.sync_failed": () => t.accounts.sync.failed, "accounts.sync_held": () => t.accounts.sync.heldNow, "accounts.sync_unavailable": () => t.accounts.sync.unavailableNow, "rules.not_archived": () => t.rules.deleteFromArchive, "rules.unwritten": () => t.rules.err.unwritten, "apps.in_use": () => t.apps.inUse, "errors.failed": () => t.settings.errors.testFailed, "simulator.dm": () => t.simulator.dmBad, "inbox.retry": () => t.inbox.chat.retryRefused };
   const flashOf = (url) => (Object.hasOwn(FLASH, url.searchParams.get("m") ?? "") ? FLASH[url.searchParams.get("m")]() : null);
   const errorOf = (url) => (Object.hasOwn(ERR, url.searchParams.get("e") ?? "") ? ERR[url.searchParams.get("e")]() : null);
 
@@ -923,6 +935,18 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
       record(req, "accounts.resubscribed", { name: account.username ? `@${account.username}` : account.id });
       alerts?.check();
       return redirect(res, `${BASE}/accounts?${ok ? "m=accounts.subscribed" : "e=accounts.subscribe_failed"}`);
+    }
+    if ((m = path.match(/^\/accounts\/([^/]+)\/sync$/)) && form) {
+      const account = accounts.get(safeDecode(m[1]) ?? "");
+      if (!account) return notFound(res);
+      if (!appSync?.eligible(account)) return redirect(res, `${BASE}/accounts?e=accounts.sync_unavailable#sync`);
+      // A run reads up to a few dozen conversations: the page waits a few seconds for it, then lets it finish alone.
+      const job = appSync.syncAccount(account.id, { manual: true });
+      const out = await Promise.race([job, new Promise((r) => setTimeout(() => r({ ok: false, reason: "running" }), SYNC_WAIT_MS).unref())]);
+      if (!stillAllowed(session, req.method, path)) return forbidden(res);
+      record(req, "accounts.synced", { name: account.username ? `@${account.username}` : account.id });
+      const to = out.ok ? "m=accounts.synced" : out.reason === "running" ? "m=accounts.sync_running" : out.reason === "held" ? "e=accounts.sync_held" : out.reason === "not_eligible" ? "e=accounts.sync_unavailable" : "e=accounts.sync_failed";
+      return redirect(res, `${BASE}/accounts?${to}#sync-${encodeURIComponent(account.id)}`);
     }
     if ((m = path.match(/^\/accounts\/([^/]+)\/delete$/)) && get) {
       const account = accounts.get(safeDecode(m[1]) ?? "");
@@ -1419,13 +1443,13 @@ export function createPanel({ config, store, accounts, apps, settings, reporter,
     if (path === "/settings/history" && get) return showHistory(res, session, url.searchParams.get("page"));
     if ((m = path.match(/^\/settings\/(behaviour|notify|errors)$/)) && form) {
       // Only the fields this form sent: each tab saves its own. A secret's clear_ flag counts as sending it.
-      const group = { behaviour: ["dryRun", "humanAgent", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language", "sessionIdleMinutes"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
+      const group = { behaviour: ["dryRun", "humanAgent", "appSync", "appSyncMinutes", "hourlyBudget", "personDailyCap", "overLimitMinutes", "publicReplyBudget", "retentionDays", "linkDays", "conversationDays", "taggedContactDays", "language", "sessionIdleMinutes"], notify: ["notifyWebhookUrl", "notifyWebhookSecret", "telegramBotToken", "telegramChatId"], errors: ["errorDsn"] }[m[1]];
       const keys = group.filter((k) => form.has(k) || form.has(`clear_${k}`));
       const values = Object.fromEntries(keys.map((k) => [k, String(form.get(k) ?? "")]));
       // The tab the form is on, and the block within it.
       const logOnly = keys.length > 0 && keys.every((k) => ["retentionDays", "linkDays", "conversationDays", "taggedContactDays"].includes(k));
       const tab = m[1] !== "behaviour" ? "notify" : logOnly ? "log" : "general";
-      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("humanAgent") ? "human-agent" : keys.includes("language") ? "language" : keys.includes("sessionIdleMinutes") ? "session" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
+      const block = m[1] !== "behaviour" ? m[1] : logOnly ? "retention" : keys.includes("dryRun") ? "dry-run" : keys.includes("humanAgent") ? "human-agent" : keys.some((k) => k === "appSync" || k === "appSyncMinutes") ? "app-sync" : keys.includes("language") ? "language" : keys.includes("sessionIdleMinutes") ? "session" : keys.includes("overLimitMinutes") ? "over-limit" : "behaviour";
       const tabPath = { general: "/settings", notify: "/settings/notifications", log: "/settings/log" }[tab];
       // Fewer days deletes log entries at once: that is asked first, with what was typed carried along. Nothing is
       // saved or deleted until the answer comes back with `confirm`.
